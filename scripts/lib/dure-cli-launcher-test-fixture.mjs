@@ -13,12 +13,12 @@ export function writeLauncherVersion({ buildId, executable, installRoot, package
   fs.mkdirSync(libraryRoot, { recursive: true });
   const scriptPath = path.join(binaryRoot, "dure.mjs");
   fs.writeFileSync(scriptPath, "#!/usr/bin/env node\n", { mode: 0o755 });
-  fs.symlinkSync("dure.mjs", path.join(binaryRoot, "dure"));
+  if (process.platform !== "win32") fs.symlinkSync("dure.mjs", path.join(binaryRoot, "dure"));
   fs.copyFileSync(
     fileURLToPath(new URL("../../cli/lib/dure-cli-channel-launcher.mjs", import.meta.url)),
     path.join(libraryRoot, "dure-cli-channel-launcher.mjs"),
   );
-  const executablePath = fs.realpathSync(executable);
+  const executablePath = fs.realpathSync.native(executable);
   const executableDigest = crypto
     .createHash("sha256")
     .update(fs.readFileSync(executablePath))
@@ -66,13 +66,15 @@ export function selectLauncherVersion({ commandDirectory, installRoot, versionRo
   fs.mkdirSync(path.dirname(launcher), { recursive: true });
   fs.mkdirSync(commandDirectory, { recursive: true });
   fs.rmSync(current, { force: true });
-  fs.symlinkSync(path.relative(installRoot, versionRoot), current);
+  if (process.platform === "win32") fs.symlinkSync(versionRoot, current, "junction");
+  else fs.symlinkSync(path.relative(installRoot, versionRoot), current);
   fs.copyFileSync(
     path.join(versionRoot, "bin", "lib", "dure-cli-channel-launcher.mjs"),
     launcher,
   );
-  fs.chmodSync(launcher, 0o755);
+  if (process.platform !== "win32") fs.chmodSync(launcher, 0o755);
   fs.rmSync(command, { force: true });
-  fs.symlinkSync(launcher, command);
+  if (process.platform === "win32") fs.copyFileSync(launcher, command);
+  else fs.symlinkSync(launcher, command);
   return { command, launcher };
 }

@@ -4,11 +4,17 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
-import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import {
+	type ChatTurnFailureRecovery,
+	ChatTurnFailureSurfaceProvider,
+	TurnFailureDetailLine,
+	useLatestTurnFailure,
+} from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
-import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
@@ -778,7 +784,7 @@ describe("a failed turn's actions", () => {
 
 	it("say the limit of one model on the latest failure alone, and open the picker for another (#4493)", () => {
 		const launch = agentLaunchSelectionFixture();
-		const recovery = { ...recoveryHandlers(), limitedModel: "Opus" };
+		const recovery = { ...recoveryHandlers(), limit: { model: "Opus" } };
 		function PaneSurface({ value }: { value: AgentChatSessionView }) {
 			const { launchSelection } = useChatLaunchSelectionOwner(value, {
 				agentId: value.draftIdentity.agentId,
@@ -795,6 +801,22 @@ describe("a failed turn's actions", () => {
 		expect(button(t("agents.chat.recovery.switchTo", { name: "work" }))).toBeTruthy();
 		fireEvent.click(button(t("agents.chat.recovery.chooseModel"))!);
 		expect(screen.getByRole("option", { name: "QA" })).toBeTruthy();
+	});
+
+	it("says when the limit resets, and keeps the provider's words in its tooltip (#4493)", () => {
+		const resetsAtMs = new Date(2030, 0, 2, 18).getTime();
+		const failure = { ...presentTurnFailure("usage_limit"), detail: "You've hit your weekly limit" };
+		function Latest() {
+			const latest = useLatestTurnFailure(failure);
+			return latest ? <TurnFailureDetailLine failure={latest} className="" /> : null;
+		}
+		render(
+			<ChatTurnFailureSurfaceProvider recovery={{ limit: { resetsAtMs } }}>
+				<Latest />
+			</ChatTurnFailureSurfaceProvider>,
+		);
+		const time = dayAndClockIn(currentLang(), resetsAtMs, Date.now());
+		expect(screen.getByText(t("agents.chat.turnFailure.resets", { time })).title).toBe(failure.detail);
 	});
 
 	it("offer no model where the surface does not own the Agent's launch selection", () => {

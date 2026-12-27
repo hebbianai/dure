@@ -31,7 +31,7 @@ export function TrustedFolders() {
 	const shown = places.filter(({ grants, unread }) => unread || grants.length > 0);
 	if (shown.length === 0) return null;
 	return (
-		<SettingsSection label={t("settings.trustedFolders.title")} className="gap-5">
+		<SettingsSection first className="gap-5">
 			<p className="text-xs text-muted-foreground">{t("settings.trustedFolders.desc")}</p>
 			{shown.map(({ server, grants, unread }) => (
 				<section key={server?.profileId ?? ""} className="flex flex-col gap-3">

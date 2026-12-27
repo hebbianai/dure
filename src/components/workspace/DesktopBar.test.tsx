@@ -124,8 +124,8 @@ describe("DesktopBar outside the Spaces deck", () => {
 	it("shows no Space tabs while Work is in front, and keeps the app-wide meters", () => {
 		render(<DesktopBar />);
 		expect(screen.queryByRole("tablist")).toBeNull();
-		expect(screen.queryByRole("button", { name: "New desktop (⌘⇧T)" })).toBeNull();
-		expect(screen.getByRole("button", { name: "A+" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "New Space" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Increase text size" })).toBeTruthy();
 
 		// No team space under this render: the Channels tab leaves the deck in
 		// front, and the deck's tabs show with it.
@@ -134,7 +134,7 @@ describe("DesktopBar outside the Spaces deck", () => {
 
 		act(() => useWindowSidebarStore.getState().setTab("work"));
 		expect(screen.queryByRole("tablist")).toBeNull();
-		act(() => useWindowSidebarStore.getState().setTab("recovery"));
+		act(() => useWindowSidebarStore.getState().setTab("files"));
 		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			"1First1First",
 			"2Second2Second",
@@ -158,7 +158,7 @@ describe("DesktopBar outside the Spaces deck", () => {
 		act(() => requestNewDesktop());
 
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
-		expect(document.activeElement).toBe(screen.getByLabelText("Workspace name"));
+		expect(document.activeElement).toBe(screen.getByLabelText("Space name"));
 		expect(useStore.getState().spaces.length).toBe(before);
 	});
 });
@@ -329,7 +329,7 @@ describe("DesktopBar tab menu", () => {
 
 	// Dockview's own panel tabs carry role="tab" too; read the strip's only.
 	const stripTabs = () =>
-		within(screen.getByRole("tablist", { name: "Desktops" })).getAllByRole("tab");
+		within(screen.getByRole("tablist", { name: "Spaces" })).getAllByRole("tab");
 
 	function space(id: string) {
 		const row = createDockviewGridRow([`${id}-a`, `${id}-b`], { width: 1200 });
@@ -456,7 +456,7 @@ describe("DesktopBar tab menu", () => {
 				.getByRole("menuitem", { name: "Balance panes in current Space" })
 				.getAttribute("aria-disabled"),
 		).toBe("true");
-		expect(screen.getByRole("menuitem", { name: "Close desktop" })).toBeTruthy();
+		expect(screen.getByRole("menuitem", { name: "Close Space" })).toBeTruthy();
 		fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
 		// The name input opens once the menu has finished closing (its focus
 		// return runs a tick later), so wait for it.
@@ -480,10 +480,10 @@ describe("DesktopBar tab menu", () => {
 		});
 		render(<DesktopBar />);
 		expect(stripTabs()).toHaveLength(1);
-		expect(screen.queryByRole("button", { name: "Close desktop" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Close Space" })).toBeNull();
 		fireEvent.contextMenu(stripTabs()[0]);
 		expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
-		expect(screen.queryByRole("menuitem", { name: "Close desktop" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: "Close Space" })).toBeNull();
 	});
 });
 
@@ -502,12 +502,12 @@ describe("DesktopBar new-desktop affordance", () => {
 		render(<DesktopBar />);
 
 		fireEvent.click(
-			screen.getByRole("button", { name: "New desktop (⌘⇧T)" }),
+			screen.getByRole("button", { name: "New Space" }),
 		);
 
-		// 무엇을 띄울지 고르는 메뉴가 아니라 이름 입력이다(사용자 요청).
+		// Opens the inline Space name input rather than a launch menu.
 		expect(screen.queryByRole("menu")).toBeNull();
-		expect(screen.getByLabelText("Workspace name")).toBeTruthy();
+		expect(screen.getByLabelText("Space name")).toBeTruthy();
 		expect(useStore.getState().spaces.length).toBe(before);
 	});
 
@@ -516,9 +516,9 @@ describe("DesktopBar new-desktop affordance", () => {
 		render(<DesktopBar />);
 
 		fireEvent.click(
-			screen.getByRole("button", { name: "New desktop (⌘⇧T)" }),
+			screen.getByRole("button", { name: "New Space" }),
 		);
-		const input = screen.getByLabelText("Workspace name");
+		const input = screen.getByLabelText("Space name");
 		fireEvent.change(input, { target: { value: "  planner  " } });
 		fireEvent.keyDown(input, { key: "Enter" });
 
@@ -536,9 +536,9 @@ describe("DesktopBar new-desktop affordance", () => {
 		render(<DesktopBar />);
 
 		fireEvent.click(
-			screen.getByRole("button", { name: "New desktop (⌘⇧T)" }),
+			screen.getByRole("button", { name: "New Space" }),
 		);
-		fireEvent.keyDown(screen.getByLabelText("Workspace name"), {
+		fireEvent.keyDown(screen.getByLabelText("Space name"), {
 			key: "Escape",
 		});
 
@@ -551,7 +551,7 @@ describe("DesktopBar new-desktop affordance", () => {
 		render(<DesktopBar />);
 
 		act(() => requestNewDesktop());
-		const input = screen.getByLabelText("Workspace name");
+		const input = screen.getByLabelText("Space name");
 		expect(document.activeElement).toBe(input);
 		expect(useStore.getState().spaces.length).toBe(before);
 
@@ -584,14 +584,14 @@ describe("DesktopBar new-desktop affordance", () => {
 			</>,
 		);
 		const search = await screen.findByRole("combobox");
-		await screen.findByRole("option", { selected: true, name: /New desktop/ });
+		await screen.findByRole("option", { selected: true, name: /New Space/ });
 		fireEvent.keyDown(search, { key: "Enter" });
 
-		const input = await screen.findByLabelText("Workspace name");
+		const input = await screen.findByLabelText("Space name");
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 		expect(document.activeElement).toBe(input);
-		expect(screen.getByLabelText("Workspace name")).toBe(input);
+		expect(screen.getByLabelText("Space name")).toBe(input);
 		expect(useStore.getState().spaces.length).toBe(before);
 	});
 
@@ -612,11 +612,65 @@ describe("DesktopBar new-desktop affordance", () => {
 		render(<DesktopBar />);
 
 		fireEvent.click(
-			screen.getByRole("button", { name: "New desktop (⌘⇧T)" }),
+			screen.getByRole("button", { name: "New Space" }),
 		);
 
 		expect(screen.queryByRole("menu")).toBeNull();
-		expect(screen.getByLabelText("Workspace name")).toBeTruthy();
+		expect(screen.getByLabelText("Space name")).toBeTruthy();
+	});
+});
+
+describe("DesktopBar Space tab tooltips", () => {
+	let previous: ReturnType<typeof useStore.getState>;
+	beforeEach(() => {
+		previous = useStore.getState();
+		useStore.setState({
+			spaces: [
+				{ id: "tip-first", name: "First" },
+				{ id: "tip-second", name: "Second" },
+			],
+			activeSpaceId: "tip-first",
+		});
+	});
+	afterEach(() => {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+		useStore.setState(previous);
+	});
+
+	it("omits phantom button hints in manual order mode", async () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, tabOrder: "manual" },
+		});
+		vi.useFakeTimers();
+		render(<DesktopBar />);
+
+		const firstTab = screen.getAllByRole("tab")[0];
+		expect(firstTab.getAttribute("draggable")).toBe("true");
+		fireEvent.pointerMove(firstTab, { pointerType: "mouse" });
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		const tip = screen.getByRole("tooltip").textContent ?? "";
+		expect(tip).toContain("Drag to reorder");
+		expect(tip).toContain("Double-click to rename");
+		expect(tip).not.toContain("⧉");
+	});
+
+	it("omits drag and phantom button hints in recent order mode", async () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, tabOrder: "recent" },
+		});
+		vi.useFakeTimers();
+		render(<DesktopBar />);
+
+		const firstTab = screen.getAllByRole("tab")[0];
+		expect(firstTab.getAttribute("draggable")).toBe("false");
+		fireEvent.pointerMove(firstTab, { pointerType: "mouse" });
+		await act(() => vi.advanceTimersByTimeAsync(100));
+		const tip = screen.getByRole("tooltip").textContent ?? "";
+		expect(tip).toContain("Sorted by most recently used");
+		expect(tip).toContain("Double-click to rename");
+		expect(tip).not.toContain("⧉");
+		expect(tip.toLowerCase()).not.toContain("drag");
 	});
 });
 
@@ -625,11 +679,14 @@ describe("DesktopBar terminal typography controls", () => {
 		useStore.setState({ uiPrefs: { ...useStore.getState().uiPrefs, interfaceMode } });
 		render(<DesktopBar />);
 
-		fireEvent.click(screen.getByRole("button", { name: "A+" }));
+		expect(
+			screen.getByRole("group", { name: "Workspace and terminal text size" }),
+		).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Increase text size" }));
 		expect(useStore.getState().terminalFontSize).toBe(13.5);
-		fireEvent.click(screen.getByRole("button", { name: "A-" }));
+		fireEvent.click(screen.getByRole("button", { name: "Decrease text size" }));
 		expect(useStore.getState().terminalFontSize).toBe(12.5);
-		fireEvent.click(screen.getByRole("button", { name: "12.5" }));
+		fireEvent.click(screen.getByRole("button", { name: "Reset text size (12.5)" }));
 		expect(useStore.getState().terminalFontSize).toBe(DEFAULT_TERMINAL_FONT_SIZE);
 	});
 
@@ -640,22 +697,25 @@ describe("DesktopBar terminal typography controls", () => {
 		expect(screen.queryByRole("button", { name: "Increase terminal line height" })).toBeNull();
 	});
 
-	it("uses the shared tooltip for the font-size control", async () => {
+	it("uses the shared tooltip for each text-size control button with workspace and terminal scope", async () => {
 		vi.useFakeTimers();
 		try {
 			render(<DesktopBar />);
 
-			const fontTrigger = screen
-				.getByRole("button", { name: "12.5" })
+			const resetTrigger = screen
+				.getByRole("button", { name: "Reset text size (12.5)" })
 				.closest("[data-slot='tooltip-trigger']");
-			expect(fontTrigger).not.toBeNull();
-			expect(fontTrigger?.hasAttribute("title")).toBe(false);
+			expect(resetTrigger).not.toBeNull();
+			expect(resetTrigger?.hasAttribute("title")).toBe(false);
 
-			fireEvent.pointerMove(fontTrigger as Element, {
+			fireEvent.pointerMove(resetTrigger as Element, {
 				pointerType: "mouse",
 			});
 			await act(() => vi.advanceTimersByTimeAsync(100));
-			expect(screen.getByRole("tooltip")).not.toBeNull();
+			const tooltip = screen.getByRole("tooltip").textContent ?? "";
+			expect(tooltip).toContain("Reset text size");
+			expect(tooltip).toContain("Workspace and terminal text size");
+			expect(tooltip).not.toContain("Terminal font size");
 		} finally {
 			vi.clearAllTimers();
 			vi.useRealTimers();

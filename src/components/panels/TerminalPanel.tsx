@@ -2,10 +2,7 @@ import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useRef } from "react";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
-import {
-  endedByItself,
-  type HmuxSessionExitReceipt,
-} from "@/lib/terminal/structuredTerminalRecord";
+import type { HmuxSessionExitReceipt } from "@/lib/terminal/structuredTerminalRecord";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useDetachedTerminalPane } from "@/components/terminal/useDetachedTerminalPane";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
@@ -25,7 +22,6 @@ import {
   type RemoteHmuxManagedReturnV1,
   sameRemoteHmuxBinding,
 } from "@/lib/hmux/remote/remoteHmuxRuntimeTransition";
-import { notifyTerminalEvent } from "@/lib/agents/agentAttentionNotifier";
 import { t } from "@/lib/i18n";
 import type {
   HmuxProviderConversationIdentity,
@@ -34,6 +30,7 @@ import type {
 import { projectManagedPaneConversationIdentity } from "@/lib/terminal/managedPaneConversationIdentity";
 import { replacePaneBinding } from "@/lib/terminal/paneBindingLineage";
 import { projectShellPaneWorkingDirectory } from "@/lib/terminal/shellPaneWorkingDirectory";
+import { notifyTerminalEnded } from "@/lib/terminal/terminalEndedNotice";
 import { terminalRuntimePresentationOwnerKey } from "@/lib/terminal/terminalRuntimePresentationOwner";
 import {
   hmuxPaneConversationId,
@@ -268,9 +265,7 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       ) {
         return;
       }
-      if (endedByItself(receipt)) {
-        void notifyTerminalEvent(ended, "exited", t("app.notifications.terminalEnded"), `terminal-ended:${ended}`);
-      }
+      notifyTerminalEnded(ended, receipt);
     },
     [handleRemoteHmuxExit, props.api],
   );

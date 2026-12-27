@@ -165,6 +165,7 @@ impl TestHub {
     }
 
     /// The same, with its connections cut as the hub's host does it.
+    #[cfg(unix)]
     pub fn remove_phone_now(&self) {
         self.remove_phone();
         self.link.disconnect_device(self.phone_id());

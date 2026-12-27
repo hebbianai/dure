@@ -5,6 +5,7 @@ import { Download, RefreshCw } from "lucide-react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
 import { ErrorText } from "@/components/ui/error-text";
 import { InsetPanel } from "@/components/ui/inset-panel";
 import { Separator } from "@/components/ui/separator";
@@ -101,11 +102,6 @@ function cliIdentityDescription(status: DureCliInstallStatus | null): string | u
   return `${status.installed.version} · ${status.installed.digest} → ${available}`;
 }
 
-function withCliIdentity(copy: string, status: DureCliInstallStatus | null): string {
-  const identity = cliIdentityDescription(status);
-  return identity ? `${copy}\n${identity}` : copy;
-}
-
 function cliDescription(
   report: AgentEnvironmentReport | null,
   status: DureCliInstallStatus | null,
@@ -115,16 +111,17 @@ function cliDescription(
     return t("settings.agentTooling.cli.requiredDesc");
   }
   if (report.cliState === "outdated") {
-    return withCliIdentity(
-      t("settings.agentTooling.cli.updateAvailableDesc"),
-      status,
-    );
+    const desc = t("settings.agentTooling.cli.updateAvailableDesc");
+    if (!status?.installed) return desc;
+    return `${desc}\n${t("settings.agentTooling.versionUpdate", {
+      installed: status.installed.version,
+      available: status.available.version,
+    })}`;
   }
   if (status?.state === "current") {
-    return withCliIdentity(
-      t("settings.agentTooling.cli.availableDesc"),
-      status,
-    );
+    return `${t("settings.agentTooling.cli.availableDesc")}\n${t("settings.agentTooling.version", {
+      version: status.available.version,
+    })}`;
   }
   return `${t("settings.agentTooling.cli.availableDesc")}\n${t("settings.agentTooling.cli.updateCheckFailed")}`;
 }
@@ -213,6 +210,7 @@ export function AgentToolingPage() {
   const [cliInstallStatus, setCliInstallStatus] = useState<DureCliInstallStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [pendingIntegrationRemoval, setPendingIntegrationRemoval] =
     useState<PendingIntegrationRemoval | null>(null);
 
@@ -300,6 +298,11 @@ export function AgentToolingPage() {
   };
 
   const cliOk = report?.cliState === "ok";
+  const integrations = report ? integrationDetailsOf(report) : [];
+  const cliIdentity = report && report.cliState !== "missing"
+    ? cliIdentityDescription(cliInstallStatus)
+    : undefined;
+  const hasDiagnostics = cliIdentity !== undefined || integrations.length > 0;
   const guidance = deriveAgentToolingGuidance(report);
   const guidanceContent = guidance ? guidanceCopy(guidance) : null;
   const guidanceBusy = guidance
@@ -399,11 +402,15 @@ export function AgentToolingPage() {
             )
           }
         />
-        {(report ? integrationDetailsOf(report) : []).map((detail) => (
+        {integrations.map((detail) => (
           <ToolingRow
             key={`orchestration-integration:${detail.provider}`}
             title={integrationTitle(detail.provider)}
-            desc={integrationDescription(detail)}
+            desc={
+              detail.version
+                ? t("settings.agentTooling.version", { version: detail.version })
+                : undefined
+            }
             status={integrationStatus(detail)}
             action={
               <div className="flex shrink-0 items-center gap-2">
@@ -522,6 +529,43 @@ export function AgentToolingPage() {
             }
           />
         ))}
+        {hasDiagnostics ? (
+          <Disclosure
+            label={t("settings.agentTooling.technicalDetails")}
+            open={diagnosticsOpen}
+            onOpenChange={setDiagnosticsOpen}
+            summaryClassName="text-muted-foreground hover:text-foreground"
+            bodyClassName="mt-2 flex flex-col gap-2"
+          >
+            {diagnosticsOpen ? (
+              <>
+                {cliIdentity ? (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("Dure CLI")}
+                    </span>
+                    <p className="font-mono text-xs break-all text-muted-foreground">
+                      {cliIdentity}
+                    </p>
+                  </div>
+                ) : null}
+                {integrations.map((detail) => (
+                  <div
+                    key={`diagnostics:orchestration-integration:${detail.provider}`}
+                    className="flex flex-col gap-0.5"
+                  >
+                    <span className="text-xs font-medium text-foreground">
+                      {integrationTitle(detail.provider)}
+                    </span>
+                    <p className="font-mono text-xs break-words text-muted-foreground">
+                      {integrationDescription(detail)}
+                    </p>
+                  </div>
+                ))}
+              </>
+            ) : null}
+          </Disclosure>
+        ) : null}
         <Separator />
         <ToolingRow
           title={t("settings.agentTooling.installStatus.title")}

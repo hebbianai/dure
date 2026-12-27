@@ -26,7 +26,14 @@ tokio = { version = "1", features = ["rt", "sync"] }
 # The open flags and effective user id `application_home.rs` checks with.
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Who can open the home, read from its access list.
+dure-private-files = { path = "../private-files" }
+# This account's profile folder, as the system has it.
+dirs = "7"
+
 [dev-dependencies]
+dunce = "1.0.5"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 

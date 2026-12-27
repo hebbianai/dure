@@ -25,11 +25,6 @@ import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useEffectiveSidebarTab } from "@/components/workspace/useInterfaceMode";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 
-const LazySessionsPane = lazy(() =>
-  import("@/components/sessions/SessionsPane").then((module) => ({
-    default: module.SessionsPane,
-  })),
-);
 const LazyDurePluginsPane = lazy(() =>
   import("@/components/sidebar/DurePluginsPane").then((module) => ({
     default: module.DurePluginsPane,
@@ -38,11 +33,6 @@ const LazyDurePluginsPane = lazy(() =>
 const LazyPluginSidebarContent = lazy(() =>
   import("@/components/plugins/PluginSidebarContent").then((module) => ({
     default: module.PluginSidebarContent,
-  })),
-);
-const LazySshPane = lazy(() =>
-  import("@/components/ssh/SshPane").then((module) => ({
-    default: module.SshPane,
   })),
 );
 const LazySourceControlPane = lazy(() =>
@@ -218,9 +208,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         {sidebarOpen && sidebarTab === "work" && <WorkPane />}
         {sidebarOpen && sidebarTab === "spaces" && <SpacesPane />}
         {sidebarOpen && sidebarTab === "channels" && <TeamChannelsSidebar />}
-        {/* tab id "recovery"는 영속 상태라 유지한다 — 패널만 “세션”으로 승격
-            (복구 가능 + 외부 세션 + 최근 세션, 2026-08-01). */}
-        {sidebarOpen && sidebarTab === "recovery" && <LazySessionsPane />}
         {sidebarOpen && sidebarTab === "files" && <FilesPane />}
         {sidebarOpen && sidebarTab === "extension" && <LazyDurePluginsPane />}
         {sidebarOpen && sidebarTab === "plugin" && (
@@ -231,7 +218,6 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
             onRetry={() => void refreshPluginViewCatalog()}
           />
         )}
-        {sidebarOpen && sidebarTab === "ssh" && <LazySshPane />}
         {sidebarOpen && sidebarTab === "github" && <LazySourceControlPane />}
         {sidebarOpen && sidebarTab === "automations" && <LazyAutomationsPane />}
       </Suspense>

@@ -30,11 +30,6 @@ import {
 	stripDureDragPayloadPrefix,
 } from "@/lib/platform/productDragPayload";
 import { useStore } from "@/store";
-import {
-	GITHUB_ISSUE_DRAG_TYPE,
-	parseGitHubIssueDrag,
-} from "@/lib/github/githubIssueDrag";
-import { openGitHubIssuePanel } from "@/lib/workspace/dock/openGitHubIssuePanel";
 
 export interface SidebarDropEvent {
 	nativeEvent: DragEvent;
@@ -83,10 +78,7 @@ export function handleSidebarDrop(
 			},
 		};
 	}
-	if (spec.type === GITHUB_ISSUE_DRAG_TYPE) {
-		const row = parseGitHubIssueDrag(spec, useStore.getState().projects);
-		if (row) openGitHubIssuePanel(desktopId, row, pos);
-	} else if (spec.type === "file" && spec.path) {
+	if (spec.type === "file" && spec.path) {
 		if (spec.isDir) {
 			// 원격 폴더를 로컬 터미널 cwd로 열면 거짓 — 로컬만 터미널로.
 			if (spec.source === "ssh") return;

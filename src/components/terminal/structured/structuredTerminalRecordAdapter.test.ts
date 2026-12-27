@@ -720,10 +720,11 @@ describe("structured terminal record carrier", () => {
 					runtimeState("8", { attention: "approval_required" }),
 					runtimeState("9", { startupGate: "login" }),
 					runtimeState("10", { questionRequest: { questions: "Which?" } }),
+					runtimeState("11", { attention: "error", turnFailure: "rate_limit" }),
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
 			},
 		);
 
@@ -742,12 +743,14 @@ describe("structured terminal record carrier", () => {
 					? delivered.record.state
 					: undefined,
 			);
-		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10"]);
+		expect(states.map((state) => state?.revision)).toEqual(["7", "8", "9", "10", "11"]);
+		expect(states[states.length - 1]?.turnFailure).toBe("rate_limit");
 		expect(states.map((state) => state?.questionRequest)).toEqual([
 			questionRequest,
 			undefined,
 			undefined,
 			// A malformed one is a plain question, answered in the terminal.
+			undefined,
 			undefined,
 		]);
 	});

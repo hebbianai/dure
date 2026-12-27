@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { absoluteProgramPath } from "./program-launch.mjs";
 import { isDeepStrictEqual } from "node:util";
 
 export const LOCAL_EXECUTABLE_IDENTITY_KEYS = Object.freeze([
@@ -22,6 +22,12 @@ const DECIMAL_IDENTITY = /^[0-9]{1,64}$/;
 const MODIFIED_IDENTITY = /^[0-9]{1,32}:[0-9]{1,32}$/;
 const SHA256_IDENTITY = /^[a-f0-9]{64}$/;
 
+/** Recorded paths use the backend's ordinary drive or UNC spelling. */
+export function identityPath(value) {
+  return typeof value === "string" && absoluteProgramPath(value) &&
+    (process.platform !== "win32" || !value.startsWith("\\\\?\\"));
+}
+
 export function parseLocalExecutableIdentity(value) {
   if (
     value === null ||
@@ -32,7 +38,7 @@ export function parseLocalExecutableIdentity(value) {
     typeof value.executablePath !== "string" ||
     value.executablePath.length > 4_096 ||
     /[\u0000-\u001f\u007f]/.test(value.executablePath) ||
-    !isAbsolute(value.executablePath) ||
+    !identityPath(value.executablePath) ||
     typeof value.executableDevice !== "string" ||
     !DECIMAL_IDENTITY.test(value.executableDevice) ||
     typeof value.executableInode !== "string" ||

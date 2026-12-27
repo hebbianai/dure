@@ -9,7 +9,8 @@ import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-re
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
-import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { collectRunAccountSwitch, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { formatAccountSwitchWaiting, validWorkIds } from "./account-switch-wait.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
@@ -55,8 +56,8 @@ export const RUNS_HELP = `Usage:
   dure runs move <agent> --project PROJECT [--backend ID] [--json]
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
-                           [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
-                           [--backend ID] [--json]
+                           [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]
+                           [--end-background-work ID[,ID...]]]] [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
@@ -233,7 +234,7 @@ the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 First register the account on that backend. In the desktop app, use
-Settings → Agents → AI provider accounts. Busy work is retained, never interrupted or silently resent.
+Settings → Agents. Busy work is retained, never interrupted or silently resent.
 A busy refusal names its reason (a running turn, background work, a pending
 approval or unsent input) and changes nothing; retry the same command when idle.
 A session the backend could not stop safely is kept as it was, and the refusal
@@ -242,10 +243,16 @@ changes nothing either.
 For Claude it also lists the background work still running in the session.
 --when-idle waits instead: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, for up to --timeout SECONDS (default 86400), and the
-command waits for that. Nothing changes while it waits, and the app shows the
-switch as waiting. The backend decides when the session is idle, as for any switch,
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. Nothing else
+changes while it waits, and the app shows the switch as waiting. The backend decides when the session is idle, as for any switch,
 so it waits only for work the session reports. Stderr names what it waits on (JSON
-lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model
+lines with --json), and again when that differs ten minutes later. Background work
+that still holds the switch then is named with the command that goes on without
+it: --end-background-work and its IDs. That ends the named work, and any wakeup the
+session set, by restarting the session once on its old account; the switch follows.
+It ends nothing while the provider's records name other work.
+A running turn, an open question or unsent text is still waited for. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
@@ -264,9 +271,10 @@ Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 
 Notify shows, or with a mode sets, which outcomes of a child Run reach the agent that
 started it: all (the default: each finished turn, request for input or approval, error,
-exit and stop), attention (all of those but finished turns) or none. A change applies from
-the child's next reading; an outcome held back reaches the parent if a later policy covers
-it while it is still the child's current one. Only a Run with a parent has a policy.
+exit and stop), attention (all of those but finished turns and the stop of a child that
+rests with nothing open) or none. A change applies from the child's next reading; an
+outcome held back reaches the parent if a later policy covers it while it is still the
+child's current one. Only a Run with a parent has a policy.
 Recovery shows, or with on or off sets, whether automatic account recovery may move
 the Agent to another account. off keeps it on its account, as dure run --no-recovery
 does at launch: at its usage limit it stays there, waiting for the limit to reset when
@@ -313,6 +321,7 @@ export function parseRunsOptions(args) {
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "end-background-work": { type: "string" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
       "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
@@ -343,7 +352,7 @@ export function parseRunsOptions(args) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   return { ...values, stay, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], shareConversations: values["share-conversations"],
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], endWork: values["end-background-work"]?.split(","), shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], permissionOverride: values["permission-override"], backendSpecified: values.backend !== undefined };
 }
 
@@ -446,6 +455,7 @@ export async function collectRunsCommand({
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
+      (opts.endWork && (!opts.whenIdle || !validWorkIds(opts.endWork))) ||
       (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
@@ -561,7 +571,7 @@ export async function collectRunsCommand({
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
         stay: opts.stay, anyway: opts.anyway,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
-        backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
+        backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? { endWork: opts.endWork,
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
@@ -605,7 +615,7 @@ async function collectConversationResume({ opts, base, withStartWait, chosenBack
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
-      opts.whenIdle || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
+      opts.whenIdle || opts.endWork || opts.timeout !== undefined || opts.permissionOverride !== undefined ||
       // Only the Agent that has the conversation moves between accounts.
       (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||

@@ -1,12 +1,10 @@
-import { useContext, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { ProviderInstallGuidance } from "@/components/agents/ProviderInstallCommandRow";
 import { FailureLine } from "@/components/common/FailureLine";
 import { Button } from "@/components/ui/button";
 import { QuickDispatchFailureText } from "@/components/agents/quickDispatch/QuickDispatchFailureText";
-import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
-import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
+import { useWorkProviderInstall } from "@/components/work/useWorkProviderInstall";
 import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
-import { openProviderInstall, providerInstallBeside } from "@/lib/agents/providerInstallPane";
 import { retryQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import {
 	canRetryQuickDispatchFailure,
@@ -33,7 +31,7 @@ export function WorkNewRecovery({
 	/** The missing CLI's installer finished, so the start can be sent again. */
 	onInstalled(): void;
 }) {
-	const place = useContext(WorkSignInPlace);
+	const runInstall = useWorkProviderInstall(state.activeSpaceId);
 	const { intents } = useQuickDispatchIntents();
 	const host = state.hosts.find((host) => host.id === state.choices.hostId);
 	const guide = providerInstallGuidanceForRun(cause, {
@@ -46,16 +44,9 @@ export function WorkNewRecovery({
 		missing.current = guide && missingOn(guide.provider, host?.id);
 	});
 	const install = (entry: ProviderInstallCommand) => {
-		if (!place) {
-			openProviderInstall(entry, state.activeSpaceId, host);
-			return;
-		}
-		void place({
-			...providerInstallBeside(entry, host),
-			// On this computer it ends by itself, so it may finish out of sight.
-			finishesAlone: !host,
-			onSignedIn: () => {
-				if (!host) void refreshInstalledProviders();
+		runInstall(entry, {
+			host,
+			onComplete: () => {
 				if (missing.current === missingOn(entry.provider, host?.id)) onInstalled();
 			},
 		});

@@ -156,10 +156,7 @@ pub async fn exchange_alone(
     request: &[u8],
     deadline: Instant,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    let ProfileTransport::Local {
-        endpoint: ProfileEndpoint::UnixSocket { path },
-    } = &selected.profile.transport
-    else {
+    let Some(path) = selected.profile.transport.local_address() else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
             "the operation goes to this computer's backend alone",
@@ -373,10 +370,10 @@ impl PersistentConnection {
         only_key: Option<&PinnedKey>,
         after_material_open: impl Fn(&Path),
     ) -> Result<Self, DureBackendTransportError> {
+        if let Some(address) = selected.profile.transport.local_address() {
+            return connect_local(address, deadline).await.map(Self::Local);
+        }
         match &selected.profile.transport {
-            ProfileTransport::Local {
-                endpoint: ProfileEndpoint::UnixSocket { path },
-            } => connect_local(path, deadline).await.map(Self::Local),
             ProfileTransport::Ssh { endpoint, .. } => {
                 let (mut child, materials) = spawn_ssh(
                     selected,

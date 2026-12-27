@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use dure_provider_adapter::cli_channel::current_managed_launch;
-use dure_provider_adapter::managed_environment::unix_managed_launch_program;
+use dure_provider_adapter::managed_environment::managed_launch_program;
 use dure_provider_profile::resume_settings::resume_command_with_session_settings;
 use hmux_client::recovery_journal::managed_create_ledger::managed_rehost_recipe;
 use hmux_client::{LocalSessionCatalog, SessionDescriptor, SessionSelector, inspect_local_session};
@@ -115,7 +115,7 @@ fn source_preflight(source: &ManagedRehostSourceRecipe, history: Option<History<
 
 fn provider_unavailable(command: &[String]) -> Option<Value> {
     // A bare name is resolved through PATH by the launch itself.
-    let program = unix_managed_launch_program(command)
+    let program = managed_launch_program(command)
         .map(Path::new)
         .filter(|program| program.is_absolute() && recorded_program_unavailable(program))?;
     Some(json!({
