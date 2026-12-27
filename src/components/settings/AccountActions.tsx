@@ -129,7 +129,7 @@ export function useAccountActions(
 			<span>{warning}</span>
 		</p>
 	);
-	const signIn = onSignIn && !pending && (warning || identity?.status === "unknown") && (
+	const signIn = onSignIn && home !== undefined && !pending && (warning || identity?.status === "unknown") && (
 		<DropdownMenuItem onSelect={() => warning ? setConfirming(true) : onSignIn()}>
 			<LogIn />
 			{t("agents.signIn.again")}

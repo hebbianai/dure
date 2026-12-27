@@ -191,26 +191,12 @@ it("names sign-in on the default setup button when the login is unknown", async 
 	render(<AccountsPage />);
 	const button = await screen.findByRole("button", { name: /Sign in and finish setup.*System login/ });
 	expect(button.textContent).toBe("Sign in and finish setup");
+	// Plain agy asks for no sign-in once it has one, so no menu offers it "again".
+	const row = within(screen.getByRole("radio", { name: t("agents.account.defaultCli") }));
+	expect(row.queryByTitle(t("settings.accounts.actionsMenu"))).toBeNull();
 	fireEvent.click(button);
 	await screen.findByText("Exit agy");
 	expect(mocks.shell).toHaveBeenCalledExactlyOnceWith({ commandLine: "agy" });
 	expect(screen.getByText("Once you have answered the questions, close this window.")).toBeTruthy();
 	fireEvent.click(screen.getByRole("button", { name: t("common.done") }));
-});
-
-it("rereads setup after signing in from the default login menu", async () => {
-	systemIdentity = "unknown";
-	open = false;
-	const { container } = render(<AccountsPage />);
-	const section = within(container.querySelector<HTMLElement>('[data-provider="antigravity"]')!);
-	const row = within(section.getByRole("radio", { name: t("agents.account.defaultCli") }));
-	const menu = await row.findByTitle(t("settings.accounts.actionsMenu"));
-	fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
-	fireEvent.click(await screen.findByRole("menuitem", { name: t("agents.signIn.again") }));
-	await screen.findByText("Exit agy");
-	expect(screen.getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
-	expect(screen.getByRole("button", { name: t("common.cancel") })).toBeTruthy();
-	system = true;
-	fireEvent.click(screen.getByText("Exit agy"));
-	await row.findByRole("button", { name: /Sign in and finish setup/ });
 });

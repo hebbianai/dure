@@ -103,8 +103,7 @@ function useAccountLoginParts(
 		onIdentity?.(account?.id ?? `system:${provider}`, refused);
 	}, [account?.id, provider, refused, onIdentity]);
 	const signedOut = !issue && (refused || signedIn === false);
-	const canSignInAgain = home !== undefined || (!account && PROVIDERS[provider].accountsThroughDure);
-	const actions = useAccountActions(home, name, !signedOut && canSignInAgain ? onSignIn : undefined, identity, items);
+	const actions = useAccountActions(home, name, signedOut ? undefined : onSignIn, identity, items);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	if (issue) return { ...actions, desc: detail, trailing: <span className="text-xs text-status-warn">{issue}</span> };
 	const reserve = !detail && actions.pending && !actions.signInNote;
