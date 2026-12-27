@@ -278,13 +278,9 @@ impl CodexCloud {
                 repository.seen_by != AgentCloudRepositoryV1::Private
                     && dure_provider_profile::cloud_push_allowed(home, name, repository.seen_by)
             });
-            let request = result::request(&branch, &repository, allowed);
-            let added = AgentCloudPushRequestV1 {
-                branch: branch.clone(),
-                repository: repository.seen_by,
-                allowed,
-            };
-            (format!("{}\n\n{request}", intent.input), Some(added))
+            let asked = cloud::push_request::push_request(&branch, &repository, allowed);
+            let request = result::request(&branch, &asked);
+            (format!("{}\n\n{request}", intent.input), Some(asked.added))
         } else {
             (intent.input.clone(), None)
         };

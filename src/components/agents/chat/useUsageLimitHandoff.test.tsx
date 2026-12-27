@@ -7,6 +7,7 @@ import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -82,6 +83,31 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("doesn't offer an account that is signed out", async () => {
+	const props = input();
+	const pool = props.pool.map((account) => ({
+		...account,
+		reading: { signedIn: false, usage: null },
+	}));
+	const pane = renderHook(() => useUsageLimitHandoff({ ...props, pool }));
+	await waitFor(() =>
+		expect(pane.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "refused", code: "no_other_account" },
+		}),
+	);
+});
+
+it("doesn't go on with another provider's login that is signed out", async () => {
+	const props = input();
+	const signedOut = props.pool.map((account) => ({ ...account, reading: { signedIn: false, usage: null } }));
+	const pane = renderHook(() =>
+		useUsageLimitHandoff({ ...props, pool: signedOut, moveTo: { provider: "codex", pool: signedOut, perform: vi.fn() } }),
+	);
+	await waitFor(() => expect(pane.result.current.view.kind).toBe("decided"));
+	expect(pane.result.current.providerMove).toBeUndefined();
 });
 
 it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
@@ -356,6 +382,12 @@ it.each([
 		offeredAgain: true,
 	},
 	{
+		kind: "a busy agent, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+		busy: true,
+	},
+	{
 		kind: "no answer from the backend",
 		failure: { kind: "transport" } as const,
 		offeredAgain: true,
@@ -401,6 +433,7 @@ it.each([
 	worded,
 	underWay,
 	unsure,
+	busy,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -446,7 +479,9 @@ it.each([
 						why,
 						refusal,
 					)
-				: refusal;
+				: busy
+					? new DureAgentRuntimeSourceActiveError(refusal)
+					: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);

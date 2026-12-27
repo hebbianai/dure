@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	AccountSwitchFailure,
 	accountSwitchFailure,
 	accountSwitchFailureSentence,
 	isParkedSwitch,
@@ -9,12 +10,15 @@ import {
 	isSwitchUnderWay,
 	sharingNotAgreed,
 	sharingUnsupported,
+	switchFailurePasses,
+	switchMayWorkAgain,
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { listOf, t } from "@/lib/i18n";
 import {
 	DureAgentRuntimeChangeInProgress,
 	DureAgentRuntimeChangeRefusal,
+	DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
@@ -35,6 +39,33 @@ const agent = agentFixture({
 	projectId: "project-1",
 	conversationId: "conversation-1",
 	runtimeBinding: { ...managedBindingFixture(), credentialId: "home" },
+});
+
+it("tells a reason that may pass by itself from an account that can't be used (#4493)", () => {
+	const retry = (code: string, message = code) =>
+		new DureBackendRequestError(code, message, { kind: "operation", disposition: "retry_same" });
+	const signedOut = new AccountSwitchFailure("account_switch_target_signed_out", "Spare is signed out.", retry("agent_runtime_source_retained"));
+	const folder = retry(
+		"provider_credential_profile_unavailable",
+		"credential_overlay_wrong_type: the account folder has its own skills where Dure links the shared ones from the provider's home; move them out of the folder and try again",
+	);
+	for (const passing of [
+		retry("backend_busy"),
+		new DureBackendRequestError("backend_transport_timeout", "no answer", { kind: "transport" }),
+		new DureAgentRuntimeSourceActiveError(retry("agent_runtime_source_busy")),
+	]) {
+		expect(switchFailurePasses(passing), passing.message).toBe(true);
+		expect(switchMayWorkAgain(passing), passing.message).toBe(true);
+	}
+	// The person can fix these, but waiting doesn't.
+	for (const account of [signedOut, folder]) {
+		expect(switchFailurePasses(account), account.message).toBe(false);
+		expect(switchMayWorkAgain(account), account.message).toBe(true);
+	}
+	for (const final of [refused("account_refused"), new Error("credential_reference_unavailable"), new AccountSwitchFailure("account_switch_under_way", "It finishes by itself.", retry("x"))]) {
+		expect(switchFailurePasses(final), final.message).toBe(false);
+		expect(switchMayWorkAgain(final), final.message).toBe(false);
+	}
 });
 
 describe("why an account switch did not happen (#2046)", () => {

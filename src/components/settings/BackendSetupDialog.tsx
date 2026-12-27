@@ -23,7 +23,7 @@ import {
 	startBackendSetup,
 } from "@/lib/platform/backendActions";
 import { askOnSshKeyCard } from "@/lib/ssh/sshHostTrust";
-import { formatBytes } from "@/lib/usage/systemResources";
+import { formatSize } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
 
 /** Asks before setting a backend up on `host`, as profile `profileId`: it
@@ -115,12 +115,12 @@ export function BackendSetupDialog({
 							{check.freeBytes === null
 								? t("settings.backends.setup.dialog.spaceUnknown", {
 										...values,
-										needed: formatBytes(check.neededBytes),
+										needed: formatSize(check.neededBytes),
 									})
 								: t("settings.backends.setup.dialog.space", {
 										...values,
-										needed: formatBytes(check.neededBytes),
-										free: formatBytes(check.freeBytes),
+										needed: formatSize(check.neededBytes),
+										free: formatSize(check.freeBytes),
 									})}
 						</p>
 					)}
