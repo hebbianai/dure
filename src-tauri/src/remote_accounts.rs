@@ -1188,6 +1188,62 @@ mod tests {
         (temp, home)
     }
 
+    /// The name the script looks for is the one Claude Code's sign-in has.
+    /// The keychain is one of its own, listed only for the disposable HOME.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "creates a keychain; run it on a disposable Mac"]
+    fn a_sign_in_claude_code_keeps_in_the_keychain_counts_on_a_macos_server() {
+        use dure_provider_profile::claude_login::claude_keychain_service;
+
+        let (_temp, home) = fixture("claude");
+        let keychain = home.join("probe.keychain-db");
+        let keychain = keychain.to_str().unwrap();
+        let security = |args: &[&str]| {
+            let output = Command::new("/usr/bin/security")
+                .args(args)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{} {output:?}", args[0]);
+        };
+        security(&["create-keychain", "-p", "", keychain]);
+        security(&["list-keychains", "-d", "user", "-s", keychain]);
+
+        let directory = ".dure/accounts/claude-work";
+        let prepare = || {
+            let output = run(&home, "prepare", "claude", directory, false, "", None);
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let signed_out = prepare();
+        assert!(signed_out.contains("credential_present=0"), "{signed_out}");
+        let profile = signed_out
+            .lines()
+            .find_map(|line| line.strip_prefix("profile_path="))
+            .unwrap();
+        let item = |action: &str, profile: &str| {
+            let service = claude_keychain_service(Some(profile));
+            let mut args = vec![action, "-s", &service];
+            if action == "add-generic-password" {
+                args.extend(["-a", "probe", "-w", "stand-in"]);
+            }
+            args.push(keychain);
+            security(&args);
+        };
+
+        // Another folder's sign-in is not this one's.
+        item("add-generic-password", &format!("{profile}-other"));
+        assert!(prepare().contains("credential_present=0"));
+        item("add-generic-password", profile);
+        assert!(prepare().contains("credential_present=1"));
+        assert!(run(&home, "prepare", "claude", directory, true, "", None)
+            .status
+            .success());
+        item("delete-generic-password", profile);
+        assert!(prepare().contains("credential_present=0"));
+    }
+
     #[test]
     fn receipt_binds_absolute_remote_profile_paths_for_managed_launch() {
         let receipt = receipt_from_result(
