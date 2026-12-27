@@ -3,7 +3,6 @@ const SIDEBAR_TABS = [
   "spaces",
   "channels",
   "files",
-  "extension",
   "plugin",
   "github",
   "automations",

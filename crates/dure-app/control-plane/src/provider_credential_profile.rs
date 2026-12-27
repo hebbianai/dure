@@ -300,6 +300,8 @@ pub(crate) struct RecoveryPoolObservationV1 {
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
     /// Per-model readings that only rank accounts, never written to the store.
     pub(crate) rooms: Vec<ProviderAccountRoomV1>,
+    /// Listed accounts the source is signed in to itself, by any login.
+    pub(crate) own: Vec<ProviderCredentialProfileV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -2064,10 +2066,11 @@ where
                     week: login.week(&models, observed_at_ms),
                 });
             }
-            if login.signed_in == Some(false)
-                || login.exhausted_for_model(model)
-                || (login.account.is_some() && login.account == source_login.account)
-            {
+            let own = login.account.is_some() && login.account == source_login.account;
+            if own {
+                pool.own.push(account.profile.clone());
+            }
+            if own || login.signed_in == Some(false) || login.exhausted_for_model(model) {
                 pool.set_aside.unusable.push(account.profile.clone());
             }
         }

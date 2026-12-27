@@ -275,6 +275,8 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
+  issue,
+  registry,
   appSelected = false,
   implicitProject = false,
   projectId,
@@ -388,7 +390,7 @@ async function startAgentRun({
     parent,
     sendDelivery,
     setupCommand,
-    includePresentationProject,
+    includePresentationProject: includePresentationProject || Boolean(issue && backend.profile?.transport.kind === "local"),
     prompt,
     idempotencyKey,
     backend,
@@ -472,6 +474,9 @@ async function startAgentRun({
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
     accountWarning: checkLead ? accountWarning : undefined });
+  const assignment = issue && await (await import("./run-issue.mjs")).prepareIssue({
+    issue, root: presentationProject?.root, backend, requestBackend, registry, deadlineMs, warn,
+  });
   if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
@@ -488,6 +493,7 @@ async function startAgentRun({
     verbose,
   });
   const report = hostWarnings.length > 0 ? { ...started, hostWarnings } : started;
+  if (assignment) report.issue = await assignment(report, generatedKey);
   // The agent of this computer that started the Run is introduced to that
   // backend only now that it started there (#1799).
   if (report.receipt?.state === "succeeded" && validSpawnParentClient(parent)) {

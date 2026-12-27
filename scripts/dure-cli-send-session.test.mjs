@@ -55,6 +55,19 @@ else if (args.includes('command-input')) {
 }
 
 describe("exact managed Session send without a client registry", () => {
+  it("warns once when background work is running, without an extra lookup or write", () => {
+    const f = fixture(hmuxSession(1, { agentRuntimeState: {
+      terminal_epoch: "terminal-1", revision: "4", observed_through_output_seq: "11", lifecycle: "running",
+      activity: "working", attention: "none", attention_id: null, source: "provider_event", turn_completed_count: "1",
+      background_work: true,
+    } }));
+    const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "--workspace", "workspace-1", "--json", "hello"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).ok).toBe(true);
+    expect(result.stderr.match(/busy with background work\. .*dure run/g)).toHaveLength(1);
+    for (const action of ["show", "command-input"]) expect(f.calls().filter((args) => args.includes(action))).toHaveLength(1);
+  });
+
   it("explicit Session/workspace keys ignore a conflicting client display name", () => {
     const f = fixture();
     writeRegistry(f.root, [{id:"other-agent", name:"session-1", sessionId:"session-2", project:"other"}]);

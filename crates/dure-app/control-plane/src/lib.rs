@@ -5395,7 +5395,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
-        let asked_start = refusal_record::AskedStart::of(&request_operation, &request.body);
+        let asked = refusal_record::Asked::of(
+            &request_operation,
+            &request.body,
+            request.input_origin.as_ref(),
+        );
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());
@@ -5446,8 +5450,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
-                if let Some(start) = asked_start {
-                    start.answered(&state, &dispatched);
+                if let Some(asked) = asked {
+                    asked.answered(&state, &dispatched);
                 }
                 backend_request_response(&state.descriptor, &request_id, dispatched)
             }

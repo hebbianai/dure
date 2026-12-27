@@ -129,18 +129,19 @@ describe("readAppCommandContext Spaces", () => {
 		});
 		const basic = keys(readAppCommandContext(NO_TEAM));
 		// Basic folds Automations; Channels waits for the team space.
-		// Retired SSH and Sessions tabs are no longer offered as sidebar views.
+		// Retired SSH, Sessions, and Plugins tabs are no longer offered as sidebar views.
 		expect(basic).not.toContain("automations");
 		expect(basic).not.toContain("channels");
 		expect(basic).not.toContain("ssh");
 		expect(basic).not.toContain("recovery");
+		expect(basic).not.toContain("extension");
 		expect(basic).toContain("files");
 		useStore.setState({
 			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
 		});
-		expect(keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }))).toEqual(
-			expect.arrayContaining(["automations", "channels"]),
-		);
+		const pro = keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }));
+		expect(pro).toEqual(expect.arrayContaining(["automations", "channels"]));
+		expect(pro).not.toContain("extension");
 	});
 
 	it("lists the plugin views the person can see after the rail's, by name", () => {
