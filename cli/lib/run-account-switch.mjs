@@ -180,7 +180,7 @@ export async function collectRunAccountSwitch({
   // for its rest: asking for this one takes that switch back, by the one
   // request that does (#3902). Nothing restarts, and what else waits there
   // goes on waiting.
-  if (waitingAccount !== undefined && (sourceProfile?.reference_id ?? "default") === account) {
+  if (!startedOver?.mine && waitingAccount !== undefined && (sourceProfile?.reference_id ?? "default") === account) {
     const status = statusCommand(run.agentId, backend);
     const kept = { ...base, account, ...(accountLabel ? { accountLabel } : {}), cancels: waitingAccount, ok: true };
     if (!confirmRestart) {
@@ -355,6 +355,7 @@ export async function collectRunAccountSwitch({
     tell(error);
   };
   let stillRuns = false; // Asked for a session read as ended, the backend found it at work.
+  const late = () => now() - startedAt >= whenIdle.timeoutMs;
   const ask = async () => {
     const asked = await send();
     // Another request replaced the change meanwhile: the next look says how.
@@ -412,7 +413,7 @@ export async function collectRunAccountSwitch({
   // and goes on with it until it runs out, saying so once (#2881). What can't
   // clear by itself, such as a CLI older than that backend, ends the wait.
   const look = async () => {
-    if (tries === triedBefore) return ask();
+    if (tries === triedBefore) return startedOver?.mine && late() ? undefined : ask();
     const current = await read();
     if (!current.ok && whenIdle.resolveBackend && backend.profile.transport?.kind === "local" &&
         takingOver(current.error)) {
@@ -451,11 +452,12 @@ export async function collectRunAccountSwitch({
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
       undone = await failedTurn();
-      // A backend starts no Agent for a change that waits, since nobody may be
-      // there (#3902). Here its person is: once the session has ended, and no
-      // restart of it is under way, the command starts over and asks (#2961).
-      if (latest && !stillRuns && !seen.pendingNativeRehost &&
-          await terminalSessionEnded({ observation: seen, backend, requestBackend, signal })) return { startOver: seen };
+      // A backend starts no Agent for a change that waits: nobody may be there
+      // (#3902). Here its person is, so the command starts over and asks (#2961).
+      const ended = latest && !seen.pendingNativeRehost &&
+        await terminalSessionEnded({ observation: seen, backend, requestBackend, signal });
+      if (ended && !stillRuns && !late()) return { startOver: seen };
+      stillRuns &&= ended;
       const hold = await readHold(backend);
       if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
       return undefined;
@@ -505,8 +507,7 @@ export async function collectRunAccountSwitch({
   if (report?.startOver) {
     const again = await startOver(report.startOver, { mine, own });
     if (again.waited) return again;
-    // It asked for nothing, as when the account is gone: the switch is taken back.
-    report = unsent(again.error);
+    report = unsent(again.error); // It asked for nothing, as when the account is gone.
   }
   let outcome = watched.gaveUp ?? (report?.timedOut ? "timed_out" : "answered");
   // The change that still holds the switch at the backend as the command ends.

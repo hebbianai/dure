@@ -2834,7 +2834,7 @@ describe("Run account switching", () => {
     const kept = keepsForRest(f, "agent_background_work");
     const session = showsSession(f, kept);
     const { report } = await waitMinutes(f, 60, () => { f.profile.referenceId = "another"; session.ends(); });
-    expect(report.ok).toBe(false);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: { message: expect.stringContaining("work") } } });
     expect(kept.change).toBeUndefined();
     expect(kept.asks.filter(({ body }) => body.targetExecutionProfile?.reference_id === "work")).toHaveLength(1);
     expect(f.runtime.receipt.selectionRevision).toBe(1);
@@ -2856,6 +2856,40 @@ describe("Run account switching", () => {
     const { report } = await waitMinutes(f, 60, () => session.ends());
     expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
     expect(kept.asks.map(({ body }) => body.atRest.replaces)).toEqual([undefined, "change-1", "from-the-app"]);
+  });
+
+  it("--when-idle moves an ended session to a newer registration of the account it runs on (#2961)", async () => {
+    const f = accountFixture("claude");
+    f.runtime.receipt.executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-1" };
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 60, () => session.ends());
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    expect(kept.asks).toHaveLength(2);
+    expect(kept.asks[1].body.targetExecutionProfile).toMatchObject({ reference_id: "work", credential_generation: "generation-2" });
+  });
+
+  it("--when-idle starts nothing for a session that ends as the time runs out (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 5, (waited) => { if (waited >= 5) session.ends(); });
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out", tries: 1 });
+    expect(f.runtime.receipt.selectionRevision).toBe(1);
+  });
+
+  it("--when-idle leaves an ended session alone while its restart is under way (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const got = await answer(backend, r);
+      return r.operation === "agent_runtime.projection.inspect" && kept.change
+        ? { result: { ...got.result, pendingNativeRehost: { state: "applying", operationId: "restart-1" } } } : got;
+    });
+    const { report } = await waitMinutes(f, 5, () => session.ends());
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out", tries: 1 });
   });
 
   it("--when-idle asks once for a session read as ended that the backend finds at work (#2961)", async () => {
