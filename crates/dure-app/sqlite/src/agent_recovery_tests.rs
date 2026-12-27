@@ -4291,11 +4291,44 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
 async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches() {
     let root = TempDir::new().unwrap();
     let store = initialized(&root.path().join("outside-group.sqlite")).await;
+    let provider_id = interaction_binding().provider_id;
     let profiles = policy().accounts;
+    let make_selection = |execution_profile| AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: interaction_binding().agent_id,
+        provider_id: provider_id.clone(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile,
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 100,
+    };
+    let make_authority = |reference_id: &str| dure_app::AgentCheckpointBindingAuthorityV1 {
+        schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: dure_app::SessionBindingRecordV1 {
+            agent_id: interaction_binding().agent_id,
+            runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: "session-1".into(),
+            provider_conversation_id: Some("conversation-1".into()),
+            credential_reference_id: Some(reference_id.into()),
+            binding_generation: 1,
+            bound_at_ms: 4,
+        },
+        runtime_workspace_id: "workspace-1".into(),
+        runner_principal: "runner-principal-1".into(),
+        runner_instance: "runner-instance-1".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "host-instance-1".into(),
+        terminal_epoch: "epoch-1".into(),
+        updated_at_ms: 100,
+    };
     // Put profiles[0] (source) in a group with profiles[2], leaving
     // profiles[1] outside the group.
     let current = store
-        .provider_recovery_policy(&provider())
+        .provider_recovery_policy(&provider_id)
         .await
         .unwrap()
         .unwrap();
@@ -4303,7 +4336,7 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
         .put_provider_recovery_policy(
             &ProviderRecoveryPolicyPutV1 {
                 schema_version: 1,
-                provider_id: provider(),
+                provider_id: provider_id.clone(),
                 expected_revision: current.revision,
                 idempotency_key: "group-source-and-mate".into(),
                 enabled: true,
@@ -4348,30 +4381,20 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
     // promised a signed-out switch.
     let native_store_path = root.path().join("outside-group-native.sqlite");
     let native_store = provision(&native_store_path).await;
-    let mut native_selection = selection(AgentInteractionProfileV1::NativeCli);
-    native_selection.execution_profile = profiles[0].execution_profile();
+    let native_selection = make_selection(profiles[0].execution_profile());
     native_store
         .initialize_agent_runtime_selection(&native_selection)
         .await
         .unwrap();
     native_store
-        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
-            schema_version: 1,
-            agent_id: interaction_binding().agent_id,
-            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
-            terminal_epoch: "epoch-1".into(),
-            binding: dure_app::AgentCheckpointSessionBindingV1 {
-                session_id: "session-1".into(),
-                provider_id: provider(),
-                provider_conversation_id: Some("conversation-1".into()),
-            },
-            updated_at_ms: 100,
-        })
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[0].profile.reference_id,
+        ))
         .await
         .unwrap();
     let grouped_policy = ProviderRecoveryPolicyPutV1 {
         schema_version: 1,
-        provider_id: provider(),
+        provider_id: provider_id.clone(),
         expected_revision: 0,
         idempotency_key: "native-group-boundary".into(),
         enabled: true,
@@ -4403,25 +4426,15 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
     // a signed-out switch into grouped profiles[0].
     let reverse_path = root.path().join("outside-group-reverse.sqlite");
     let reverse_store = provision(&reverse_path).await;
-    let mut reverse_selection = selection(AgentInteractionProfileV1::NativeCli);
-    reverse_selection.execution_profile = profiles[1].execution_profile();
+    let reverse_selection = make_selection(profiles[1].execution_profile());
     reverse_store
         .initialize_agent_runtime_selection(&reverse_selection)
         .await
         .unwrap();
     reverse_store
-        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
-            schema_version: 1,
-            agent_id: interaction_binding().agent_id,
-            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
-            terminal_epoch: "epoch-1".into(),
-            binding: dure_app::AgentCheckpointSessionBindingV1 {
-                session_id: "session-1".into(),
-                provider_id: provider(),
-                provider_conversation_id: Some("conversation-1".into()),
-            },
-            updated_at_ms: 100,
-        })
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[1].profile.reference_id,
+        ))
         .await
         .unwrap();
     reverse_store
@@ -4445,18 +4458,9 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
         .await
         .unwrap();
     only_a
-        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
-            schema_version: 1,
-            agent_id: interaction_binding().agent_id,
-            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
-            terminal_epoch: "epoch-1".into(),
-            binding: dure_app::AgentCheckpointSessionBindingV1 {
-                session_id: "session-1".into(),
-                provider_id: provider(),
-                provider_conversation_id: Some("conversation-1".into()),
-            },
-            updated_at_ms: 100,
-        })
+        .upsert_agent_checkpoint_binding_authority(&make_authority(
+            &profiles[0].profile.reference_id,
+        ))
         .await
         .unwrap();
     only_a
@@ -4684,12 +4688,13 @@ async fn an_unlisted_source_is_not_held_when_switching_is_off() {
 async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("fifty-waits.sqlite")).await;
+    let provider_id = interaction_binding().provider_id;
     let profiles = policy().accounts;
     store
         .put_provider_recovery_policy(
             &ProviderRecoveryPolicyPutV1 {
                 schema_version: 1,
-                provider_id: provider(),
+                provider_id: provider_id.clone(),
                 expected_revision: 0,
                 idempotency_key: "fifty-waits-policy".into(),
                 enabled: true,
@@ -4713,7 +4718,7 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
             .upsert_agent(&dure_app::AgentRecordV1 {
                 agent_id: agent_id.clone(),
                 workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
-                provider_id: provider(),
+                provider_id: provider_id.clone(),
                 display_name: format!("Waiter {index}"),
                 created_at_ms: 10 + index as i64,
                 updated_at_ms: 10 + index as i64,
@@ -4724,7 +4729,7 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
             .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
                 schema_version: 1,
                 agent_id: agent_id.clone(),
-                provider_id: provider(),
+                provider_id: provider_id.clone(),
                 interaction_profile: AgentInteractionProfileV1::NativeCli,
                 execution_profile: profiles[0].execution_profile(),
                 permission_mode: ProviderPermissionModeV1::Default,
@@ -4736,18 +4741,27 @@ async fn fifty_waiting_agents_read_policy_and_accounts_once_per_provider() {
             })
             .await
             .unwrap();
+        let binding = dure_app::SessionBindingRecordV1 {
+            agent_id: agent_id.clone(),
+            runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: format!("session-{index}"),
+            provider_conversation_id: Some(format!("conversation-{index}")),
+            credential_reference_id: Some(profiles[0].profile.reference_id.clone()),
+            binding_generation: 1,
+            bound_at_ms: 4,
+        };
+        store.upsert_session_binding(&binding).await.unwrap();
         store
             .upsert_agent_checkpoint_binding_authority(
                 &dure_app::AgentCheckpointBindingAuthorityV1 {
-                    schema_version: 1,
-                    agent_id: agent_id.clone(),
-                    workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+                    schema_version: dure_app::AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                    binding,
+                    runtime_workspace_id: "workspace-1".into(),
+                    runner_principal: "runner-principal-1".into(),
+                    runner_instance: "runner-instance-1".into(),
+                    channel_epoch: "1".into(),
+                    host_instance_id: "host-instance-1".into(),
                     terminal_epoch: format!("epoch-{index}"),
-                    binding: dure_app::AgentCheckpointSessionBindingV1 {
-                        session_id: format!("session-{index}"),
-                        provider_id: provider(),
-                        provider_conversation_id: Some(format!("conversation-{index}")),
-                    },
                     updated_at_ms: 100,
                 },
             )

@@ -146,12 +146,13 @@ pub(super) fn sign_out_move(switch: AgentSignedOutSwitchV1) -> SignOutMove {
 mod tests {
     use super::*;
     use dure_app::{
-        AgentCheckpointBindingAuthorityV1, AgentCheckpointSessionBindingV1, AgentIdV1,
+        AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
         AgentInteractionProfileV1, AgentNativeTurnFailureV1, AgentRecordV1,
         AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _, AgentTurnFailureReasonV1,
         CatalogStore as _, ProjectIdV1, ProjectRecordV1, ProviderCredentialProfileV1, ProviderIdV1,
         ProviderPermissionModeV1, ProviderRecoveryAccountV1, ProviderRecoveryGroupV1,
-        ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, WorkspaceIdV1, WorkspaceRecordV1,
+        ProviderRecoveryPolicyPutV1, ProviderRecoveryStore as _, RuntimeKindIdV1,
+        SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
     };
 
     /// With 50 waiting Agents on one provider, `recovery_within` returns every
@@ -243,17 +244,26 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            let binding = SessionBindingRecordV1 {
+                agent_id: agent_id.clone(),
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: format!("session-{index}"),
+                provider_conversation_id: Some(format!("conv-{index}")),
+                credential_reference_id: Some("account-a".into()),
+                binding_generation: 1,
+                bound_at_ms: 4,
+            };
+            store.upsert_session_binding(&binding).await.unwrap();
             store
                 .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
-                    schema_version: 1,
-                    agent_id: agent_id.clone(),
-                    workspace_id: workspace_id.clone(),
+                    schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+                    binding,
+                    runtime_workspace_id: "workspace-1".into(),
+                    runner_principal: "runner-principal-1".into(),
+                    runner_instance: "runner-instance-1".into(),
+                    channel_epoch: "1".into(),
+                    host_instance_id: "host-instance-1".into(),
                     terminal_epoch: format!("epoch-{index}"),
-                    binding: AgentCheckpointSessionBindingV1 {
-                        session_id: format!("session-{index}"),
-                        provider_id: provider.clone(),
-                        provider_conversation_id: Some(format!("conv-{index}")),
-                    },
                     updated_at_ms: 100,
                 })
                 .await

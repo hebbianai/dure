@@ -18,10 +18,7 @@ pub struct ProviderRecoveryAccountV1 {
 
 impl ProviderRecoveryAccountV1 {
     pub fn execution_profile(&self) -> AgentExecutionProfileV1 {
-        AgentExecutionProfileV1::CredentialReference {
-            reference_id: self.profile.reference_id.clone(),
-            credential_generation: Some(self.profile.credential_generation.clone()),
-        }
+        self.profile.execution_profile()
     }
 }
 
