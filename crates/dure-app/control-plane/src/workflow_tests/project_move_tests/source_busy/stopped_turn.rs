@@ -346,7 +346,7 @@ async fn to_another_account(
     fs::create_dir(&profile).unwrap();
     fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(
-        fs::canonicalize(root.join(".claude/projects")).unwrap(),
+        dunce::canonicalize(root.join(".claude/projects")).unwrap(),
         profile.join("projects"),
     )
     .unwrap();

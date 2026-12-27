@@ -1704,7 +1704,7 @@ async fn project_of(state: &ServiceState, sender: &Sender) -> Option<String> {
 fn project_folder(root: &Path) -> Option<String> {
     match dure_git_checkout::locate_checkout(root) {
         Ok(checkout) => Some(checkout.git_common_dir),
-        Err(_) => std::fs::canonicalize(root)
+        Err(_) => dunce::canonicalize(root)
             .ok()?
             .into_os_string()
             .into_string()

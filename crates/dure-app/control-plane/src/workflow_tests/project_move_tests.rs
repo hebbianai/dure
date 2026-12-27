@@ -67,7 +67,7 @@ pub(super) async fn setup_provider_running(
         let projects = root.path().join(".claude/projects");
         fs::create_dir_all(projects.join("original-project")).unwrap();
         std::os::unix::fs::symlink(
-            fs::canonicalize(projects).unwrap(),
+            dunce::canonicalize(projects).unwrap(),
             profile.join("projects"),
         )
         .unwrap();
@@ -77,7 +77,7 @@ pub(super) async fn setup_provider_running(
         let sessions = root.path().join(".codex/sessions");
         fs::create_dir_all(&sessions).unwrap();
         std::os::unix::fs::symlink(
-            fs::canonicalize(sessions).unwrap(),
+            dunce::canonicalize(sessions).unwrap(),
             profile.join("sessions"),
         )
         .unwrap();

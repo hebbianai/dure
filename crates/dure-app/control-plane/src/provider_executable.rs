@@ -83,7 +83,7 @@ impl Unavailable {
 /// directory and delete that directory on upgrade, so the canonical target must
 /// never be recorded in a launch or rehost recipe that outlives this call.
 fn inspect(path: &Path) -> Result<PathBuf, Unavailable> {
-    let canonical = fs::canonicalize(path).map_err(|error| match error.kind() {
+    let canonical = dunce::canonicalize(path).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound => Unavailable::NotFound,
         _ => Unavailable::LookupFailed,
     })?;

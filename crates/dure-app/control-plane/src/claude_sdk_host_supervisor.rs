@@ -862,7 +862,7 @@ mod tests {
     /// interpreter. Debian and Ubuntu ship `/bin/sh` as a symlink to `dash`,
     /// and the supervisor rejects a symlinked interpreter by contract.
     fn exact_shell() -> PathBuf {
-        fs::canonicalize("/bin/sh").unwrap()
+        dunce::canonicalize("/bin/sh").unwrap()
     }
 
     struct SupervisorGuard {

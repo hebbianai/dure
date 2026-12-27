@@ -177,7 +177,7 @@ pub(super) async fn command_directory(
     if !path.is_absolute() || !path.is_dir() {
         return None;
     }
-    let directory = std::fs::canonicalize(path).ok()?;
+    let directory = dunce::canonicalize(path).ok()?;
     directory.to_str()?;
     Some(directory)
 }

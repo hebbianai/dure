@@ -50,7 +50,7 @@ fn canonical_destination(target: &Path) -> Result<PathBuf, WorkspaceFailure> {
     let name = target
         .file_name()
         .ok_or_else(|| WorkspaceFailure::new("workspace_path_invalid"))?;
-    std::fs::canonicalize(parent)
+    dunce::canonicalize(parent)
         .map(|parent| parent.join(name))
         .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))
 }

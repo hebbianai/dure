@@ -10,7 +10,6 @@
 
 #[cfg(unix)]
 use std::ffi::{CStr, OsString};
-use std::fs::Metadata;
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 #[cfg(unix)]
@@ -18,6 +17,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::sync::{Mutex, PoisonError};
+
+use dure_private_files::Entry;
 
 /// A user account as the account database reports it.
 #[cfg(unix)]
@@ -48,12 +49,10 @@ pub(crate) trait AccountDirectory {
     fn primary_group_holders(&self, gid: u32) -> Option<Vec<u32>>;
 }
 
-/// Whether `metadata`'s permission bits let nobody but its owner write it.
+/// Whether `entry`'s permission bits let nobody but its owner write it.
 #[cfg(unix)]
-pub(crate) fn writable_only_by_owner(
-    metadata: &Metadata,
-    accounts: &impl AccountDirectory,
-) -> bool {
+pub(crate) fn writable_only_by_owner(entry: &Entry, accounts: &impl AccountDirectory) -> bool {
+    let metadata = entry.metadata();
     let mode = metadata.mode();
     mode & 0o002 == 0
         && (mode & 0o020 == 0 || is_owner_private_group(accounts, metadata.uid(), metadata.gid()))
@@ -247,13 +246,11 @@ pub(crate) trait AccountDirectory {}
 #[cfg(windows)]
 impl AccountDirectory for SystemAccounts {}
 
-/// A Windows project ACL does not yet tell us who can write. The catalog
-/// refuses an unverified root and Git pointers or common directories cannot
-/// establish repository identity. Provider profiles cannot extend repository
-/// trust to worktrees. Asked folders get no owner-only shortcut on replay.
+/// Windows keeps no private group per person, so its access list alone says who
+/// else may write.
 #[cfg(windows)]
-pub(crate) fn writable_only_by_owner(_: &Metadata, _: &impl AccountDirectory) -> bool {
-    false
+pub(crate) fn writable_only_by_owner(entry: &Entry, _: &impl AccountDirectory) -> bool {
+    !entry.others_may_write()
 }
 
 /// No account database lookup here yet. An environment override cannot
@@ -384,14 +381,17 @@ pub(crate) mod tests {
         fs::create_dir(&path).unwrap();
         let metadata = |mode| {
             fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            fs::metadata(&path).unwrap()
+            Entry::at(&path).unwrap()
         };
         assert!(writable_only_by_owner(&metadata(0o755), &Unreachable));
         assert!(writable_only_by_owner(&metadata(0o700), &Unreachable));
         assert!(!writable_only_by_owner(&metadata(0o757), &Unreachable));
 
         let group_writable = metadata(0o775);
-        let (uid, gid) = (group_writable.uid(), group_writable.gid());
+        let (uid, gid) = (
+            group_writable.metadata().uid(),
+            group_writable.metadata().gid(),
+        );
         let private = Accounts::private_group(uid, gid);
         assert!(writable_only_by_owner(&group_writable, &private));
         assert!(!writable_only_by_owner(

@@ -10,6 +10,8 @@ use hmux_client::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::backend_runtime_root::endpoint_in;
+
 #[derive(Debug)]
 pub struct ClaudeSdkHostSupervisorError {
     reason: &'static str,
@@ -298,7 +300,7 @@ impl HostLaunchLock {
             || !name.strip_prefix("ch.").is_some_and(|token| {
                 token.len() == 16 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
             })
-            || host.endpoint != address_root.join(name).join("host.sock")
+            || host.endpoint != endpoint_in(address_root, name, "host.sock")
             || host.capability.len() != 64
             || !host.capability.bytes().all(|byte| byte.is_ascii_hexdigit())
             || !super::safe_token(&host.host_generation)
@@ -362,7 +364,7 @@ mod tests {
         PublishedHost::new(
             ClaudeSdkHostLease {
                 capability: "a".repeat(64),
-                endpoint: runtime_directory.join("host.sock"),
+                endpoint: endpoint_in(root, "ch.0123456789abcdef", "host.sock"),
                 host_generation: "independent-host-generation".into(),
                 process_id: process.process_id,
             },

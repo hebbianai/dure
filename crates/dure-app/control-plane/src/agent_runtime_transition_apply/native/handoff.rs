@@ -217,7 +217,7 @@ pub(crate) async fn release_unused(
 fn preparer(state: &ServiceState) -> String {
     use sha2::{Digest, Sha256};
     let path = state.store.database_path();
-    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
     let hex: String = digest[..16]
         .iter()

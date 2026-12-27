@@ -1446,7 +1446,7 @@ async fn fixture_with_source_launch_authority(
                         "codex",
                         "fixture-account",
                         "fixture-generation",
-                        fs::canonicalize(profile_directory).unwrap(),
+                        dunce::canonicalize(profile_directory).unwrap(),
                     ),
                 ),
             )

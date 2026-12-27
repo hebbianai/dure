@@ -298,7 +298,7 @@ fn canonical_project_root(request: &WorkspaceAcquireRequest) -> Result<PathBuf, 
     {
         return Err(WorkspaceFailure::new("workspace_project_root_invalid"));
     }
-    std::fs::canonicalize(&request.project_root)
+    dunce::canonicalize(&request.project_root)
         .map_err(|_| WorkspaceFailure::new("workspace_project_root_invalid"))
 }
 
@@ -324,7 +324,7 @@ fn is_exact_directory(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| {
         metadata.is_dir()
             && !metadata.file_type().is_symlink()
-            && std::fs::canonicalize(path).is_ok_and(|canonical| canonical == path)
+            && dunce::canonicalize(path).is_ok_and(|canonical| canonical == path)
     })
 }
 

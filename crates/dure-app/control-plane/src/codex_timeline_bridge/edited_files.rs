@@ -53,7 +53,7 @@ pub(super) fn edited_files(changes: &Value) -> Vec<EditedFile> {
 /// `files`, those outside `workspace` first, and how many more there are of
 /// each. A file whose place cannot be told counts as outside.
 pub(super) fn files_presentation(files: &[EditedFile], workspace: &Path) -> Value {
-    let real_workspace = workspace.canonicalize().ok();
+    let real_workspace = dunce::canonicalize(workspace).ok();
     let is_outside = |place: &Option<Place>| match (place, &real_workspace) {
         (Some(place), Some(workspace)) => !place.path.starts_with(workspace),
         _ => true,
@@ -200,7 +200,7 @@ fn real_place(path: &Path, follow_last: bool) -> Option<Place> {
                 // From here on nothing is there, so nothing leads elsewhere.
                 // The folder that is there has one spelling, whatever case
                 // the path has.
-                let mut place = real.canonicalize().ok()?;
+                let mut place = dunce::canonicalize(&real).ok()?;
                 place.push(&part);
                 while let Some(part) = left.pop() {
                     match Path::new(&part).components().next()? {
@@ -218,9 +218,11 @@ fn real_place(path: &Path, follow_last: bool) -> Option<Place> {
         }
     }
     let place = if follow_last {
-        real.canonicalize().ok()?
+        dunce::canonicalize(&real).ok()?
     } else {
-        real.parent()?.canonicalize().ok()?.join(real.file_name()?)
+        dunce::canonicalize(real.parent()?)
+            .ok()?
+            .join(real.file_name()?)
     };
     Some(Place {
         path: place,

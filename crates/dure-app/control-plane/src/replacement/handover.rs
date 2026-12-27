@@ -135,7 +135,7 @@ struct Backend {
 #[cfg(target_os = "linux")]
 impl Backend {
     fn this_release(own_executable: &Path) -> Option<Self> {
-        let own = std::fs::canonicalize(own_executable).ok()?;
+        let own = dunce::canonicalize(own_executable).ok()?;
         let release = own.parent()?.parent()?;
         Some(Self {
             releases: release.parent()?.to_path_buf(),
@@ -187,7 +187,7 @@ pub(crate) mod test_support {
     /// running the binary it runs.
     pub(crate) fn served_here(root: &Path, socket: &Path) -> ServiceDescriptor {
         use std::os::unix::fs::MetadataExt as _;
-        let executable = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+        let executable = dunce::canonicalize(std::env::current_exe().unwrap()).unwrap();
         let file = std::fs::metadata(&executable).unwrap();
         serde_json::from_value(json!({
             "schemaVersion": crate::SERVICE_DESCRIPTOR_SCHEMA_VERSION,

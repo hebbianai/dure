@@ -88,7 +88,7 @@ pub(super) struct CapturedRecipe {
 }
 
 pub(super) fn project_root(path: &str) -> Result<PathBuf, &'static str> {
-    let root = fs::canonicalize(path).map_err(|_| "environment_project_unavailable")?;
+    let root = dunce::canonicalize(path).map_err(|_| "environment_project_unavailable")?;
     if !Path::new(path).is_absolute() || !root.is_dir() {
         return Err("environment_project_invalid");
     }
@@ -272,7 +272,7 @@ fn read_file(root: &Path, relative: &str) -> Result<String, &'static str> {
         return Err("environment_script_invalid");
     }
     let path =
-        fs::canonicalize(root.join(relative)).map_err(|_| "environment_script_unavailable")?;
+        dunce::canonicalize(root.join(relative)).map_err(|_| "environment_script_unavailable")?;
     if !path.starts_with(root) {
         return Err("environment_script_outside_project");
     }

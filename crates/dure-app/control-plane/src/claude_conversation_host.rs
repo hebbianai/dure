@@ -2262,7 +2262,7 @@ mod tests {
 
         let identity = route.bridge.identity();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell = std::fs::canonicalize("/bin/sh").unwrap();
+        let shell = dunce::canonicalize("/bin/sh").unwrap();
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
             &shell,
             &shell,

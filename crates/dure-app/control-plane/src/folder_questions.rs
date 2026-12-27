@@ -216,7 +216,7 @@ async fn tried_folder(
 
 /// The folder as the person has to see it, and as the provider records it.
 pub(crate) fn whole_path(folder: &str) -> Option<String> {
-    let folder = Path::new(folder).canonicalize().ok()?;
+    let folder = dunce::canonicalize(folder).ok()?;
     folder.to_str().map(str::to_string)
 }
 

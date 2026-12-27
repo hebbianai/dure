@@ -18,7 +18,7 @@ async fn creates_and_reopens_one_owned_worktree() {
     );
     assert_eq!(
         first.root,
-        std::fs::canonicalize(root.path())
+        dunce::canonicalize(root.path())
             .unwrap()
             .join(".worktrees/feature-x")
     );

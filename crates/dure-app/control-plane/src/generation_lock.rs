@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-use hmux_client::LocalFileIdentity;
+use crate::held_process::LocalFileIdentity;
 
 use crate::{ControlPlaneError, ensure_backend_root, owner_file, valid_generation};
 

@@ -1548,7 +1548,7 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
             "executable identity paths must be absolute",
         ));
     }
-    let path = fs::canonicalize(executable)?;
+    let path = dunce::canonicalize(executable)?;
     let entry = Entry::behind(&path)?;
     let metadata = entry.metadata();
     if !metadata.is_file() || !may_run(metadata) || metadata.len() == 0 {
@@ -1601,7 +1601,7 @@ fn resolve_hmux_toolchain_identity(
     }
     let executable = resolve_executable_identity(executable)?;
     let runtime_executable = resolve_executable_identity(runtime_executable)?;
-    let discovery_root = fs::canonicalize(discovery_root)?;
+    let discovery_root = dunce::canonicalize(discovery_root)?;
     let discovery = Entry::behind(&discovery_root)?;
     if !discovery.metadata().is_dir() {
         return Err(ControlPlaneError::Invalid(
@@ -1631,11 +1631,11 @@ fn resolve_hmux_toolchain_identity(
 fn hmux_toolchain_metadata_matches(
     identity: &HmuxToolchainIdentity,
 ) -> Result<bool, ControlPlaneError> {
-    let executable_path = fs::canonicalize(&identity.executable_path)?;
+    let executable_path = dunce::canonicalize(&identity.executable_path)?;
     let executable = Entry::behind(&executable_path)?;
-    let runtime_executable_path = fs::canonicalize(&identity.runtime_executable_path)?;
+    let runtime_executable_path = dunce::canonicalize(&identity.runtime_executable_path)?;
     let runtime_executable = Entry::behind(&runtime_executable_path)?;
-    let discovery_root = fs::canonicalize(&identity.discovery_root)?;
+    let discovery_root = dunce::canonicalize(&identity.discovery_root)?;
     let discovery = Entry::behind(&discovery_root)?;
     let runs = |program: &Entry, [device, inode, size, changed]: [&String; 4]| {
         let state = FileState::of(program);
@@ -2825,7 +2825,7 @@ async fn workflow_launch_request(
         .ok_or_else(|| {
             BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
         })?;
-    let working_directory = fs::canonicalize(&workspace.root_path).map_err(|_| {
+    let working_directory = dunce::canonicalize(&workspace.root_path).map_err(|_| {
         BackendDispatchError::terminal("workflow_coordinator_workspace_unavailable")
     })?;
     if !working_directory.is_dir() {

@@ -742,7 +742,7 @@ async fn connect_upstream(
     child: &mut Child,
     limit: usize,
 ) -> Result<Socket, CodexConnectionDriverError> {
-    let daemon_directory = fs::canonicalize("/tmp")
+    let daemon_directory = dunce::canonicalize("/tmp")
         .map(|root| root.join(format!("codex-daemon-{}", unsafe { libc::geteuid() })))
         .map_err(|_| CodexConnectionDriverError::new("upstream_socket_unsafe"))?;
     connect_upstream_in(path, child, &daemon_directory, limit).await
@@ -760,8 +760,8 @@ fn codex_protected_socket_path(
     use std::os::unix::ffi::OsStrExt;
 
     let unsafe_socket = || CodexConnectionDriverError::new("upstream_socket_unsafe");
-    let parent =
-        fs::canonicalize(alias.parent().ok_or_else(unsafe_socket)?).map_err(|_| unsafe_socket())?;
+    let parent = dunce::canonicalize(alias.parent().ok_or_else(unsafe_socket)?)
+        .map_err(|_| unsafe_socket())?;
     let name = alias.file_name().ok_or_else(unsafe_socket)?;
     let hash = Sha256::digest(parent.join(name).as_os_str().as_bytes());
     Ok(daemon_directory.join(format!("{hash:x}")))

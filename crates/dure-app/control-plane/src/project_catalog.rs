@@ -226,7 +226,7 @@ fn owner_file_metadata(entry: &Entry, owner_only: bool) -> bool {
         && if owner_only {
             crate::private_record::private_file(entry)
         } else {
-            writable_only_by_owner(metadata, &SystemAccounts)
+            writable_only_by_owner(entry, &SystemAccounts)
         }
 }
 
@@ -335,10 +335,7 @@ fn owner_directory_snapshot_in(
     if !owner_directory(&metadata) {
         return Err("backend_project_root_unsafe");
     }
-    if !writable_only_by_owner(metadata.metadata(), accounts) {
-        #[cfg(windows)]
-        return Err("backend_project_root_unavailable");
-        #[cfg(unix)]
+    if !writable_only_by_owner(&metadata, accounts) {
         return Err("backend_project_root_writable_by_others");
     }
     Ok(FileSnapshot::from(&metadata))
@@ -349,7 +346,7 @@ fn stable_directory_identity(
     code: &'static str,
 ) -> Result<FileSnapshot, &'static str> {
     let before = Entry::at(path).map_err(|_| code)?;
-    if !owner_directory(&before) || !writable_only_by_owner(before.metadata(), &SystemAccounts) {
+    if !owner_directory(&before) || !writable_only_by_owner(&before, &SystemAccounts) {
         return Err(code);
     }
     let canonical = dunce::canonicalize(path).map_err(|_| code)?;
