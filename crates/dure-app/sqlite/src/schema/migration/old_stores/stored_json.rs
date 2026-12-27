@@ -260,7 +260,15 @@ const READS: &[(&str, Read)] = &[
         "schedule_mutation_receipts.result_json",
         read::<ScheduleRecordV1>,
     ),
+    (
+        "schedule_occurrences.progress_json",
+        read::<dure_app::ScheduleProgressV1>,
+    ),
     ("schedule_occurrences.run_template_json", schedule_target),
+    (
+        "schedules.auto_pause_json",
+        read::<dure_app::ScheduleAutoPauseV1>,
+    ),
     ("schedules.run_template_json", schedule_target),
     (
         "session_checkout_bindings.binding_json",

@@ -38,6 +38,49 @@ fn put_request() -> SchedulePutRequestV1 {
     }
 }
 
+#[tokio::test]
+async fn schedule_progress_checks_new_launches_without_starving_older_blocked_runs() {
+    use dure_app::{ScheduleBlockReasonV1, ScheduleProgressV1};
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store.put_schedule(&put_request(), 0).await.unwrap();
+    for minute in 1..=3 {
+        let key = format!("launch-{minute}");
+        let at = minute * 60_000;
+        store
+            .claim_schedule_occurrence(&schedule.schedule_id, 1, at, &key, at)
+            .await
+            .unwrap()
+            .unwrap();
+        let run = store
+            .finish_schedule_launch(&key, Some(&key), None, at)
+            .await
+            .unwrap();
+        if minute == 1 {
+            store
+                .record_schedule_progress(
+                    &run,
+                    ScheduleProgressV1::Blocked {
+                        reason: ScheduleBlockReasonV1::NoTurn,
+                        turn: 0,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for pass in 0..4 {
+        let due = store.schedule_progress_due(180_000, 2, pass).await.unwrap();
+        assert!(due.len() <= 2);
+        assert!(due.iter().any(|(run, _)| run.idempotency_key == "launch-3"));
+        seen.extend(due.into_iter().map(|(run, _)| run.idempotency_key));
+    }
+    assert_eq!(seen.len(), 3);
+}
+
 /// The target as its column holds it.
 async fn stored_target(store: &SqliteDomainStore, schedule: &ScheduleIdV1) -> String {
     sqlx::query_scalar("SELECT run_template_json FROM schedules WHERE schedule_id = ?1")

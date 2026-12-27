@@ -3,6 +3,7 @@ use dure_app::AgentSpawnJournalStore;
 mod claude;
 pub(super) mod conversation;
 mod lifecycle;
+mod progress;
 mod target;
 
 #[tokio::test]

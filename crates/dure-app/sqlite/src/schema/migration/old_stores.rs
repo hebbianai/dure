@@ -361,6 +361,43 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
+async fn schedule_progress_migration_preserves_v103_launch_states_and_starts_undecided() {
+    let rows = Rows::read();
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps::record()
+        .await
+        .iter()
+        .take_while(|step| step.to <= 103)
+    {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 103);
+    builder.connection.close().await.unwrap();
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 103 && step.to == 104 && !step.rebuilds)
+    );
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM schedule_occurrences JOIN schedules USING (schedule_id)
+         WHERE progress_json IS NULL AND auto_pause_json IS NULL AND progress_since_revision IS NULL
+         ORDER BY scheduled_for_ms",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(states, ["pending", "started", "failed"]);
+    store.close().await;
+}
+
+#[tokio::test]
 async fn active_turn_reads_a_store_migrated_from_v89() {
     let rows = Rows::read();
     let steps = steps::record().await;

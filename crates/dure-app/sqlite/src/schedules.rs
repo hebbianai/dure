@@ -1,6 +1,6 @@
 use dure_app::{
-    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleTargetV1,
+    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAutoPauseV1, ScheduleDeleteRequestV1,
+    ScheduleIdV1, SchedulePutRequestV1, ScheduleRecordV1, ScheduleTargetV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteRow;
@@ -15,10 +15,14 @@ pub(crate) async fn put(
     pool: &SqlitePool,
     request: &SchedulePutRequestV1,
     observed_at_ms: i64,
+    pause: Option<ScheduleAutoPauseV1>,
 ) -> Result<ScheduleRecordV1, DomainStoreErrorV1> {
     request.validate().map_err(invalid_contract)?;
     validate_observed_at(observed_at_ms)?;
-    let digest = request_digest("put", request)?;
+    let digest = match pause {
+        Some(pause) => request_digest("pause", &(request, pause.reason))?,
+        None => request_digest("put", request)?,
+    };
     let mut connection = pool
         .acquire()
         .await
@@ -73,15 +77,24 @@ pub(crate) async fn put(
             created_at_ms,
             updated_at_ms,
             deleted_at_ms: None,
+            auto_pause: if request.enabled {
+                None
+            } else {
+                pause.or_else(|| current.as_ref()?.auto_pause)
+            },
         };
         record.validate().map_err(invalid_contract)?;
         let target_json = stored_target(&record.target)?;
+        let pause_json = record.auto_pause
+            .map(|pause| serde_json::to_string(&pause))
+            .transpose()
+            .map_err(|error| serialization("schedule pause", error))?;
         sqlx::query(
             r#"
             INSERT INTO schedules (
                 schedule_id, schema_version, revision, name, enabled, expression,
-                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)
+                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms, auto_pause_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
             ON CONFLICT(schedule_id) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 revision = excluded.revision,
@@ -91,6 +104,9 @@ pub(crate) async fn put(
                 timezone = excluded.timezone,
                 run_template_json = excluded.run_template_json,
                 updated_at_ms = excluded.updated_at_ms,
+                auto_pause_json = excluded.auto_pause_json,
+                progress_since_revision = CASE WHEN excluded.enabled AND NOT schedules.enabled
+                    THEN excluded.revision ELSE schedules.progress_since_revision END,
                 deleted_at_ms = NULL
             "#,
         )
@@ -104,6 +120,7 @@ pub(crate) async fn put(
         .bind(target_json)
         .bind(record.created_at_ms)
         .bind(record.updated_at_ms)
+        .bind(pause_json)
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("put_schedule", error))?;
@@ -296,6 +313,12 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         deleted_at_ms: row
             .try_get("deleted_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
+        auto_pause: row
+            .try_get::<Option<String>, _>("auto_pause_json")
+            .map_err(|error| corrupt_row("schedules", error))?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|error| serialization("schedule pause", error))?,
     };
     record.validate().map_err(invalid_contract)?;
     Ok(record)
@@ -466,7 +489,15 @@ impl crate::SqliteDomainStore {
         request: &dure_app::SchedulePutRequestV1,
         observed_at_ms: i64,
     ) -> Result<dure_app::ScheduleRecordV1, DomainStoreErrorV1> {
-        put(&self.pool, request, observed_at_ms).await
+        put(&self.pool, request, observed_at_ms, None).await
+    }
+
+    pub async fn pause_schedule(
+        &self,
+        request: &SchedulePutRequestV1,
+        pause: ScheduleAutoPauseV1,
+    ) -> Result<ScheduleRecordV1, DomainStoreErrorV1> {
+        put(&self.pool, request, pause.at_ms, Some(pause)).await
     }
 
     pub async fn delete_schedule(

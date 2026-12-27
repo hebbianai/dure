@@ -138,3 +138,10 @@ pub(crate) const SCHEDULE_OCCURRENCES_V39_MIGRATION: &[&str] = &[
     "DROP TABLE schedule_occurrences_v38",
     CREATE_SCHEDULE_OCCURRENCES_PENDING_INDEX_V39,
 ];
+
+pub(crate) const ADD_SCHEDULE_PROGRESS: &str =
+    "ALTER TABLE schedule_occurrences ADD COLUMN progress_json TEXT";
+pub(crate) const ADD_SCHEDULE_AUTO_PAUSE: &str =
+    "ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT";
+pub(crate) const ADD_SCHEDULE_PROGRESS_START: &str =
+    "ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER";

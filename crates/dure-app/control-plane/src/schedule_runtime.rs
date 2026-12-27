@@ -26,6 +26,7 @@ pub(crate) mod conversation;
 mod expression;
 pub(crate) mod lifecycle;
 pub(crate) mod observation;
+mod progress;
 mod target;
 pub(crate) use expression::{expression_is_due, validate_expression};
 pub(crate) use target::ScheduleForm;
@@ -129,7 +130,7 @@ pub(crate) async fn put(
         .put_schedule(&request, observed_at_ms)
         .await
         .map_err(schedule_store_error)?;
-    Ok(json!({ "schemaVersion": 1, "schedule": schedule }))
+    Ok(json!({ "schemaVersion": 1, "schedule": form.schedule(schedule) }))
 }
 
 pub(crate) async fn list(
@@ -142,12 +143,16 @@ pub(crate) async fn list(
     {
         return Err("schedule_request_invalid".into());
     }
-    let (mut schedules, complete) = state
+    let (schedules, complete) = state
         .store
         .schedules(body.max_items)
         .await
         .map_err(schedule_store_error)?;
-    schedules.retain(|schedule| form.reads(&schedule.target));
+    let schedules: Vec<_> = schedules
+        .into_iter()
+        .filter(|s| form.reads(&s.target))
+        .map(|s| form.schedule(s))
+        .collect();
     Ok(json!({
         "schemaVersion": 1,
         "complete": complete,
@@ -193,7 +198,7 @@ pub(crate) async fn delete(
         )
         .await
         .map_err(schedule_store_error)?;
-    Ok(json!({ "schemaVersion": 1, "schedule": schedule }))
+    Ok(json!({ "schemaVersion": 1, "schedule": form.schedule(schedule) }))
 }
 
 pub(crate) async fn occurrences(
@@ -212,11 +217,10 @@ pub(crate) async fn occurrences(
         .await
         .map_err(schedule_store_error)?;
     occurrences.retain(|occurrence| form.reads_occurrence(occurrence));
-    let mut payload = json!({ "schemaVersion": 1, "occurrences": occurrences });
-    if body.include_runtime {
-        payload["occurrences"] = observation::occurrences(state, &occurrences).await;
-    }
-    Ok(payload)
+    let values = form
+        .occurrences(state, &occurrences, body.include_runtime)
+        .await;
+    Ok(json!({ "schemaVersion": 1, "occurrences": values }))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -280,12 +284,10 @@ pub(crate) async fn inspect(
         .map_err(schedule_store_error)?
         .ok_or_else(|| BackendDispatchError::from("schedule_occurrence_not_found"))?;
     form.occurrence(&occurrence)?;
-    let mut payload =
-        json!({ "schemaVersion": 1, "occurrence": occurrence, "resultMarkdown": result_markdown });
-    if body.include_runtime {
-        payload["occurrence"] = observation::occurrences(state, &[occurrence]).await[0].clone();
-    }
-    Ok(payload)
+    let values = form
+        .occurrences(state, &[occurrence], body.include_runtime)
+        .await;
+    Ok(json!({ "schemaVersion": 1, "occurrence": values[0], "resultMarkdown": result_markdown }))
 }
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
@@ -329,6 +331,7 @@ pub(crate) async fn tick(
         }
     }
 
+    progress::review(state, observed_at_ms).await?;
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
     let (schedules, _) = state
         .store
@@ -336,7 +339,10 @@ pub(crate) async fn tick(
         .await
         .map_err(schedule_store_error)?;
     for schedule in schedules {
-        if !schedule.enabled || !is_due(&schedule, minute_ms)? {
+        if !schedule.enabled
+            || progress::pause_if_blocked(state, &schedule, observed_at_ms).await?
+            || !is_due(&schedule, minute_ms)?
+        {
             continue;
         }
         let idempotency_key = occurrence_idempotency_key(&schedule.schedule_id, minute_ms);
@@ -511,7 +517,7 @@ pub(crate) async fn record_ended(state: &ServiceState, operation_id: &OperationI
 async fn pause(state: &ServiceState, operation_id: &OperationIdV1) -> Result<(), String> {
     let why = format!("folder-not-trusted:{}", operation_id.as_str());
     match asking_schedule(state, operation_id).await? {
-        Some(schedule) => turn_off(state, schedule, &why).await,
+        Some(schedule) => turn_off(state, schedule, &why, None).await,
         None => Ok(()),
     }
 }
@@ -523,6 +529,7 @@ async fn turn_off(
     state: &ServiceState,
     schedule: ScheduleRecordV1,
     why: &str,
+    pause: Option<dure_app::ScheduleAutoPauseV1>,
 ) -> Result<(), String> {
     if !schedule.enabled {
         return Ok(());
@@ -538,8 +545,12 @@ async fn turn_off(
         timezone: schedule.timezone,
         target: schedule.target,
     };
-    let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
-    let paused = state.store.put_schedule(&request, at_ms).await;
+    let paused = if let Some(pause) = pause {
+        state.store.pause_schedule(&request, pause).await
+    } else {
+        let at_ms = now_ms().map_err(|_| "schedule_clock_unavailable".to_string())?;
+        state.store.put_schedule(&request, at_ms).await
+    };
     paused
         .map(drop)
         .map_err(|_| "schedule_store_unavailable".to_string())

@@ -33,11 +33,15 @@ pub(super) const AGENT_ENDED: &str = "schedule_agent_ended";
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ScheduleForm {
     agent_targets: bool,
+    progress: bool,
 }
 
 impl ScheduleForm {
     pub(crate) fn of(required_capabilities: &[String]) -> Self {
         Self {
+            progress: required_capabilities
+                .iter()
+                .any(|name| name == "schedule.progress_v1"),
             agent_targets: required_capabilities
                 .iter()
                 .any(|capability| capability == AGENT_TARGET_CAPABILITY),
@@ -46,6 +50,36 @@ impl ScheduleForm {
 
     pub(super) fn reads(self, target: &ScheduleTargetV1) -> bool {
         self.agent_targets || target.run_template().is_some()
+    }
+
+    // Older CLIs accept exactly the keys they know on both records.
+    pub(super) fn schedule(self, mut record: ScheduleRecordV1) -> ScheduleRecordV1 {
+        if !self.progress {
+            record.auto_pause = None;
+        }
+        record
+    }
+
+    pub(super) async fn occurrences(
+        self,
+        state: &ServiceState,
+        records: &[ScheduleOccurrenceRecordV2],
+        include_runtime: bool,
+    ) -> Value {
+        let mut values = if include_runtime {
+            observation::occurrences(state, records).await
+        } else {
+            json!(records)
+        };
+        if self.progress {
+            for (index, record) in records.iter().enumerate() {
+                if let Some(dure_app::ScheduleProgressV1::Blocked { reason, .. }) = record.progress
+                {
+                    values[index]["blockedReason"] = json!(reason);
+                }
+            }
+        }
+        values
     }
 
     /// Whether this client reads the occurrence: one of a schedule it reads.
@@ -71,7 +105,7 @@ impl ScheduleForm {
         schedule: ScheduleRecordV1,
     ) -> Result<ScheduleRecordV1, BackendDispatchError> {
         if self.reads(&schedule.target) {
-            Ok(schedule)
+            Ok(self.schedule(schedule))
         } else {
             Err(TARGET_UNREADABLE.into())
         }

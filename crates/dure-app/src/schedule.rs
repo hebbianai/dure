@@ -240,6 +240,36 @@ impl ScheduleDeleteRequestV1 {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleBlockReasonV1 {
+    NoTurn,
+    SignIn,
+    UsageLimit,
+    Question,
+    FolderTrust,
+    StartFailed,
+}
+
+/// A decision survives a restart. The Host's turn count or the Chat's
+/// completion sequence distinguishes an earlier turn from a later one.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScheduleProgressV1 {
+    Progressed,
+    Blocked {
+        reason: ScheduleBlockReasonV1,
+        turn: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleAutoPauseV1 {
+    pub reason: ScheduleBlockReasonV1,
+    pub at_ms: i64,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScheduleRecordV1 {
@@ -256,11 +286,21 @@ pub struct ScheduleRecordV1 {
     pub updated_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_pause: Option<ScheduleAutoPauseV1>,
 }
 
 impl ScheduleRecordV1 {
     pub fn validate(&self) -> Result<(), ScheduleMutationErrorV1> {
         validate_schema(self.schema_version)?;
+        if self.auto_pause.is_some_and(|pause| {
+            self.enabled || pause.at_ms < 0 || pause.at_ms > self.updated_at_ms
+        }) {
+            return Err(ScheduleMutationErrorV1::Invalid {
+                field: "autoPause",
+                code: "invalid_pause",
+            });
+        }
         if self.revision == 0 {
             return Err(ScheduleMutationErrorV1::Invalid {
                 field: "revision",
@@ -347,6 +387,9 @@ pub struct ScheduleOccurrenceRecordV2 {
     pub trigger: ScheduleTriggerV1,
     pub idempotency_key: String,
     pub launch_state: ScheduleLaunchStateV1,
+    /// Only the reason is shown to a reader that asks for progress.
+    #[serde(skip)]
+    pub progress: Option<ScheduleProgressV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<ScheduleRunSummaryV1>,
     /// The agent this occurrence's prompt goes to, when its schedule sends
@@ -565,6 +608,31 @@ mod tests {
             agent_id: AgentIdV1::new("agent-1").unwrap(),
             prompt: prompt.into(),
         })
+    }
+
+    #[test]
+    fn schedule_pause_requires_a_closed_reason_and_a_disabled_schedule() {
+        let mut record = serde_json::to_value(request()).unwrap();
+        record.as_object_mut().unwrap().remove("expectedRevision");
+        record.as_object_mut().unwrap().remove("idempotencyKey");
+        record["revision"] = 2.into();
+        record["createdAtMs"] = 0.into();
+        record["updatedAtMs"] = 600_000.into();
+        record["enabled"] = false.into();
+        record["autoPause"] = serde_json::json!({"reason":"usage_limit","atMs":600_000});
+        let paused: ScheduleRecordV1 = serde_json::from_value(record.clone()).unwrap();
+        assert!(paused.validate().is_ok());
+        assert_eq!(serde_json::to_value(paused).unwrap(), record);
+        record["enabled"] = true.into();
+        assert!(
+            serde_json::from_value::<ScheduleRecordV1>(record.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        record["enabled"] = false.into();
+        record["autoPause"]["reason"] = "unknown".into();
+        assert!(serde_json::from_value::<ScheduleRecordV1>(record).is_err());
     }
 
     /// A stored request's digest is of these bytes, and every client reads

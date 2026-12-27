@@ -2218,6 +2218,9 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_SCHEDULE_MUTATION_RECEIPTS,
     CREATE_SCHEDULE_OCCURRENCES_V39,
     CREATE_SCHEDULE_OCCURRENCES_PENDING_INDEX_V39,
+    ADD_SCHEDULE_PROGRESS,
+    ADD_SCHEDULE_AUTO_PAUSE,
+    ADD_SCHEDULE_PROGRESS_START,
     crate::workflow_graph::schema::DEFINITIONS,
     crate::workflow_graph::schema::VERSIONS,
     crate::workflow_graph::schema::RECEIPTS,
@@ -4166,6 +4169,36 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     103,
                     &[],
                     "migrate_v102_to_v103",
+                )
+                .await?;
+            }
+            103 => {
+                let mut statements = Vec::new();
+                for (table, column, statement) in [
+                    (
+                        "schedule_occurrences",
+                        "progress_json",
+                        ADD_SCHEDULE_PROGRESS,
+                    ),
+                    ("schedules", "auto_pause_json", ADD_SCHEDULE_AUTO_PAUSE),
+                    (
+                        "schedules",
+                        "progress_since_revision",
+                        ADD_SCHEDULE_PROGRESS_START,
+                    ),
+                ] {
+                    if !table_column_exists(pool, table, column).await? {
+                        statements.push(statement);
+                    }
+                }
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    103,
+                    104,
+                    &statements,
+                    "migrate_v103_to_v104",
                 )
                 .await?;
             }

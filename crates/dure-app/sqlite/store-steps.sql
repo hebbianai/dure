@@ -2496,3 +2496,8 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
 );
 
 -- step 102 -> 103 (oldest reader 53, oldest writer 53)
+
+-- step 103 -> 104 (oldest reader 53, oldest writer 53)
+ALTER TABLE schedule_occurrences ADD COLUMN progress_json TEXT;
+ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT;
+ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER;

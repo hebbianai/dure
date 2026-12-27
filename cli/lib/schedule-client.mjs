@@ -15,6 +15,19 @@ const SCHEDULE_INTERACTION_PREFERENCE_CAPABILITY = "schedule.interaction_prefere
 // names it to save one, and to be answered with those a backend holds and
 // with their occurrences.
 export const SCHEDULE_AGENT_TARGET_CAPABILITY = "schedule.agent_target_v1";
+const SCHEDULE_PROGRESS_CAPABILITY = "schedule.progress_v1";
+const BLOCK_REASONS = {
+  no_turn: "no turn started within 10 minutes",
+  sign_in: "sign-in required",
+  usage_limit: "provider usage limit reached",
+  question: "provider waiting for an answer or approval",
+  folder_trust: "folder trust required",
+  start_failed: "agent failed to start",
+};
+
+function validReason(reason) {
+  return typeof reason === "string" && Object.hasOwn(BLOCK_REASONS, reason);
+}
 const READS_A_SCHEDULE = new Set(["list", "show", "delete", "occurrences", "run_once", "inspect"]);
 
 const SCHEDULE_CLIENT_SCHEMA_VERSION = 1;
@@ -91,6 +104,7 @@ function validSchedule(value, scheduleId) {
       targetKey(value),
       "createdAtMs",
       "updatedAtMs",
+      ...(value?.autoPause === undefined ? [] : ["autoPause"]),
       ...deletedKeys,
     ]) &&
     value.schemaVersion === SCHEDULE_CLIENT_SCHEMA_VERSION &&
@@ -100,6 +114,9 @@ function validSchedule(value, scheduleId) {
     value.revision > 0 &&
     boundedText(value.name, 256, SCHEDULE_TEXT) &&
     typeof value.enabled === "boolean" &&
+    (value.autoPause === undefined || (!value.enabled &&
+      exactKeys(value.autoPause, ["reason", "atMs"]) && validReason(value.autoPause.reason) &&
+      nonNegativeInteger(value.autoPause.atMs) && value.autoPause.atMs <= 8.64e15)) &&
     boundedText(value.expression, 256, SCHEDULE_TEXT) &&
     boundedText(value.timezone, 128, SCHEDULE_TEXT) &&
     validTarget(value) &&
@@ -134,6 +151,7 @@ function validOccurrence(value, scheduleId) {
   return (
     exactKeys(value, ["schemaVersion", "scheduleId", "scheduleRevision", "trigger", "idempotencyKey", "launchState",
       ...(value?.agentId === undefined ? [] : ["agentId"]),
+      ...(value?.blockedReason === undefined ? [] : ["blockedReason"]),
       ...(value?.operationId === undefined ? [] : ["operationId"]),
       ...(value?.errorCode === undefined ? [] : ["errorCode"]),
       ...(value?.run === undefined ? [] : ["run"]),
@@ -146,6 +164,7 @@ function validOccurrence(value, scheduleId) {
       nonNegativeInteger(value.trigger.scheduledForMs) && value.trigger.scheduledForMs % 60_000 === 0) &&
     isDureDomainIdV1(value.idempotencyKey) && LAUNCH_STATES.has(value.launchState) &&
     (value.agentId === undefined || isDureDomainIdV1(value.agentId)) &&
+    (value.blockedReason === undefined || (value.agentId === undefined && validReason(value.blockedReason))) &&
     (value.operationId === undefined || isDureDomainIdV1(value.operationId)) &&
     (value.errorCode === undefined || isDureDomainIdV1(value.errorCode)) &&
     (value.launchState === "pending" ? value.errorCode === undefined : value.launchState === "started"
@@ -348,6 +367,8 @@ export async function collectScheduleCommand(options = {}) {
   let response;
   const includeRuntime = ["occurrences", "inspect"].includes(normalized.action) &&
     profile.expected?.capabilities?.includes(SCHEDULE_RUNTIME_CAPABILITY);
+  const progress = ["list", "show", "occurrences", "inspect"].includes(normalized.action) &&
+    profile.expected?.capabilities?.includes(SCHEDULE_PROGRESS_CAPABILITY);
   // Saving one always names it, so a backend that can't send refuses.
   const agentTargets = normalized.action === "put" ? normalized.agentId !== undefined
     : READS_A_SCHEDULE.has(normalized.action) && profile.expected?.capabilities?.includes(SCHEDULE_AGENT_TARGET_CAPABILITY);
@@ -360,6 +381,7 @@ export async function collectScheduleCommand(options = {}) {
         requiredCapabilities: [`schedule.${normalized.action}`,
           ...(includeRuntime ? [SCHEDULE_RUNTIME_CAPABILITY] : []),
           ...(agentTargets ? [SCHEDULE_AGENT_TARGET_CAPABILITY] : []),
+          ...(progress ? [SCHEDULE_PROGRESS_CAPABILITY] : []),
           ...(normalized.action === "put" && normalized.worktree?.kind === "project_root"
             ? ["schedule.worktree_project_root_v1"] : []),
           ...(normalized.action === "put" && normalized.interactionPreference !== undefined
@@ -542,9 +564,16 @@ export function formatScheduleCommand(report) {
         item.timezone,
         ...targetCells(item, project),
         item.name,
-      ].join("\t"),
+      ].join("\t") + pauseLine(item, report.source),
     ),
   ].join("\n");
+}
+
+function pauseLine(schedule, source) {
+  if (!schedule.autoPause || schedule.deletedAtMs !== undefined) return "";
+  const { reason, atMs } = schedule.autoPause;
+  const resume = `dure schedule set ${schedule.scheduleId} --expected-revision ${schedule.revision} --enabled --backend ${source.profileId}`;
+  return `\n${schedule.scheduleId} paused itself after 3 runs made no progress (${BLOCK_REASONS[reason]}). Off since ${new Date(atMs).toISOString()}. Resume with ${resume}`;
 }
 
 /** A schedule's PROJECT, PROVIDER and WORKSPACE cells. One that sends to an
@@ -605,6 +634,7 @@ function promptStatus(occurrence) {
 export function occurrenceStatus(occurrence) {
   if (occurrence.agentId !== undefined) return promptStatus(occurrence);
   if (occurrence.run?.completed) return "Report received";
+  if (occurrence.blockedReason) return `Blocked (${BLOCK_REASONS[occurrence.blockedReason]})`;
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Not started: Claude doesn't trust its folder. Run it again while Dure is open there, and Dure asks the person";

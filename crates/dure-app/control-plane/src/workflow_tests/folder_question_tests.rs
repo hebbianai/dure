@@ -892,6 +892,23 @@ async fn ran(state: &ServiceState, at_ms: i64) -> Vec<dure_app::ScheduleOccurren
     state.store.schedule_occurrences(None, 10).await.unwrap()
 }
 
+#[tokio::test]
+async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    ran(state, run.created_at_ms + 600_000).await;
+    let form = schedule_runtime::ScheduleForm::of(&["schedule.progress_v1".into()]);
+    let body = json!({"schemaVersion":1,"idempotencyKey":run.idempotency_key});
+    let shown = schedule_runtime::invoke(state, form, "schedule.inspect", &body)
+        .await
+        .unwrap();
+    assert_eq!(shown["occurrence"]["launchState"], "pending");
+    assert_eq!(shown["occurrence"]["blockedReason"], "folder_trust");
+    assert!(on.launcher.requests().is_empty());
+}
+
 /// The answer may come long after the minute it was due.
 #[tokio::test]
 async fn a_scheduled_run_waits_for_the_answer_and_starts_with_it() {

@@ -1,7 +1,7 @@
 use dure_app::{
     AgentIdV1, DomainStoreErrorV1, OperationIdV1, SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2, ScheduleTargetV1,
-    ScheduleTriggerV1,
+    ScheduleBlockReasonV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2,
+    ScheduleProgressV1, ScheduleTargetV1, ScheduleTriggerV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use std::collections::BTreeSet;
@@ -175,6 +175,102 @@ impl SqliteDomainStore {
         let rows = sqlx::query("SELECT * FROM schedule_occurrences WHERE state = 'pending' ORDER BY created_at_ms, idempotency_key LIMIT ?1")
             .bind(maximum as i64).fetch_all(&self.pool).await.map_err(|e| map_sqlx("pending_schedule_occurrences", e))?;
         rows.into_iter().map(from_row).collect()
+    }
+
+    /// Launch acceptance updates updated_at_ms, and a pending folder
+    /// question still has its admission time. A decision never changes it.
+    pub async fn schedule_progress_due(
+        &self,
+        cutoff: i64,
+        maximum: usize,
+        pass: i64,
+    ) -> Result<Vec<(ScheduleOccurrenceRecordV2, bool)>, DomainStoreErrorV1> {
+        validate_limit(maximum)?;
+        let rows = sqlx::query(
+            r#"WITH due AS (
+                SELECT rowid AS id, COUNT(*) OVER () AS total,
+                    ROW_NUMBER() OVER (ORDER BY progress_json IS NOT NULL, updated_at_ms DESC, rowid) AS position
+                FROM schedule_occurrences
+                WHERE json_type(run_template_json, '$.agentPrompt') IS NULL
+                  AND ((progress_json IS NULL AND updated_at_ms <= ?1)
+                    OR (state = 'started' AND json_extract(progress_json, '$.kind') = 'blocked'))
+            )
+            SELECT o.*, d.state IS 'completed' AS reported
+            FROM due JOIN schedule_occurrences o ON o.rowid = due.id
+            LEFT JOIN workflow_dispatches d ON d.dispatch_id = o.dispatch_id
+            -- Always check the newest decisions. Rotate through the rest
+            -- so a page of unreachable Hosts cannot hide a later turn.
+            WHERE total <= ?2 OR position <= ?2 / 2
+               OR (position + ?3) % (1 + total / ((?2 + 1) / 2)) = 0"#,
+        )
+        .bind(cutoff)
+        .bind(maximum as i64)
+        .bind(pass)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("schedule_progress_due", e))?;
+        rows.into_iter()
+            .map(|row| {
+                let reported = row
+                    .try_get("reported")
+                    .map_err(|e| corrupt_row("schedule_occurrences", e))?;
+                Ok((from_row(row)?.0, reported))
+            })
+            .collect()
+    }
+
+    /// Decide an unchanged launch once. Only evidence of progress can
+    /// replace a previous decision, including after a late report.
+    pub async fn record_schedule_progress(
+        &self,
+        run: &ScheduleOccurrenceRecordV2,
+        progress: ScheduleProgressV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let json =
+            serde_json::to_string(&progress).map_err(|e| serialization("schedule progress", e))?;
+        sqlx::query(
+            r#"UPDATE schedule_occurrences SET progress_json = ?1
+             WHERE idempotency_key = ?2 AND state = ?3 AND (progress_json IS NULL OR ?4)"#,
+        )
+        .bind(json)
+        .bind(&run.idempotency_key)
+        .bind(run.launch_state.as_str())
+        .bind(progress == ScheduleProgressV1::Progressed)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("record_schedule_progress", e))?;
+        Ok(())
+    }
+
+    /// The last three scheduled launches old enough to judge. An unreadable
+    /// launch leaves a gap. A manual run is outside this order entirely.
+    pub async fn schedule_blocked_streak(
+        &self,
+        id: &ScheduleIdV1,
+        cutoff: i64,
+    ) -> Result<Option<ScheduleBlockReasonV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            r#"SELECT o.progress_json FROM schedule_occurrences o
+             JOIN schedules s ON s.schedule_id = o.schedule_id
+             WHERE o.schedule_id = ?1 AND o.scheduled_for_ms IS NOT NULL
+             AND o.schedule_revision >= COALESCE(s.progress_since_revision, 1)
+             AND (o.updated_at_ms <= ?2 OR o.progress_json IS NOT NULL)
+             AND json_type(o.run_template_json, '$.agentPrompt') IS NULL
+             ORDER BY o.scheduled_for_ms DESC LIMIT 3"#,
+        )
+        .bind(id.as_str())
+        .bind(cutoff)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("schedule_blocked_streak", e))?;
+        let mut last = None;
+        for row in &rows {
+            let Some(ScheduleProgressV1::Blocked { reason, .. }) = progress_from_row(row)? else {
+                return Ok(None);
+            };
+            last.get_or_insert(reason);
+        }
+        Ok(last.filter(|_| rows.len() == 3))
     }
 
     /// Spawns launched for schedule occurrences, in operation order. Each page
@@ -400,6 +496,14 @@ pub(crate) async fn occurrence_on(
         .transpose()
 }
 
+fn progress_from_row(row: &SqliteRow) -> Result<Option<ScheduleProgressV1>, DomainStoreErrorV1> {
+    row.try_get::<Option<String>, _>("progress_json")
+        .map_err(|e| corrupt_row("schedule_occurrences", e))?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|e| serialization("schedule progress", e))
+}
+
 fn from_row(
     row: SqliteRow,
 ) -> Result<(ScheduleOccurrenceRecordV2, ScheduleTargetV1), DomainStoreErrorV1> {
@@ -433,6 +537,7 @@ fn from_row(
         }),
         idempotency_key: row.try_get("idempotency_key").map_err(read_error)?,
         launch_state,
+        progress: progress_from_row(&row)?,
         run: None,
         agent_id: target.agent_prompt().map(|agent| agent.agent_id.clone()),
         operation_id: row.try_get("operation_id").map_err(read_error)?,
