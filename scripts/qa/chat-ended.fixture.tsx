@@ -500,15 +500,15 @@ const base = qaChatSessionView({
 			latestFailure: { itemId: SCENES[scene][3].item.itemId, createdAtMs: 7, reason: cloud.reason, userInput: UNREAD },
 		}),
 	...(goesOn && scene !== "goes_on_went" && {
-		latestFailure: { itemId: "qa-9", createdAtMs: Date.now(), reason: "provider_error", userInput: UNREAD },
-		...((scene === "goes_on" || scene === "goes_on_unreached") && {
-			recovery: { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: Date.now() + 60_000, stopped: null, turnState: null, createdAtMs: Date.now() },
-		}),
-	}),
+		latestFailure: { itemId: "qa-9", createdAtMs: Date.now(), reason: "provider_error", userInput: UNREAD },	}),
 	...(failure && {
 		latestFailure: { itemId: "qa-8", createdAtMs: Date.now() - 240_000, reason: failure.reason, userInput: UNREAD },
 	}),
 });
+if ((scene === "goes_on" || scene === "goes_on_unreached") && base.page) {
+	const now = Date.now();
+	base.page.recovery = { attemptId: "attempt-1", failureItemId: "qa-9", target: null, resumeAtMs: now + 60_000, stopped: null, turnState: null, createdAtMs: now };
+}
 if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
