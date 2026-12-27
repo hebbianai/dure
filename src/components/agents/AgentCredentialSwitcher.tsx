@@ -12,6 +12,7 @@ import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
+import { SwitchNowStops } from "@/components/agents/SwitchNowStops";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
@@ -352,10 +353,19 @@ export function AgentCredentialSwitcher({
 							{t("agents.account.switchFailedReselect")}
 						</DropdownMenuLabel>
 					)}
-					<DropdownMenuItem disabled={mutationDisabled} onSelect={onApplyNow}>
-						<Zap />
-						<span className="text-xs">
-							{t("agents.account.interruptAndSwitchNow")}
+					<DropdownMenuItem
+						className="items-start"
+						disabled={mutationDisabled}
+						onSelect={onApplyNow}
+					>
+						<span className="flex h-[1lh] shrink-0 items-center text-xs">
+							<Zap />
+						</span>
+						<span className="flex min-w-0 flex-col">
+							<span className="text-xs">
+								{t("agents.account.interruptAndSwitchNow")}
+							</span>
+							{agentId && <SwitchNowStops agentId={agentId} />}
 						</span>
 					</DropdownMenuItem>
 					<DropdownMenuItem disabled={mutationDisabled} onSelect={onCancel}>

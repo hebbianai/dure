@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import {
 	BACKGROUND_WORK_REFRESH_MS,
 	type BackgroundWorkSession,
+	backgroundWorkSession,
 } from "@/lib/agents/chat/backgroundWork";
 import {
 	type BackgroundWorkList,
 	readAgentBackgroundWork,
 } from "@/lib/ipc/conversations";
+import { useStore } from "@/store";
 
 /** The background work of an agent's own managed session, as the desktop
  * decides it behind the Host's facts: read while the Host reports the agent
@@ -48,4 +50,21 @@ export function useAgentBackgroundWork(
 	}, [active, workspaceId, sessionId]);
 
 	return active ? list : null;
+}
+
+/** The same for the agent `agentId`, also while it rests: its turn ended,
+ * and work it left running may still hold a change that waits (#2961). */
+export function useBackgroundWorkOfAgent(
+	agentId: string,
+): BackgroundWorkList | null {
+	const binding = useStore(
+		(s) => s.agents.find(({ id }) => id === agentId)?.runtimeBinding,
+	);
+	const session = backgroundWorkSession(binding);
+	const running = useStore(
+		(s) =>
+			session !== null &&
+			s.sessionAgentRuntimeState[session.sessionId]?.lifecycle === "running",
+	);
+	return useAgentBackgroundWork(session, running);
 }
