@@ -11,7 +11,8 @@ description = "The hub a paired phone reaches a computer's agents through, for w
 # The hub links no Tauri and reads no environment: its host gives it this
 # machine's sessions, transcript locations, remote boxes and screen
 # (`host.rs`). Its push service is the official one unless the hub's folder
-# names another (`push/address.rs`). Unix only, like its hosts.
+# names another (`push/address.rs`). On Windows it
+# builds and has no host yet.
 [dependencies]
 base64 = "0.23"
 dure-agent-transcripts = { path = "../agent-transcripts" }

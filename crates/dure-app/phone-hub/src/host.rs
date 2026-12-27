@@ -47,10 +47,10 @@ pub fn this_box_label() -> String {
     }
     #[cfg(not(unix))]
     {
-        if let Ok(name) = std::env::var("COMPUTERNAME") {
-            if !name.is_empty() {
-                return name;
-            }
+        if let Ok(name) = std::env::var("COMPUTERNAME")
+            && !name.is_empty()
+        {
+            return name;
         }
     }
     "This computer".to_string()
@@ -278,6 +278,9 @@ pub struct RemoteGateway {
 }
 
 #[cfg(test)]
+#[path = "remote_box_fixtures.rs"]
+pub(crate) mod remote_box_fixtures;
+#[cfg(all(test, unix))]
 #[path = "remote_box_tests.rs"]
 pub(crate) mod remote_box_tests;
 
