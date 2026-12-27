@@ -340,6 +340,32 @@ describe("durable Run commands", () => {
     expect.soft(formatRunsCommand(list, now)).toContain(`\t#12 ${state}`);
     expect(formatRunsCommand(show, now)).toContain(`Pull request #12: ${times}, opened 5h ago (${pr.url})`);
   });
+  it.each([
+    ["opened", "failed"], ["opened", "passed"], ["reopened", "running"],
+    ["merged", "running"], ["closed", "failed"], ["opened", undefined],
+  ])("shows %s with %s checks only while open and keeps them in JSON", async (state, result) => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    const checks = { state: result, headCommit: "abcdef12".repeat(5), atMs: now - 600_000 };
+    const pr = { number: 12, url: "https://github.com/example/app/pull/12", state,
+      openedAtMs: now - 3_600_000, ...(result ? { checks } : {}) };
+    f.page.runs[0] = { ...f.entry, pullRequests: [pr] };
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    const suffix = result && ["opened", "reopened"].includes(state) ? `, checks ${result}` : "";
+    expect.soft(formatRunsCommand(list, now).split("\n")[1]).toMatch(new RegExp(`#12 ${state}${suffix}$`));
+    const shown = formatRunsCommand(show, now);
+    if (suffix) {
+      expect.soft(shown).toContain(`checks ${result} on abcdef1 10m ago`);
+      expect.soft(shown).toContain("10m ago");
+    } else {
+      expect.soft(shown).not.toContain("checks ");
+      expect.soft(shown).not.toContain("on abcdef1");
+    }
+    expect(shown.includes(`${pr.url}/checks`)).toBe(Boolean(suffix) && result === "failed");
+  });
   it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
     const f = fixture();
     f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
