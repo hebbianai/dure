@@ -1466,12 +1466,12 @@ where
         let [folder, login] = agy.login_directories(home);
         tokio::task::spawn_blocking(move || {
             // SAFETY: geteuid only reads the process's effective user ID.
-            let owner = unsafe { libc::geteuid() };
-            dure_provider_hooks::start::first_setup_open(
-                "antigravity",
-                [&folder, &login],
-                Some(owner),
-            )
+            #[cfg(unix)]
+            let owner = Some(unsafe { libc::geteuid() });
+            // Windows files carry no user number to compare.
+            #[cfg(windows)]
+            let owner = None;
+            dure_provider_hooks::start::first_setup_open("antigravity", [&folder, &login], owner)
         })
         .await
         .unwrap_or(false)
