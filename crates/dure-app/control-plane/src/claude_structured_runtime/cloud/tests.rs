@@ -74,6 +74,21 @@ echo 'Resume with: claude --teleport session_other'
             .code,
         "agent_conversation_turn_unconfirmed"
     );
+    // A task's title can say what a refusal says.
+    let titled = fixture(
+        dir.path(),
+        "titled",
+        r#"
+echo "Created cloud session: Fix the 'Not logged in' error"
+sleep 0.3
+echo 'View: https://claude.ai/code/session_sample'
+echo 'Resume with: claude --teleport session_sample'
+"#,
+    );
+    assert_eq!(
+        cli::launch(Command::new(titled), "hello").await.unwrap(),
+        "session_sample"
+    );
     let send = fixture(
         dir.path(),
         "send",

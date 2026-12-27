@@ -23,6 +23,15 @@ export class PaneCommandError extends Error {
 	}
 }
 
+/** A request needed a Space's own window, which was not open, and that window
+ * did not come to show the Space in the time the request had. */
+export function spaceWindowOpeningError(spaceId: string): PaneCommandError {
+	return new PaneCommandError(
+		"pane_not_found",
+		`Space ${spaceId} is still opening in its own window; run the command again`,
+	);
+}
+
 /** A Space has no pane surface until it is selected in its Dure window. */
 export function spaceNotMountedError(spaceId: string): PaneCommandError {
 	return new PaneCommandError(

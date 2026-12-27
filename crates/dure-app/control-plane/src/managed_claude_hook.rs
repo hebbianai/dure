@@ -1,11 +1,13 @@
 //! Bounded transport for the managed Claude hook. The Host's state-report
-//! broker decides each event (#1277): the published hook names the app's
+//! broker decides lifecycle events (#1277): the published hook names the app's
 //! validated `hmux-runtime` in `DURE_HMUX_RUNTIME_EXECUTABLE`, and the event
 //! goes to that runtime's broker whether or not the app runs. Once it has
 //! reported a question, the hook goes on as the broker that waits for the
 //! person's answers and prints them for Claude (#2359).
+//! PreCompact only reads the transcript and never contacts the broker.
 
 mod coalescing;
+mod short_summary;
 
 use std::{
     collections::BTreeMap,
@@ -431,20 +433,8 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
 /// event decides how long that is. Provider input is never included in failure
 /// output.
 pub async fn run() -> Result<(), HookFailure> {
-    let sequence = source_sequence()?;
-    let environment = FENCE_VARIABLES
-        .iter()
-        .filter_map(|variable| {
-            std::env::var(variable)
-                .ok()
-                .map(|value| ((*variable).into(), value))
-        })
-        .collect();
+    let sequence = source_sequence();
     let parent_process = hook_parent_process();
-    let fence = session_fence(&environment)?;
-    let runtime = std::env::var_os(RUNTIME_ENV)
-        .map(PathBuf::from)
-        .filter(|runtime| runtime.is_absolute());
     let started = Instant::now();
     let mut raw = Vec::new();
     // Input that never arrives is the caller's failure, not a slow broker.
@@ -457,9 +447,43 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
+    let event = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
+    if raw.len() > MAX_INPUT_BYTES || !event["hook_event_name"].is_string() {
+        // A cut-off PreCompact must never block Claude. Other failures
+        // still belong to the normal report path and its diagnostics.
+        const PRE_COMPACT: &[u8] = br#""PreCompact""#;
+        if raw
+            .windows(PRE_COMPACT.len())
+            .any(|word| word == PRE_COMPACT)
+        {
+            return Ok(());
+        }
+    } else if event["hook_event_name"] == "PreCompact" {
+        if short_summary::needed(event).await {
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "{}",
+                short_summary::INSTRUCTION.trim()
+            );
+        }
+        return Ok(());
+    }
     // A compaction reports a start too, but can come inside a turn.
-    let begins_session = session_start(&raw)
-        .is_some_and(|event| event.get("source").and_then(Value::as_str) != Some("compact"));
+    let begins_session = event["hook_event_name"] == "SessionStart" && event["source"] != "compact";
+    drop(event);
+    let sequence = sequence?;
+    let environment = FENCE_VARIABLES
+        .iter()
+        .filter_map(|variable| {
+            std::env::var(variable)
+                .ok()
+                .map(|value| ((*variable).into(), value))
+        })
+        .collect();
+    let fence = session_fence(&environment)?;
+    let runtime = std::env::var_os(RUNTIME_ENV)
+        .map(PathBuf::from)
+        .filter(|runtime| runtime.is_absolute());
     let deadline = started
         + if begins_session {
             SESSION_START_TIMEOUT
