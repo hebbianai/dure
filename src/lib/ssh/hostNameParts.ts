@@ -11,7 +11,7 @@ export function hostNameParts(text: string): string[] {
  *  such as "com", or the first letter of a longer one, holds together, so that
  *  no line is left with "com" alone. It is short enough for any line. */
 export function hostNameEnd(part: string): [before: string, held: string, after: string] {
-	const at = /[^-]?\.(?:[^-]{1,4}$|[^-])/.exec(part);
+	const at = /[^-]?\.(?:[^-]{1,4}$|[^-])/u.exec(part);
 	if (!at) return [part, "", ""];
 	const end = at.index + at[0].length;
 	return [part.slice(0, at.index), at[0], part.slice(end)];

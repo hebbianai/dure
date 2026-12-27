@@ -37,6 +37,7 @@ describe("hostNameEnd", () => {
 		["build-a.com", ["build-", "a.com", ""]],
 		["eu-west-1.", ["eu-west-1.", "", ""]],
 		["gate", ["gate", "", ""]],
+		["box🚀.internal", ["box", "🚀.i", "nternal"]],
 	])("holds the letters around the last dot of %s together", (part, pieces) => {
 		expect(hostNameEnd(part)).toEqual(pieces);
 	});
