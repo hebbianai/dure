@@ -426,7 +426,7 @@ describe("structured terminal record carrier", () => {
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
 			},
 		);
 
@@ -496,7 +496,7 @@ describe("structured terminal record carrier", () => {
 				]) {
 					request.onRecord(record.buffer as ArrayBuffer);
 				}
-				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 5 });
+				return Promise.resolve({ ...receipt, initialDeliveryRecordCount: 4 });
 			},
 		);
 
