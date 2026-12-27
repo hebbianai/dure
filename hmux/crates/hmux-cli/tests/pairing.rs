@@ -278,6 +278,14 @@ if [ "$mode" = capabilities ]; then
   if [ "$FAKE_OLDER" = yes ]; then echo pairing_v1; exit 0; fi
   exec "$HMUX_UNDER_TEST" capabilities
 fi
+if [ "$FAKE_OFFLINE_AFTER_PROBE" = yes ]; then
+  echo "ssh: connection timed out" >&2
+  exit 255
+fi
+if [ "$FAKE_PENDING_CONNECTION" = yes ]; then
+  "$HMUX_UNDER_TEST" pair "$mode" | sed 's/"connections":"[a-z_]*"/"connections":"pending"/'
+  exit $?
+fi
 if [ "$FAKE_ACCESS_V1" = yes ]; then
   tee "$HOME/request.json" | "$HMUX_UNDER_TEST" pair "$mode"
   exit $?
@@ -298,7 +306,7 @@ if [ "$FAKE_DROP_REPLY" = yes ]; then
   exit 255
 fi
 if [ "$FAKE_OLDER" = yes ]; then
-  "$HMUX_UNDER_TEST" pair "$mode" | sed 's/,"connections":"[a-z_]*"//'
+  tee "$HOME/legacy-request.json" | "$HMUX_UNDER_TEST" pair "$mode" | sed 's/,"connections":"[a-z_]*"//'
   exit $?
 fi
 exec "$HMUX_UNDER_TEST" pair "$mode"
@@ -378,6 +386,22 @@ exec "$HMUX_UNDER_TEST" pair "$mode"
         }
         assert_eq!(answer["hosts"][0]["installed"], true);
         answer["hosts"][0].clone()
+    }
+
+    fn withdraw(&self, id: &str) {
+        let result = self
+            .command()
+            .args(["pair", "revoke", id, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["hosts"][0]["removed"], false);
+        assert!(report["hosts"][0]["failure"].is_null());
     }
 
     fn access(&self) -> serde_json::Value {
@@ -1944,4 +1968,294 @@ fn a_lone_pin_without_failure_text_still_needs_removal() {
             .success()
     );
     assert!(read(&f.remote_authorized_keys()).is_empty());
+}
+
+#[test]
+fn withdrawing_typing_restores_watch_only() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--writable"]);
+    f.withdraw("invite");
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert!(
+        !line.contains("--role controller"),
+        "withdrawn typing rights survived"
+    );
+    assert_eq!(line.as_bytes(), watch);
+}
+
+#[test]
+fn withdrawing_watch_only_restores_typing() {
+    let f = Fixture::remote_only();
+    f.pair_build("typing", &["--writable"]);
+    let typing = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &[]);
+    f.withdraw("invite");
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert!(
+        line.contains("--role controller --allow-create"),
+        "typing rights were not restored"
+    );
+    assert_eq!(line.as_bytes(), typing);
+}
+
+#[test]
+fn withdrawing_uses_only_the_newest_remaining_installation_on_that_server() {
+    let f = Fixture::with_routes("jump-b");
+    f.pair_build("old", &["--writable"]);
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--forced-command", "withdraw this command"]);
+    f.pair_phone("elsewhere", &["other"]);
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    registry["devices"].as_array_mut().unwrap().reverse();
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    f.withdraw("invite");
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+}
+
+#[test]
+fn withdrawing_retries_a_failed_rights_change() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--writable"]);
+    let typing = read(&f.remote_authorized_keys());
+    let failed = f
+        .command()
+        .args(["pair", "revoke", "invite", "--json"])
+        .env("FAKE_OFFLINE_AFTER_PROBE", "yes")
+        .output()
+        .unwrap();
+    assert!(
+        !failed.status.success(),
+        "withdrawal succeeded without the server"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert!(report["hosts"][0]["failure"].is_string());
+    assert_eq!(f.access()["devices"].as_array().unwrap().len(), 2);
+    assert_eq!(read(&f.remote_authorized_keys()), typing);
+    f.withdraw("invite");
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+    assert_eq!(f.access()["devices"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn withdrawing_never_installs_a_missing_line_or_rewrites_a_personal_key() {
+    for contents in [String::new(), format!("# note\r\n{}", sample_public_key(9))] {
+        let f = Fixture::remote_only();
+        f.pair_build("watch", &[]);
+        f.pair_build("invite", &["--writable"]);
+        std::fs::write(f.remote_authorized_keys(), &contents).unwrap();
+        f.withdraw("invite");
+        assert_eq!(read(&f.remote_authorized_keys()), contents.as_bytes());
+        assert!(
+            !f.remote_home().join(".hmux/key-removal.json").exists(),
+            "a no-op withdrawal published a key removal"
+        );
+    }
+}
+
+#[test]
+fn withdrawing_on_an_older_server_sends_the_original_exact_line() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    f.pair_build("invite", &["--writable"]);
+    let typing = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    let result = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .env("FAKE_OLDER", "yes")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let request: serde_json::Value =
+        serde_json::from_slice(&read(&f.remote_home().join("legacy-request.json"))).unwrap();
+    assert_eq!(request["version"], 1);
+    assert_eq!(request["entry"], typing.trim_end());
+    assert!(
+        std::fs::read_to_string(f.path("ssh.log"))
+            .unwrap()
+            .contains("remove-authorized-key")
+    );
+}
+
+#[test]
+fn retrying_on_replaces_typing_after_a_watch_only_pairing() {
+    let f = Fixture::remote_only();
+    f.pair_build("phone", &["--writable"]);
+    assert_eq!(f.switch("build", "off", "FAKE_OK"), "removed");
+    assert_eq!(f.switch("build", "on", "FAKE_DROP_REPLY"), "unreachable");
+    f.pair_phone("watch", &[]);
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "added");
+    let line = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    assert!(
+        !line.contains("--role controller"),
+        "On kept the previous typing rights"
+    );
+    assert_eq!(line.lines().count(), 1);
+    let registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    assert_eq!(
+        line.trim_end(),
+        registry["devices"][1]["authorized_keys_entry"]
+    );
+}
+
+#[test]
+fn retrying_on_updates_the_first_managed_copy_and_leaves_personal_bytes() {
+    let f = Fixture::remote_only();
+    f.pair_build("old", &[]);
+    let old = std::fs::read_to_string(f.remote_authorized_keys())
+        .unwrap()
+        .trim_end()
+        .replace("hmux-pairing:old", "another computer");
+    f.pair_build("phone", &["--writable"]);
+    let typing = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    let personal = format!("command=\"my command\",restrict {}", sample_public_key(9));
+    std::fs::write(
+        f.remote_authorized_keys(),
+        format!("# start\r\n{old}\r\n# note\n{old}\n{personal}"),
+    )
+    .unwrap();
+    assert_eq!(f.switch("build", "on", "FAKE_OK"), "unmanaged");
+    assert_eq!(
+        read(&f.remote_authorized_keys()),
+        format!("# start\r\n{}\r\n# note\n{personal}", typing.trim_end()).as_bytes()
+    );
+}
+
+#[test]
+fn withdrawing_restores_the_laptop_entry_too() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--writable"]);
+    std::fs::copy(f.remote_authorized_keys(), f.laptop_authorized_keys()).unwrap();
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    for device in registry["devices"].as_array_mut().unwrap() {
+        device["hosts"][0]["this_laptop"] = serde_json::json!(true);
+    }
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    f.withdraw("invite");
+    assert_eq!(read(&f.laptop_authorized_keys()), watch);
+}
+
+#[test]
+fn withdrawing_after_a_lost_reply_retries_without_adding_a_missing_line() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = read(&f.remote_authorized_keys());
+    f.pair_build("invite", &["--writable"]);
+    let lost = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .env("FAKE_DROP_REPLY", "yes")
+        .output()
+        .unwrap();
+    assert!(!lost.status.success());
+    assert_eq!(read(&f.remote_authorized_keys()), watch);
+    assert_eq!(f.access()["devices"].as_array().unwrap().len(), 2);
+    std::fs::remove_file(f.remote_authorized_keys()).unwrap();
+    f.withdraw("invite");
+    assert!(!f.remote_authorized_keys().exists());
+}
+
+#[test]
+fn withdrawing_sends_a_checked_replacement_and_no_legacy_entry() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    let watch = std::fs::read_to_string(f.remote_authorized_keys()).unwrap();
+    f.pair_build("invite", &["--forced-command", "invite command"]);
+    let result = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .env("FAKE_ACCESS_V1", "yes")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let request: serde_json::Value =
+        serde_json::from_slice(&read(&f.remote_home().join("request.json"))).unwrap();
+    assert_eq!(request["version"], 2);
+    assert!(request.get("entry").is_none());
+    assert_eq!(request["replace_only"], watch.trim_end());
+    assert_eq!(
+        request["recorded_options"][0],
+        "command=\"invite command\",restrict"
+    );
+    assert_eq!(read(&f.remote_authorized_keys()), watch.as_bytes());
+    for (field, value) in [
+        ("version", serde_json::json!(1)),
+        ("entry", serde_json::json!(watch.trim_end())),
+        ("replace_only", serde_json::json!(sample_public_key(9))),
+        (
+            "recorded_options",
+            serde_json::json!(["command=\"invite command\""]),
+        ),
+    ] {
+        let mut request = request.clone();
+        request[field] = value;
+        let mut cmd = f
+            .command()
+            .env("HOME", f.remote_home())
+            .args(["pair", "remove-authorized-key"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        cmd.stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        assert!(!cmd.wait().unwrap().success(), "{field}");
+        assert_eq!(read(&f.remote_authorized_keys()), watch.as_bytes());
+    }
+}
+
+#[test]
+fn withdrawing_rejects_unrestricted_laptop_replacements() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    f.pair_build("invite", &["--writable"]);
+    let typing = read(&f.remote_authorized_keys());
+    std::fs::write(f.laptop_authorized_keys(), &typing).unwrap();
+    let mut registry: serde_json::Value = serde_json::from_slice(&read(&f.devices())).unwrap();
+    for device in registry["devices"].as_array_mut().unwrap() {
+        device["hosts"][0]["this_laptop"] = serde_json::json!(true);
+    }
+    registry["devices"][0]["authorized_keys_entry"] = serde_json::json!(sample_public_key(9));
+    std::fs::write(f.devices(), registry.to_string()).unwrap();
+    let result = f
+        .command()
+        .args(["pair", "revoke", "invite"])
+        .output()
+        .unwrap();
+    assert!(
+        !result.status.success(),
+        "unrestricted replacement accepted"
+    );
+    assert_eq!(read(&f.laptop_authorized_keys()), typing);
+    assert_eq!(f.access()["devices"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn withdrawing_keeps_the_connection_warning_without_claiming_removal() {
+    let f = Fixture::remote_only();
+    f.pair_build("watch", &[]);
+    f.pair_build("invite", &["--writable"]);
+    let result = f
+        .command()
+        .args(["pair", "revoke", "invite", "--json"])
+        .env("FAKE_PENDING_CONNECTION", "yes")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let host = &report["hosts"][0];
+    assert_eq!(host["removed"], false);
+    assert_eq!(host["connections"], "pending");
+    assert!(host["connectionWarning"].is_string());
+    assert!(host["failure"].is_null());
 }

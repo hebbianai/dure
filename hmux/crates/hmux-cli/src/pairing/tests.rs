@@ -143,7 +143,7 @@ impl AuthorizedKeyInstaller for ScriptedInstaller {
         _deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<installer::Installation, String> {
-        let entry = request.entry.as_str();
+        let entry = request.entry();
         if let Some(path) = &self.registry_path {
             let recorded: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(path).unwrap_or_default())

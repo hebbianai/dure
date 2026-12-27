@@ -1063,26 +1063,34 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // The pin is recorded before anything is sent, so a server that
         // failed without one was never sent the key.
         if !record.this_laptop && !device.may_hold_key(record) {
-            results.push((record, Ok(None)));
+            results.push((record, false, Ok(None)));
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
         // A removal may retry after this phone paired again. Only the
         // last pairing on this endpoint gives up a shared key.
-        let shared = device.key().is_some_and(|key| {
-            registry.devices().iter().any(|other| {
-                other.device_id != device.device_id
-                    && other.key() == Some(key)
-                    && other.hosts.iter().any(|row| {
-                        row.installed
-                            && ((record.this_laptop && row.this_laptop)
-                                || (!record.this_laptop
-                                    && row.same_account(
-                                        &host,
-                                        record.host_key_fingerprint.as_deref(),
-                                    )))
-                    })
-            })
+        let replacement = device.key().and_then(|key| {
+            registry
+                .devices()
+                .iter()
+                .filter(|other| {
+                    other.device_id != device.device_id
+                        && other.key() == Some(key)
+                        && other.hosts.iter().any(|row| {
+                            row.installed
+                                && if record.this_laptop {
+                                    row.this_laptop
+                                } else {
+                                    row.same_account(&host, record.host_key_fingerprint.as_deref())
+                                }
+                        })
+                })
+                .max_by_key(|other| other.paired_at_unix_ms)
+                .map(|other| ApplyRequest {
+                    version: installer::ACCESS_VERSION,
+                    line: installer::KeyLine::ReplaceOnly(other.authorized_keys_entry.clone()),
+                    recorded_options: registry.recorded_options(&other.authorized_keys_entry),
+                })
         });
         // Every recorded host is attempted, including ones whose install
         // failed: "the install failed" and "the install succeeded and the
@@ -1090,25 +1098,27 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // removal that finds nothing is one wasted ssh.
         let shared_pin = device
             .key()
-            .filter(|_| shared && !record.this_laptop)
+            .filter(|_| replacement.is_some() && !record.this_laptop)
             .and_then(|key| registry.phone_host(key, &host, &[]))
             .filter(|found| found.exact && found.record.installed)
             .and_then(|found| found.record.host_key_fingerprint.clone());
         let pin = shared_pin
             .as_deref()
             .or(record.host_key_fingerprint.as_deref());
-        match installer.revoke(&host, &request, pin, shared) {
+        match installer.revoke(&host, &request, pin, replacement.as_ref()) {
             Ok(receipt) => {
-                if receipt.is_none()
-                    && let (Some(key), Some(pin)) = (device.key(), shared_pin)
-                {
+                // Only the v2 receipt confirms replacement. The v1 fallback
+                // removed the old server's separate per-pairing line.
+                let shared = replacement.is_some() && receipt.version == installer::ACCESS_VERSION;
+                if shared && let (Some(key), Some(pin)) = (device.key(), shared_pin) {
                     registry.keep_shared_pin(key, &host, &pin)?;
                 }
-                results.push((record, Ok(receipt)));
+                let report = (!shared || receipt.installed).then_some(receipt);
+                results.push((record, shared, Ok(report)));
             }
             Err(error) => {
                 unreachable += 1;
-                results.push((record, Err(error)));
+                results.push((record, false, Err(error)));
             }
         }
     }
@@ -1119,13 +1129,13 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             serde_json::to_string_pretty(&serde_json::json!({
                 "schemaVersion": 1,
                 "deviceId": device.device_id,
-                "hosts": results.iter().map(|(record, outcome)| serde_json::json!({
+                "hosts": results.iter().map(|(record, shared, outcome)| serde_json::json!({
                     "id": record.id,
                     "name": record.name,
                     "host": record.host,
                     "port": record.port,
                     "user": record.user,
-                    "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "removed": !shared && outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
                     "skipped": matches!(outcome, Ok(None)),
                     "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
                     "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
@@ -1136,10 +1146,10 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         )?;
     } else {
         cli_println!("Revoking {} ({})", device.device_name, device.device_id)?;
-        for (record, outcome) in &results {
+        for (record, shared, outcome) in &results {
             match outcome {
                 Ok(receipt) => {
-                    let action = if receipt.is_none() && device.may_hold_key(record) {
+                    let action = if *shared {
                         "Shared "
                     } else if receipt.as_ref().is_some_and(|r| r.installed) {
                         "Removed"
@@ -1185,8 +1195,8 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let mut retry = device.clone();
     retry.hosts = results
         .into_iter()
-        .filter(|(_, result)| result.is_err())
-        .map(|(host, _)| host.clone())
+        .filter(|(_, _, result)| result.is_err())
+        .map(|(host, _, _)| host.clone())
         .collect();
     registry.persist(&retry)?;
     Err(CliError(format!(
@@ -1275,27 +1285,6 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let version = request.version;
-    let line = &request.entry;
-    // A line without both options is not an entry this feature produced, and
-    // writing it would mean an ssh hop could append arbitrary authorized_keys
-    // content through a program whose name says it installs pairing keys.
-    // Shape-matched against the exact line `AuthorizedKeyEntry::build` emits,
-    // not merely searched for the words: a comment field containing the text
-    // "restrict" must not be enough to get an unrestricted key written by a
-    // program whose name says it installs restricted ones.
-    if line.contains('\n')
-        || line.contains('\r')
-        || !authorized_keys::is_restricted(line)
-        || request.recorded_options.iter().any(|options| {
-            options.contains(['\n', '\r']) || !authorized_keys::restricted_options(options)
-        })
-    {
-        return Err(CliError(
-            "refusing an authorized_keys line that is not a single restricted forced-command entry"
-                .into(),
-        )
-        .into());
-    }
     let (mut receipt, legacy_host_key_fingerprint) = if remove {
         (
             installer::revoke_locally(&home, &request).map_err(CliError)?,

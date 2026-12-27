@@ -248,8 +248,8 @@ impl AuthorizedKeysFile {
         [file, second]
     }
 
-    /// A switch never replaces an existing key. Pairing must update its
-    /// restrictions in place, since sshd takes the first matching line.
+    /// Pairing and On both set the restrictions at the first managed copy.
+    /// sshd takes the first matching line, including a personal one.
     pub(crate) fn append(
         &self,
         entry: &str,
@@ -265,7 +265,7 @@ impl AuthorizedKeysFile {
         let first = matches.next();
         let personal = |options: &[u8]| !managed(options, recorded, others);
         let unmanaged = first.is_some_and(personal) || (!pairing && matches.any(personal));
-        let edit = if pairing && first.is_some() {
+        let edit = if first.is_some() {
             remove_entry(&existing, entry, others, true)
         } else {
             match append_entry(&existing, entry) {
@@ -285,33 +285,38 @@ impl AuthorizedKeysFile {
         })
     }
 
-    /// Removes `entry` under the same lock and the same atomicity.
+    /// Withdraw a pairing under the same lock. When a pairing survives,
+    /// replace only managed copies, even if the original line is missing.
     pub(crate) fn remove<T>(
         &self,
         entry: &str,
         others: &[String],
+        replace_only: bool,
         deadline: Instant,
-        after: impl FnOnce() -> T,
+        after: impl FnOnce(bool) -> T,
     ) -> io::Result<(AppliedChange, T)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
         let (_, key) =
             fields(entry.as_bytes()).ok_or_else(|| io::Error::other("invalid pairing key"))?;
-        let secondary = may_contain_key(&read_optional(&self.secondary)?, key);
-        let removed = remove_entry(&existing, entry, others, false);
-        if let Some(contents) = &removed {
+        let secondary = !replace_only && may_contain_key(&read_optional(&self.secondary)?, key);
+        let edit = remove_entry(&existing, entry, others, replace_only);
+        if let Some(contents) = &edit {
             self.replace_contents(&directory, contents)?;
         }
-        let change = if secondary || may_contain_key(removed.as_deref().unwrap_or(&existing), key) {
+        let change = if secondary
+            || (!replace_only && may_contain_key(edit.as_deref().unwrap_or(&existing), key))
+        {
             AppliedChange::Unmanaged
-        } else if removed.is_some() {
+        } else if edit.is_some() {
             AppliedChange::Written
         } else {
             AppliedChange::AlreadyPresent
         };
-        // Also publish on retry after a key that was already taken out.
-        Ok((change, after()))
+        // A full removal must publish even on retry. A shared withdrawal
+        // only needs to end old gateways if it rewrote the forced command.
+        Ok((change, after(edit.is_some())))
     }
 
     fn ssh_directory(&self) -> io::Result<PathBuf> {
@@ -515,7 +520,8 @@ mod tests {
         let file = AuthorizedKeysFile::in_home(home.path());
         file.append(ENTRY, &[], false).unwrap();
         let (_, published) = file
-            .remove(ENTRY, &[], Instant::now(), || {
+            .remove(ENTRY, &[], false, Instant::now(), |changed| {
+                assert!(changed);
                 assert!(std::fs::read(file.path()).unwrap().is_empty());
                 let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
                 assert!(other.try_lock_exclusive().is_err());
