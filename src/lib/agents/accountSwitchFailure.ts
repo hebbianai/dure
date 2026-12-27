@@ -184,11 +184,13 @@ export function isSwitchNotFailed(failure: unknown): boolean {
  * its backend was busy, didn't answer in time or is still coming back. A login
  * that can't be used is not that, though the person may fix it. */
 export function switchFailurePasses(failure: unknown): boolean {
-	return (
-		isSwitchRecovering(failure) ||
-		(switchMayWorkAgain(failure) &&
-			!/^account_switch_(target|current)_/.test(failureCode(failure) ?? ""))
-	);
+	if (isSwitchRecovering(failure)) return true;
+	const loginCannotBeUsed =
+		/^account_switch_(target|current)_/.test(failureCode(failure) ?? "") ||
+		(failure instanceof DureBackendRequestError &&
+			ownLoginFailure(failure.code) !== undefined) ||
+		!!accountFolderEntries(textOf(failure));
+	return !loginCannotBeUsed && switchMayWorkAgain(failure);
 }
 
 /** Whether another press of the same switch may get past its failure, also

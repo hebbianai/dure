@@ -7,6 +7,7 @@ import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
+import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
@@ -381,6 +382,12 @@ it.each([
 		offeredAgain: true,
 	},
 	{
+		kind: "a busy agent, which another press may get past",
+		failure: { kind: "operation", disposition: "retry_same" } as const,
+		offeredAgain: true,
+		busy: true,
+	},
+	{
 		kind: "no answer from the backend",
 		failure: { kind: "transport" } as const,
 		offeredAgain: true,
@@ -426,6 +433,7 @@ it.each([
 	worded,
 	underWay,
 	unsure,
+	busy,
 }) => {
 	let refuse: (error: Error) => void = () => {};
 	const perform = vi.fn().mockImplementation(
@@ -471,7 +479,9 @@ it.each([
 						why,
 						refusal,
 					)
-				: refusal;
+				: busy
+					? new DureAgentRuntimeSourceActiveError(refusal)
+					: refusal;
 	await act(async () => {
 		refuse(said);
 		await pressed?.catch(() => undefined);
