@@ -103,6 +103,7 @@ export interface CensusModel {
 }
 
 export interface CensusActions extends PhoneUpdateActions {
+  readonly openFailedStart?: (key: string) => void;
   readonly finishAt?: (deadline: number | undefined) => void;
   /** Opens the conversation with an agent that said something. */
   readonly openTalk?: (talk: RecentListRow) => void;

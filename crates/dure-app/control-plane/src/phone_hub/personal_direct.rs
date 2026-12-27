@@ -13,7 +13,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dure_app::{AgentIdV1, DomainStore as _};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use dure_app::{AgentIdV1, AgentSpawnJournalStateV1, AgentSpawnStageV1, DomainStore as _};
+use dure_hub_protocol::personal::{FailedStart, StartStage};
 use dure_team::host::RecentPage;
 use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
 use serde::Deserialize;
@@ -81,15 +83,123 @@ async fn live_name(
     let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
         return Ok(None);
     };
+    current_name(state, &agent_id).await
+}
+
+async fn current_name(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+) -> Result<Option<String>, BackendDispatchError> {
     let record = state
         .store
-        .agent(&agent_id)
+        .agent(agent_id)
         .await
         .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
     Ok(match record {
         Some(record) => Some(state.phone_hub.agent_name(&state.store, record).await),
         None => None,
     })
+}
+
+/// A null annotation means the record could not be read. The phone keeps
+/// that conversation's last known start until the next authoritative read.
+pub(super) type Starts = std::collections::BTreeMap<String, Option<FailedStart>>;
+
+const CUT_OFF_MS: i64 = 10 * 60_000;
+
+/// Same boundary as readingOf in failedStart.ts and CUT_OFF_MS in startOutcome.ts.
+/// Used again under the operation lock when a phone asks to discard a start.
+pub(super) fn failed_start(
+    state: AgentSpawnJournalStateV1,
+    stage: Option<AgentSpawnStageV1>,
+    code: Option<&str>,
+    launched: bool,
+    at: i64,
+    now: i64,
+) -> Option<FailedStart> {
+    use AgentSpawnJournalStateV1 as State;
+    use AgentSpawnStageV1 as Stage;
+    if launched || !(1..=8_640_000_000_000_000).contains(&at) {
+        return None;
+    }
+    let stage = match state {
+        State::RetryRequired if code != Some(crate::folder_questions::WAITING) => match stage? {
+            Stage::Worktree => StartStage::Worktree,
+            Stage::RuntimeLaunch => StartStage::RuntimeLaunch,
+            Stage::StructuredLaunch => StartStage::StructuredLaunch,
+            _ => return None,
+        },
+        State::Applying | State::InspectBeforeRetry if now.saturating_sub(at) >= CUT_OFF_MS => {
+            StartStage::Interrupted
+        }
+        _ => return None,
+    };
+    Some(FailedStart {
+        start_failed_at_ms: at as u64,
+        stage,
+        reason: code.and_then(|code| serde_json::from_value(json!(code)).ok()),
+    })
+}
+
+/// Read the same projection once for both discards and failure details.
+/// A removed runtime leaves its history. Only a discarded start loses its row.
+async fn phone_name(
+    state: &ServiceState,
+    agent: &AgentRef,
+    starts: &mut Starts,
+    discarded: &mut std::collections::BTreeSet<AgentRef>,
+    now: i64,
+) -> Result<Option<String>, BackendDispatchError> {
+    let Ok(id) = AgentIdV1::new(agent.as_str()) else {
+        return Ok(None);
+    };
+    let observed = read_from(&state.store, &id)
+        .await
+        .map_err(BackendDispatchError::from)?;
+    if observed.is_removed() {
+        return Ok(None);
+    }
+    if matches!(observed, AgentRuntimeObservedV1::Unmanaged) {
+        match state.store.recent_agent_start(&id).await {
+            Ok(Some(run)) if run.backend_id == state.descriptor.backend_id => {
+                if run.state == AgentSpawnJournalStateV1::Failed {
+                    if run.code.as_deref() == Some(crate::agent_spawn_discard::DISCARDED) {
+                        discarded.insert(agent.clone());
+                    }
+                    return Ok(None);
+                }
+                if !run.launched
+                    && matches!(
+                        run.state,
+                        AgentSpawnJournalStateV1::Applying
+                            | AgentSpawnJournalStateV1::InspectBeforeRetry
+                    )
+                    && (1..=now).contains(&run.updated_at_ms)
+                    && now - run.updated_at_ms < CUT_OFF_MS
+                {
+                    state
+                        .phone_hub
+                        .personal_progress
+                        .invalidate_at(run.updated_at_ms + CUT_OFF_MS);
+                }
+                if let Some(start) = failed_start(
+                    run.state,
+                    run.stage,
+                    run.code.as_deref(),
+                    run.launched,
+                    run.updated_at_ms,
+                    now,
+                ) {
+                    starts.insert(agent.as_str().to_owned(), Some(start));
+                }
+            }
+            Err(_) => {
+                starts.insert(agent.as_str().to_owned(), None);
+            }
+            _ => {}
+        }
+    }
+    current_name(state, &id).await
 }
 
 /// Fills in what the core does not know of this backend's agents in a
@@ -100,6 +210,7 @@ pub(super) async fn name_parties(
     state: &ServiceState,
     opened: &crate::team::Opened,
     page: &mut RecentPage,
+    mut starts: Option<&mut Starts>,
 ) -> Result<(), BackendDispatchError> {
     let agents = || {
         page.items
@@ -113,12 +224,25 @@ pub(super) async fn name_parties(
         .await
         .map_err(personal_error)?;
     let mut live = std::collections::BTreeMap::new();
+    let mut discarded = std::collections::BTreeSet::new();
+    let now = crate::now_ms().unwrap_or_default();
     for agent in agents() {
         if let std::collections::btree_map::Entry::Vacant(slot) = live.entry(agent) {
-            let name = live_name(state, slot.key()).await?;
+            let agent = slot.key();
+            let name = match starts.as_deref_mut() {
+                Some(starts) => phone_name(state, agent, starts, &mut discarded, now).await?,
+                None => live_name(state, agent).await?,
+            };
             slot.insert(name);
         }
     }
+    page.items.retain(|item| {
+        !item
+            .with
+            .first()
+            .and_then(|party| party.agent_id.as_ref())
+            .is_some_and(|agent| discarded.contains(agent))
+    });
     let ids: Vec<_> = live
         .keys()
         .filter_map(|agent| AgentIdV1::new(agent.as_str()).ok())

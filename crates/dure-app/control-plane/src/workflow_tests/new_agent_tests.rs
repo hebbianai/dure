@@ -1616,6 +1616,336 @@ async fn is_here(state: &ServiceState, run: &dure_app::AgentSpawnJournalReceiptV
         .unwrap()
 }
 
+pub(super) async fn phone_recent(
+    phone: &crate::phone_hub::test_support::Phone,
+    limit: usize,
+) -> Vec<Value> {
+    phone_recent_page(phone, limit).await["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+async fn phone_recent_page(phone: &crate::phone_hub::test_support::Phone, limit: usize) -> Value {
+    use dure_hub_protocol::personal::PersonalOutcome;
+    let query = json!({"read":"recent","kinds":["dm"],"limit":limit});
+    let PersonalOutcome::Result(read) =
+        super::team_personal_phone_tests::personal_request(phone, query).await
+    else {
+        panic!("expected the person's recent conversations")
+    };
+    read["answer"]["with"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_match_the_desktop_cutoff_and_folder_wait() {
+    let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    start(&state, note("timing", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    let item = async || phone_recent(&phone, 50).await.remove(0);
+    assert!(item().await["failedStart"].is_object());
+    on_store(&state, "UPDATE agent_spawn_receipts SET receipt_json=json_set(receipt_json,'$.recovery.error_code','agent_spawn_waiting_for_folder_trust')").await;
+    assert!(item().await.get("failedStart").is_none());
+    on_store(&state, "UPDATE agent_spawn_receipts SET state='applying',receipt_json=json_set(receipt_json,'$.state','applying','$.recovery',json_object('kind','continue','stage','runtime_launch'))").await;
+    assert!(item().await.get("failedStart").is_none());
+    let mut watch = state.phone_hub.personal_progress.changes();
+    on_store(&state, "UPDATE agent_spawn_receipts SET created_at_ms=1,updated_at_ms=CAST(unixepoch('subsec')*1000 AS INTEGER)-599000,
+        receipt_json=json_set(receipt_json,'$.updatedAtMs',CAST(unixepoch('subsec')*1000 AS INTEGER)-599000)").await;
+    assert!(item().await.get("failedStart").is_none());
+    tokio::time::timeout(std::time::Duration::from_secs(4), watch.changed())
+        .await
+        .expect("the cutoff wakes the existing watch")
+        .unwrap();
+    assert_eq!(item().await["failedStart"]["stage"], "interrupted");
+    on_store(&state, "UPDATE agent_spawn_receipts SET created_at_ms=1,updated_at_ms=1,receipt_json=json_set(receipt_json,'$.updatedAtMs',1)").await;
+    assert_eq!(
+        item().await["failedStart"],
+        json!({"stage":"interrupted","startFailedAtMs":1})
+    );
+    on_store(&state, "UPDATE agent_spawn_receipts SET state='inspect_before_retry',receipt_json=json_set(receipt_json,'$.state','inspect_before_retry','$.recovery.kind','inspect_before_retry')").await;
+    assert_eq!(item().await["failedStart"]["stage"], "interrupted");
+    on_store(&state, "UPDATE agent_spawn_receipts SET receipt_json=json_set(receipt_json,'$.completed',json_array(json_object('stage','structured_launch')))").await;
+    assert!(item().await.get("failedStart").is_none());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_without_a_direct_message_never_appear() {
+    use super::child_result_delivery_tests::{apply_registered_child, register_child_project};
+    let (root, state, _, _) = fixture(vec![
+        LaunchOutcome::Reject("hmux_managed_runtime_failed"),
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Fail("launch_failed"),
+    ])
+    .await;
+    super::schedule_runtime_tests::prepare_schedule(&root, &state).await;
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    let occurrences = state.store.schedule_occurrences(None, 10).await.unwrap();
+    assert_eq!(
+        occurrences[0].launch_state,
+        dure_app::ScheduleLaunchStateV1::Failed
+    );
+    let _repo = register_child_project(&state).await;
+    for fields in [
+        json!({"idempotencyKey":"dure-run","agentName":"standalone"}),
+        json!({"parentAgent":{"agentId":"agent-lead"}}),
+    ] {
+        let run = apply_registered_child(&state, fields, None).await;
+        assert_eq!(run.state, dure_app::AgentSpawnJournalStateV1::RetryRequired);
+    }
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    assert!(
+        json!(phone.catalog().await)["agent_spawn"]
+            .get("failed_starts")
+            .is_none()
+    );
+    crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    assert!(phone_recent(&phone, 50).await.is_empty());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_with_fifty_conversations_in_five_thousand_runs() {
+    let (_root, mut state, launcher, _) = fixture(
+        (0..50)
+            .map(|_| LaunchOutcome::Fail("launch_failed"))
+            .collect(),
+    )
+    .await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    for i in 0..50 {
+        let failed = start(
+            &state,
+            note(&format!("load-{i}"), json!({"kind":"no_project"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["receipt"]["state"], "retry_required");
+    }
+    // Unrelated Runs need only the planned event and current projection for this read.
+    on_store(&state, "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 4950)
+        INSERT INTO agent_spawn_receipts(operation_id,idempotency_key,plan_token,state,last_sequence,receipt_json,created_at_ms,updated_at_ms)
+        SELECT 'extra-' || n,'extra-' || n,plan_token,'succeeded',last_sequence,
+          json_set(receipt_json,'$.plan.agentId','agent-extra-' || n,'$.state','succeeded','$.operationId','extra-' || n,
+              '$.recovery',json_object('kind','none')),created_at_ms,updated_at_ms
+        FROM numbers CROSS JOIN (SELECT * FROM agent_spawn_receipts LIMIT 1)").await;
+    on_store(&state, "INSERT INTO agent_spawn_events(event_id,operation_id,sequence,plan_token,idempotency_key,agent_id,body_json,recorded_at_ms)
+        SELECT r.operation_id,r.operation_id,1,r.plan_token,r.idempotency_key,r.planned_agent_id,e.body_json,e.recorded_at_ms
+        FROM agent_spawn_receipts r CROSS JOIN (SELECT body_json, recorded_at_ms FROM agent_spawn_events WHERE sequence=1 LIMIT 1) e
+        WHERE r.operation_id LIKE 'extra-%'").await;
+    let mut timings = Vec::new();
+    for _ in 0..11 {
+        let began = std::time::Instant::now();
+        let page = phone_recent(&phone, 50).await;
+        timings.push(began.elapsed());
+        assert_eq!(page.len(), 50);
+        assert!(page.iter().all(|item| item["failedStart"].is_object()));
+    }
+    timings.sort();
+    println!(
+        "5000 runs, 50 failed, 50 conversations, median {:?}, max {:?}",
+        timings[5], timings[10]
+    );
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_refill_the_page_and_isolate_broken_records() {
+    let (_root, mut state, launcher, _) = fixture(
+        (0..66)
+            .map(|_| LaunchOutcome::Fail("launch_failed"))
+            .collect(),
+    )
+    .await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let mut newest = Value::Null;
+    for i in 0..66 {
+        newest = start(
+            &state,
+            note(&format!("many-{i}"), json!({"kind":"no_project"})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(newest["receipt"]["state"], "retry_required");
+    }
+    discard(&state, &newest["receipt"]["operationId"])
+        .await
+        .unwrap();
+    assert_eq!(phone_recent(&phone, 1).await.len(), 1);
+    for key in ["many-63", "many-62"] {
+        let run = recorded(&state, key).await;
+        discard(&state, &json!(run.operation_id)).await.unwrap();
+    }
+    assert_eq!(phone_recent(&phone, 3).await.len(), 3);
+    // Many discarded starts in a row don't make one request read without end.
+    for i in (54..62).chain([64]) {
+        let run = recorded(&state, &format!("many-{i}")).await;
+        discard(&state, &json!(run.operation_id)).await.unwrap();
+    }
+    let short = phone_recent_page(&phone, 1).await;
+    assert_eq!(short["items"], json!([]));
+    assert!(short["next"].is_object(), "{short}");
+    assert_eq!(phone_recent(&phone, 4).await.len(), 4);
+    on_store(&state, "UPDATE agent_spawn_receipts SET receipt_json = '{}' WHERE operation_id = (SELECT operation_id FROM agent_spawn_receipts WHERE state='retry_required' ORDER BY updated_at_ms DESC LIMIT 1)").await;
+    let page = phone_recent(&phone, 50).await;
+    assert_eq!(page.len(), 50);
+    assert_eq!(
+        page.iter()
+            .filter(|item| item["failedStart"].is_object())
+            .count(),
+        49
+    );
+    assert_eq!(
+        page.iter()
+            .filter(|item| item.get("failedStart") == Some(&Value::Null))
+            .count(),
+        1
+    );
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_wake_the_personal_watch_on_failure_and_discard() {
+    let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let mut watch = state.phone_hub.personal_progress.changes();
+    let failed = start(&state, note("notify", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    watch.borrow_and_update();
+    assert!(phone_recent(&phone, 50).await[0]["failedStart"].is_object());
+    discard(&state, &failed["receipt"]["operationId"])
+        .await
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
+    assert!(phone_recent(&phone, 50).await.is_empty());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_follow_the_run_with_and_without_a_screen() {
+    use crate::phone_hub::test_support::attach_as;
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
+    use dure_hub_protocol::hello::HubRequest;
+
+    let (_root, mut state, launcher, _) = fixture(vec![
+        LaunchOutcome::Fail("agent_runtime_workspace_unavailable"),
+        LaunchOutcome::Fail("launch_failed"),
+        LaunchOutcome::Succeed,
+    ])
+    .await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let _repository = super::child_result_delivery_tests::register_child_project(&state).await;
+    let listed = async || phone_recent(&phone, 50).await;
+    let remove = async |run: &dure_app::AgentSpawnJournalReceiptV1| {
+        phone
+            .ask::<HubAgentRemoveResult>(HubRequest::RemoveAgentV1 {
+                agent_id: run.plan.agent_id.to_string(),
+                action_id: format!("start:{}:press", run.updated_at_ms),
+            })
+            .await
+    };
+    let failed = start(&state, project_note("failed")).await.unwrap();
+    assert_eq!(failed["receipt"]["state"], "retry_required");
+    let run = recorded(&state, "failed").await;
+    let item = &listed().await[0];
+    let party = &item["with"][0];
+    assert_eq!(party["agentId"], json!(run.plan.agent_id));
+    assert_eq!(party["name"], "Write release notes");
+    assert_eq!(party["provider"], "codex");
+    assert_eq!(party["project"], "Child result fixture");
+    let expected = json!({"startFailedAtMs":run.updated_at_ms,
+        "stage":"runtime_launch","reason":"agent_runtime_workspace_unavailable"});
+    assert_eq!(listed().await[0]["failedStart"], expected);
+    let screen = attach_as(
+        &state.phone_hub,
+        "stable",
+        Arc::new(super::notice_tests::QuietScreen),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed().await[0]["failedStart"], expected);
+    drop(screen);
+    for _ in 0..2 {
+        assert!(remove(&run).await.removed);
+    }
+    assert_eq!(
+        recorded(&state, "failed").await.terminal_code.as_deref(),
+        Some(agent_spawn_discard::DISCARDED)
+    );
+    assert!(listed().await.is_empty());
+    let failed = start(&state, project_note("retry")).await.unwrap();
+    let run = recorded(&state, "retry").await;
+    assert_eq!(
+        listed().await[0]["with"][0]["agentId"],
+        json!(run.plan.agent_id)
+    );
+    let (again, _) = again_from_work(&state, &failed).await;
+    assert_eq!(again["receipt"]["state"], "succeeded");
+    let stale = remove(&run).await;
+    assert!(
+        !stale.removed,
+        "a stale confirmation must not stop a running agent"
+    );
+    assert_eq!(
+        stale.code,
+        Some(dure_hub_protocol::agent_remove::AgentRemoveRefusal::SourceRetained)
+    );
+    assert!(listed().await[0].get("failedStart").is_none());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_include_chat_before_its_runtime_is_recorded() {
+    let (root, mut state, _, _) = fixture(vec![]).await;
+    state.agent_providers =
+        Arc::new(crate::provider_extension::test_codex_structured_agent_provider_registry());
+    install_codex_chat(&root, &mut state, "#!/bin/sh\nexit 1\n");
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let mut request = note("chat", json!({"kind":"no_project"}));
+    request
+        .as_object_mut()
+        .unwrap()
+        .remove("interactionPreference");
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "retry_required");
+    let listed = json!(phone.catalog().await);
+    let row = &phone_recent(&phone, 50).await[0];
+    assert_eq!(row["failedStart"]["stage"], "structured_launch");
+    assert_eq!(
+        row["with"][0]["agentId"],
+        sent["receipt"]["plan"]["agentId"]
+    );
+    assert!(listed["chat_sessions"].is_null());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_failed_starts_removed_on_desktop_leave_no_conversation_row() {
+    let (_root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Fail("launch_failed")]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher));
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let failed = start(&state, note("removed", json!({"kind":"no_project"})))
+        .await
+        .unwrap();
+    assert_eq!(phone_recent(&phone, 50).await.len(), 1);
+    assert!(phone_recent(&phone, 50).await[0]["failedStart"].is_object());
+    discard(&state, &failed["receipt"]["operationId"])
+        .await
+        .unwrap();
+    assert!(phone_recent(&phone, 50).await.is_empty());
+    assert!(json!(phone.catalog().await)["agent_spawn"]["failed_starts"].is_null());
+    state.phone_hub.shutdown().await;
+}
+
 /// A failed start could not be removed: nothing but its own retry took it (#3532).
 #[tokio::test]
 async fn a_start_that_never_ran_is_discarded_once_and_keeps_its_note_and_worktree() {
