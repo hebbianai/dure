@@ -92,13 +92,23 @@ WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence = (
 )
 "#;
 
-/// The message that a failed turn (?4, or its message ?5) answered.
+/// The message that a failed turn (?4, or its message ?5) answered: the
+/// newest under either ID that the turn took. One its provider refused (its
+/// effect failed, and not as unconfirmed, ?6) was never taken. The failure's
+/// own message is kept whatever became of it: a start its provider refused
+/// is what that failure is about.
 pub(crate) const FAILED_INPUT_SQL: &str = r#"
 SELECT json_extract(body_json, '$.markdown')
-FROM agent_timeline_rows INDEXED BY agent_timeline_rows_user_messages
+FROM agent_timeline_rows AS message INDEXED BY agent_timeline_rows_user_messages
 WHERE interaction_session_id = ?1 AND timeline_epoch = ?2 AND sequence < ?3
   AND (turn_id = ?4 OR client_message_id = ?5)
   AND body_type = 'message' AND json_extract(body_json, '$.role') = 'user'
+  AND (client_message_id IS ?5 OR NOT EXISTS (
+      SELECT 1 FROM agent_turn_effects AS refused
+      WHERE refused.interaction_session_id = ?1
+        AND refused.client_message_id = message.client_message_id
+        AND refused.state = 'failed'
+        AND json_extract(refused.provider_receipt_json, '$.errorCode') IS NOT ?6))
 ORDER BY sequence DESC LIMIT 1
 "#;
 
@@ -4265,6 +4275,7 @@ pub(crate) async fn latest_failure_on(
                 .as_ref()
                 .map(|id| id.as_str()),
         )
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_agent_failed_input", error))?;

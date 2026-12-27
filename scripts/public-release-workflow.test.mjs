@@ -232,6 +232,8 @@ test("release admission is manual, canonical-main-only and read-only by default"
   ).toBe('node scripts/release-public.mjs preflight "$RUNNER_TEMP/selection.json"');
   expect(workflow.on.workflow_dispatch.inputs.source_ref).toMatchObject({ default: "main", required: false });
   expect(workflow.on.workflow_dispatch.inputs).not.toHaveProperty("source_sha");
+  // The version floor costs a few reads, so a stuck one ends soon (#1598).
+  expect(workflow.jobs.source["timeout-minutes"]).toBe(5);
   const selection = workflow.jobs.source.steps.at(-1);
   expect(selection.with).toMatchObject({ name: "release-selection", path: "${{ runner.temp }}/selection.json" });
   expect(selection.with.overwrite).not.toBe(true);
