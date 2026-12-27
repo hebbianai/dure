@@ -457,6 +457,21 @@ describe("a Work row whose agent works (#2651)", () => {
 		expect(words("failed")).toBe("failed says");
 	});
 
+	it("gives the reason its agent stopped for, read whole (#4550)", () => {
+		runsHere(["refused", "limit"], 3 * MINUTE);
+		const why = { refused: "provider_error", limit: "usage_limit" } as const;
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(why).map(([key, turnFailure]) => [`session-${key}`, { ...sessions[`session-${key}`], attention: "error", turnFailure }]),
+			) as typeof sessions,
+		}));
+		listed.rows = [agentRow("refused", 0, "error"), agentRow("limit", 0, "error")];
+		render(<WorkConversationList />);
+		expect(words("refused")).toBe(t("agents.chat.turnFailure.providerError"));
+		expect(words("limit")).toBe(t("agents.chat.turnFailure.usageLimit"));
+		expect(screen.getByText("limit").closest("button")?.querySelector(".text-meta.flex-1")?.className).not.toContain("truncate");
+	});
+
 	it("keeps them for an agent this app doesn't run", () => {
 		useStore.setState({ agents: [] });
 		listed.rows = [agentRow("elsewhere", 0, "working")];

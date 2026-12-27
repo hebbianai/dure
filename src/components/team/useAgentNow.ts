@@ -13,7 +13,7 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
+import { presentTurnFailure, type TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
@@ -133,7 +133,7 @@ export function useAppAgentNow(
  * alike (#4550), when, where the words name no time of their own, and what
  * its person can do about it. */
 export function stopWords(
-	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
+	{ sinceMs, limitResetsAtMs, promptWaits, reason, cause }: AgentStop,
 	nowMs = Date.now(),
 ): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
 	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
@@ -143,7 +143,7 @@ export function stopWords(
 			: undefined;
 	if (limit) return { text: limit, recoveries: [] };
 	return {
-		text: t("agents.chat.lifecycle.turn_failed"),
+		text: t(reason ? presentTurnFailure(reason, cause).copy : "agents.chat.lifecycle.turn_failed"),
 		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
 		recoveries: ["go_on"],
 	};

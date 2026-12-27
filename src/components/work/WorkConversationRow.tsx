@@ -338,8 +338,8 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
 											waits ? "text-foreground/90" : "text-muted-foreground",
-											// Why it didn't start is read whole, though nothing waits.
-											waits || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
+											// Why it stopped or didn't start is read whole, though nothing waits.
+											said.stopped ? "line-clamp-3" : waits || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}

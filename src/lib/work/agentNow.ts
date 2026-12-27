@@ -10,6 +10,7 @@ import {
 	waitingProgramStatusNotice,
 	workingProgramMessage,
 } from "@/lib/agents/programStatus";
+import type { TurnFailureCause, TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 import { structuredAgentActivity, type StructuredAgentRuntimeTiers } from "@/lib/agents/structuredAgentRuntime";
@@ -23,6 +24,10 @@ export interface AgentReportedError {
 	/** No turn failed: a Chat's message waits, and only a person can start its
 	 * runtime again (`DureAgentActivityV1.wait`). */
 	promptWaits?: true;
+	/** Why its turn failed, where they know it, and what the provider reported
+	 * of that. */
+	reason?: TurnFailureReason;
+	cause?: TurnFailureCause;
 }
 
 /** Why an agent stopped, as far as it is known. Without `promptWaits` its
@@ -100,9 +105,11 @@ export function reportedError(
 			? chat
 			: state.sessionAgentRuntimeState[agent.sessionId];
 	if (source?.attention !== "error") return undefined;
+	const why =
+		typeof source.turnFailure === "string" ? { reason: source.turnFailure } : source.turnFailure;
 	return {
 		...(source.attentionSinceUnixMs !== undefined ? { sinceMs: source.attentionSinceUnixMs } : {}),
-		...(chat?.wait ? { promptWaits: true } : {}),
+		...(chat?.wait ? { promptWaits: true } : why),
 	};
 }
 
