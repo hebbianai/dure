@@ -62,6 +62,9 @@ export interface StructuredTerminalRecordAttachRequest {
 	readonly requireInitialViewportFrame?: boolean;
 	readonly signal?: AbortSignal;
 	readonly isCurrent?: () => boolean;
+	/** Whether the person can see a writer's pane now. One that is scrolled up
+	 * stays a writer for a while after its Space left the screen. */
+	readonly onScreen?: () => boolean;
 }
 
 export const STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS = 10_000;
@@ -107,9 +110,11 @@ export async function attachStructuredTerminalRecords(
 	let deliveryStarted = false;
 	let receipt: HmuxStructuredTerminalAttachReceipt;
 	const { access, binding } = request;
-	const unseen = access === "hidden" || access === "alerts";
+	const unseen = () =>
+		access !== "writer" || request.onScreen?.() === false;
 	const endKey =
-		binding.runtime === "hmux_standalone_v1" && (unseen || access === "writer")
+		binding.runtime === "hmux_standalone_v1" &&
+		(access === "hidden" || access === "alerts" || access === "writer")
 			? structuredTerminalAttachmentKey(binding)
 			: undefined;
 	const end = endKey && unseenTerminalEnds.get(endKey);
@@ -120,8 +125,7 @@ export async function attachStructuredTerminalRecords(
 				if (deliveryStarted) return [];
 				requireCurrentAttachment(request);
 				deliveryStarted = true;
-				// Only a writer is on screen. Once seen, the end is over.
-				if (!unseen) unseenTerminalEnds.delete(endKey);
+				if (!unseen()) unseenTerminalEnds.delete(endKey);
 				return end.records;
 			},
 			readRecord: () =>
@@ -130,11 +134,11 @@ export async function attachStructuredTerminalRecords(
 	}
 	const carrier = createStructuredTerminalCarrierDecoder();
 	const keepEnd =
-		endKey && unseen ? keepUnseenTerminalEnd(endKey, () => receipt) : undefined;
+		endKey && keepUnseenTerminalEnd(endKey, unseen, () => receipt);
 	const decoder = {
 		push(raw: ArrayBuffer) {
 			const record = carrier.push(raw);
-			if (record) keepEnd?.(record);
+			if (record && keepEnd) keepEnd(record);
 			return record;
 		},
 	};

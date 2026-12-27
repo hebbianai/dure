@@ -83,6 +83,8 @@ export function useStructuredTerminalViewportTransport({
 }: UseStructuredTerminalViewportTransportOptions): StructuredTerminalViewportTransport {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	const workspaceActive = useWorkspaceRuntimeActive();
+	const workspaceActiveRef = useRef(workspaceActive);
+	workspaceActiveRef.current = workspaceActive;
 	const [access, setAccess] = useState<HmuxStructuredTerminalAccess>(
 		workspaceActive ? "writer" : "hidden",
 	);
@@ -742,6 +744,7 @@ export function useStructuredTerminalViewportTransport({
 				requireInitialViewportFrame,
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
+				onScreen: () => workspaceActiveRef.current,
 			});
 		};
 		const startAttach = () =>

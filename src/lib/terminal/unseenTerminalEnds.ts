@@ -10,6 +10,26 @@ export interface UnseenTerminalEnd {
 	readonly records: readonly StructuredTerminalCarrierRecord[];
 }
 
+type TerminalCarrierRecord = Extract<
+	StructuredTerminalCarrierRecord,
+	{ kind: "terminal" }
+>;
+
+/** The attachment that shows a picture later has sent no intents that the
+ * picture could answer. */
+function unanswered(picture: TerminalCarrierRecord): TerminalCarrierRecord {
+	const { record } = picture.decoded;
+	if (record.body.case !== "viewportFrame") return picture;
+	const value = { ...record.body.value, appliedIntentSeq: 0n };
+	return {
+		...picture,
+		decoded: {
+			...picture.decoded,
+			record: { ...record, body: { case: "viewportFrame", value } },
+		},
+	};
+}
+
 /** A pane closed before it is shown leaves its end behind; the oldest go. */
 const MAX_UNSEEN_ENDS = 32;
 const ends = new Map<string, UnseenTerminalEnd>();
@@ -19,39 +39,31 @@ export const unseenTerminalEnds = {
 	delete: (key: string) => ends.delete(key),
 };
 
-/** Follows one attachment nobody sees and keeps its end. */
+/** Follows one attachment and keeps its end if nobody sees it. */
 export function keepUnseenTerminalEnd(
 	key: string,
+	unseen: () => boolean,
 	readReceipt: () => HmuxStructuredTerminalAttachReceipt,
 ): (record: StructuredTerminalCarrierRecord) => void {
-	let picture: StructuredTerminalCarrierRecord | undefined;
+	let picture: TerminalCarrierRecord | undefined;
 	return (carrier) => {
 		if (carrier.kind === "terminal") {
-			const { record } = carrier.decoded;
-			if (record.body.case !== "viewportFrame") return;
-			// A later attachment has sent no intents that a picture could answer.
-			const value = { ...record.body.value, appliedIntentSeq: 0n };
-			picture = {
-				...carrier,
-				decoded: {
-					...carrier.decoded,
-					record: { ...record, body: { case: "viewportFrame", value } },
-				},
-			};
+			if (carrier.decoded.record.body.case === "viewportFrame") picture = carrier;
 			return;
 		}
 		if (
 			!picture ||
 			carrier.kind !== "adapter" ||
 			carrier.record.kind !== "control" ||
-			carrier.record.body?.kind !== "exit"
+			carrier.record.body?.kind !== "exit" ||
+			!unseen()
 		) {
 			return;
 		}
 		// The session's own facts are old by then; its picture is not.
 		const { session: _session, ...receipt } = readReceipt();
 		ends.delete(key);
-		ends.set(key, { receipt, records: [picture, carrier] });
+		ends.set(key, { receipt, records: [unanswered(picture), carrier] });
 		const oldest = ends.keys().next();
 		if (ends.size > MAX_UNSEEN_ENDS && !oldest.done) ends.delete(oldest.value);
 	};
