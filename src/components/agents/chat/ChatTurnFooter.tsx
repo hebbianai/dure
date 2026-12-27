@@ -124,7 +124,7 @@ export function TurnFooter({
 					}
 				>
 					{failure
-						? t(failure.copy, failure.vars)
+						? t((repairs && failure.passing) || failure.copy, failure.vars)
 						: t(`agents.chat.lifecycle.turn_${outcome}`)}
 				</span>
 			)}

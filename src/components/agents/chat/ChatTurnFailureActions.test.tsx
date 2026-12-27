@@ -256,7 +256,8 @@ describe("a failed turn's actions", () => {
 		for (const quiet of [surface({}), surface({ atMs, fault }, false)]) {
 			view.rerender(quiet);
 			expect(screen.queryByText(said)).toBeNull();
-			expect(screen.getByText(t("agents.chat.turnFailure.connectionLost")).className).not.toContain("text-destructive");
+			expect(screen.getByText(t("agents.recovery.fault.connectionLost")).className).not.toContain("text-destructive");
+			expect(screen.queryByText(t("agents.chat.turnFailure.connectionLost"))).toBeNull();
 			expect(button(t("common.retry"))).toBeNull();
 		}
 		// It gave up.
