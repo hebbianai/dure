@@ -54,9 +54,17 @@ pub struct Recent {
     pub messages_withdrawn: bool,
     /// The person's backend knows that the agent has all they wrote since
     /// its last answer, besides what they withdrew: nothing of theirs still
-    /// waits for it, answered or not.
+    /// waits for it, answered or not. What the agent has written after
+    /// counts as settled, also where nobody knew whether it arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_received: bool,
+    /// The person's backend knows of something they wrote since the agent
+    /// last wrote, and did not take back, that nobody knows whether the
+    /// agent has (#4301): its hand-over ended without an answer, and Dure
+    /// does not give it again by itself. The row then says neither of the
+    /// two above, and waits for the person until the agent writes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages_unconfirmed: bool,
     /// How many messages came after the reader's read mark.
     pub unread: u64,
     /// How many questions there wait for an answer, at most
@@ -205,6 +213,7 @@ impl Host<'_> {
             newest,
             messages_withdrawn: false,
             messages_received: false,
+            messages_unconfirmed: false,
             unread: listed.unread,
             asking,
             last_read_seq: listed.last_read_seq,

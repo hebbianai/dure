@@ -55,6 +55,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "파일 있음",
 	"work.conversations.unread": "읽지 않음 {count}개",
 	"work.conversations.notSent": "보내지 못한 답이 있음",
+	"work.conversations.deliveryUnconfirmed": "전달 확인 안 됨",
 	"work.conversations.notRunning": "실행 중이 아님",
 	"work.conversations.notRunningMessageWaits": "실행 중이 아님 · 메시지가 기다리는 중",
 	"work.conversations.restingMessageWaits": "쉬는 중 · 메시지가 기다리는 중",

@@ -873,6 +873,7 @@ describe("Finished on the phone", () => {
 				direct: {
 					...talk(id, test.minutes ?? 1440, "Done", { ...test, mine: test.person }),
 					...(test.received && { messagesReceived: true as const }),
+					...(test.unconfirmed && { messagesUnconfirmed: true as const }),
 					key: id, source: { profile: "alpha" }, notSent: test.notSent,
 				},
 			}),
@@ -1059,6 +1060,7 @@ describe("Finished on the phone", () => {
 				agent("ended", "exited", { patch: gone }),
 				agent("received", "exited", { patch: gone }),
 				agent("unheard", "exited", { patch: gone }),
+				agent("lost", "exited", { patch: gone }),
 				agent("unread", "exited", { patch: gone }),
 				agent("moving", "exited", { patch: { ...gone, presentation: { switchingAccount: true } } }),
 				agent("running", "waiting"),
@@ -1067,6 +1069,8 @@ describe("Finished on the phone", () => {
 				talk("ended", 5, "Done"),
 				{ ...talk("received", 6, "Rebase it", { mine: true }), messagesReceived: true },
 				talk("unheard", 7, "Rebase it", { mine: true }),
+				// Nobody knows whether it had the person's message (#4301): it waits.
+				{ ...talk("lost", 4, "Rebase it", { mine: true }), messagesUnconfirmed: true },
 				talk("unread", 8, "Done", { unread: 1 }),
 				talk("moving", 9, "Done"),
 				talk("running", 10, "Done"),
@@ -1074,8 +1078,8 @@ describe("Finished on the phone", () => {
 			],
 		);
 		expect(finished(list)).toEqual(["Agent ended", "Talk removed", "Agent received"]);
-		expect(names(list.top)).toEqual(["Agent unread"]);
-		expect(names(workItems(list))).toHaveLength(7);
+		expect(names(list.top)).toEqual(["Agent lost", "Agent unread"]);
+		expect(names(workItems(list))).toHaveLength(8);
 	});
 
 	it("keeps a lead that ended in its place while its worker still runs", () => {
