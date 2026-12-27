@@ -647,11 +647,7 @@ async fn a_changed_login_never_falls_back_to_the_default() {
     binding.provider_conversation_ref = Some(THREAD.into());
     assert_eq!(
         provider
-            .command(
-                &binding,
-                &intent(&binding, "again"),
-                &mut Clients::default()
-            )
+            .command(&binding, false, &mut Clients::default())
             .await
             .unwrap_err()
             .code,
@@ -671,11 +667,7 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
         .await;
     binding.execution_profile = login;
     let command = provider
-        .command(
-            &binding,
-            &intent(&binding, "first"),
-            &mut Clients::default(),
-        )
+        .command(&binding, true, &mut Clients::default())
         .await
         .unwrap();
     assert!(
