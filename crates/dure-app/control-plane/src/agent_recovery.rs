@@ -31,6 +31,8 @@ pub(crate) use native_scan::scan;
 pub(crate) use target_wait::TargetWatches;
 use target_wait::{TargetFacts, TargetStep};
 
+use crate::provider_login_observation::shown_limit_scope;
+
 use dure_app::{
     AccountRecoveryCauseV1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
     AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
@@ -970,6 +972,7 @@ async fn advance_locked(
                 &failure.terminal_epoch,
                 &failure.attention_id,
                 LimitDecisionV1::Reached {
+                    models: reached.models.clone(),
                     resets_at_ms: reached.resets_at_ms,
                     refresh: ReachedRefreshV1::OnChange {
                         read_at_ms: reached.read_at_ms,
@@ -1338,6 +1341,7 @@ enum NativeObservationV1 {
 /// limit dialog).
 #[derive(Clone)]
 struct ReachedLimitReadV1 {
+    models: Option<String>,
     resets_at_ms: i64,
     read_at_ms: i64,
     stamp: Option<crate::provider_login_observation::UsageCheckStampV1>,
@@ -1486,6 +1490,7 @@ async fn observe_native_failure(
                 Ok(used_up) => (
                     AgentTurnFailureReasonV1::UsageLimit,
                     Some(ReachedLimitReadV1 {
+                        models: shown_limit_scope(used_up.group),
                         resets_at_ms: used_up.resets_at_ms,
                         read_at_ms: used_up.captured_at_ms,
                         stamp,
@@ -1523,7 +1528,7 @@ async fn observe_native_failure(
                 unread_since,
             )
             .await;
-            let (resets_at_ms, read_at_ms) = match read {
+            let (limit, read_at_ms) = match read {
                 Ok(found) => found,
                 Err(decision) => {
                     state.native_limits.decide(
@@ -1539,7 +1544,8 @@ async fn observe_native_failure(
             (
                 AgentTurnFailureReasonV1::UsageLimit,
                 Some(ReachedLimitReadV1 {
-                    resets_at_ms,
+                    resets_at_ms: limit.resets_at_ms,
+                    models: limit.models(),
                     read_at_ms,
                     stamp,
                 }),
@@ -1566,6 +1572,7 @@ async fn observe_native_failure(
                 &inspection.terminal_epoch,
                 attention_id,
                 LimitDecisionV1::Reached {
+                    models: reached.models,
                     resets_at_ms: reached.resets_at_ms,
                     refresh: ReachedRefreshV1::OnChange {
                         read_at_ms: reached.read_at_ms,
@@ -1675,11 +1682,11 @@ async fn limit_dialog(
     reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
     observed_at_ms: i64,
     unread_since: Option<i64>,
-) -> Result<(i64, i64), LimitDecisionV1> {
+) -> Result<(crate::provider_login_observation::LaunchLimit, i64), LimitDecisionV1> {
     let unread = unread(unread_since, observed_at_ms);
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
-            .ok_or(unread)?;
+            .ok_or_else(|| unread.clone())?;
     agent_runtime_transition_apply::limit_message(state, source, &conversation)
         .await
         .ok_or(unread)?;
@@ -1694,7 +1701,7 @@ async fn limit_dialog(
     .await
     {
         let read_at_ms = reading.usage.captured_at_ms.unwrap_or(observed_at_ms);
-        Ok((limit.resets_at_ms, read_at_ms))
+        Ok((limit, read_at_ms))
     } else {
         Err(LimitDecisionV1::Undecided {
             read_at_ms: reading.usage.captured_at_ms,
@@ -1760,6 +1767,7 @@ async fn reconcile_reached_limit(
             &failure.terminal_epoch,
             &failure.attention_id,
             LimitDecisionV1::Reached {
+                models: reached.models.clone(),
                 resets_at_ms: reached.resets_at_ms,
                 refresh: ReachedRefreshV1::UntilEpisodeEnds,
             },
