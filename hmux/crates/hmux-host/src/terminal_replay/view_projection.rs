@@ -3141,68 +3141,70 @@ mod tests {
     #[test]
     fn a_scroll_moves_all_its_rows_when_history_goes_cold_after_the_capture() {
         const ROWS: i32 = 120;
-        let mut replay = replay_of(ROWS as u16, 80);
-        print_lines(&mut replay, 6_000, "h");
-        wait_for_cold_storage(&mut replay);
-        let mut tail = replay.attach_view_projection().unwrap();
-        take_frame(&mut replay, &mut tail);
-        let mut parked = tail.fork_for_projection();
-        for record_id in 1..=3 {
-            scroll(&mut replay, &mut parked, record_id, 1_950);
-            take_frame(&mut replay, &mut parked);
-        }
-        let landed = parked.anchor_logical.unwrap().logical_line_id;
+        for line in ["h", "\u{754c}"] {
+            let mut replay = replay_of(ROWS as u16, 80);
+            print_lines(&mut replay, 6_000, line);
+            wait_for_cold_storage(&mut replay);
+            let mut tail = replay.attach_view_projection().unwrap();
+            take_frame(&mut replay, &mut tail);
+            let mut parked = tail.fork_for_projection();
+            for record_id in 1..=3 {
+                scroll(&mut replay, &mut parked, record_id, 1_950);
+                take_frame(&mut replay, &mut parked);
+            }
+            let landed = parked.anchor_logical.unwrap().logical_line_id;
 
-        let requests = [(&parked, -2_048), (&tail, 2_048)].map(|(projection, rows)| {
-            let mut request = projection.capture_request().unwrap();
-            request.pending_scroll_rows = rows;
-            request
-        });
-        let source = replay
-            .capture_viewport_source(&requests, usize::MAX)
-            .unwrap();
-        let cold = replay
-            .history_transfer
-            .store()
-            .capture_projection_source()
-            .unwrap();
-        let end = cold
-            .visible_history_state()
-            .end_boundary
-            .as_ref()
-            .and_then(|boundary| boundary.adjacent_anchor)
-            .unwrap()
-            .logical_line_id;
-        let to_hot = i32::try_from(end - landed).unwrap();
-        assert!((ROWS..2_000).contains(&to_hot), "{to_hot} rows are cold");
-        let scrolls = [
-            (&parked, -500),
-            (&parked, 1 - to_hot),
-            (&parked, -to_hot),
-            (&parked, -to_hot - 1),
-            (&parked, -2_048),
-            (&parked, 100),
-            (&parked, 2_048),
-            (&tail, 2_048),
-            (&tail, 5_000),
-        ];
-        let places =
-            || scrolls.map(|(projection, rows)| place_after_scroll(&source, projection, rows));
-
-        let watermark = |replay: &TerminalReplay| {
-            replay
+            let requests = [(&parked, -2_048), (&tail, 2_048)].map(|(projection, rows)| {
+                let mut request = projection.capture_request().unwrap();
+                request.pending_scroll_rows = rows;
+                request
+            });
+            let source = replay
+                .capture_viewport_source(&requests, usize::MAX)
+                .unwrap();
+            let cold = replay
                 .history_transfer
                 .store()
-                .committed_transfer_watermark()
-        };
-        let captured_at = watermark(&replay);
-        let before = places();
-        assert_eq!(before[0].0.logical_line_id, landed + 500);
-        print_lines(&mut replay, 2_000, "later");
-        wait_for_cold_storage(&mut replay);
-        assert!(watermark(&replay) > captured_at, "no history went cold");
+                .capture_projection_source()
+                .unwrap();
+            let end = cold
+                .visible_history_state()
+                .end_boundary
+                .as_ref()
+                .and_then(|boundary| boundary.adjacent_anchor)
+                .unwrap()
+                .logical_line_id;
+            let to_hot = i32::try_from(end - landed).unwrap();
+            assert!((ROWS..2_000).contains(&to_hot), "{to_hot} rows are cold");
+            let scrolls = [
+                (&parked, -500),
+                (&parked, 1 - to_hot),
+                (&parked, -to_hot),
+                (&parked, -to_hot - 1),
+                (&parked, -2_048),
+                (&parked, 100),
+                (&parked, 2_048),
+                (&tail, 2_048),
+                (&tail, 5_000),
+            ];
+            let places =
+                || scrolls.map(|(projection, rows)| place_after_scroll(&source, projection, rows));
 
-        assert_eq!(places(), before);
+            let watermark = |replay: &TerminalReplay| {
+                replay
+                    .history_transfer
+                    .store()
+                    .committed_transfer_watermark()
+            };
+            let captured_at = watermark(&replay);
+            let before = places();
+            assert_eq!(before[0].0.logical_line_id, landed + 500);
+            print_lines(&mut replay, 2_000, "later");
+            wait_for_cold_storage(&mut replay);
+            assert!(watermark(&replay) > captured_at, "no history went cold");
+
+            assert_eq!(places(), before, "{line:?}");
+        }
     }
 
     /// Lines from another width, and lines with wide characters, are walked in
@@ -4241,6 +4243,33 @@ mod tests {
         assert_eq!(find_counts(found), (1, 1));
         assert!(found.follow_tail, "the tail keeps following output");
         assert!(current_find_row(found).starts_with("late arrival"));
+    }
+
+    #[test]
+    fn a_find_without_a_match_ends_in_a_restored_terminal_that_had_no_cold_history() {
+        for how in [Rehost::NativeCheckpoint, Rehost::Repaint] {
+            let mut source = replay();
+            source.ingest_output(b"line\r\n").unwrap();
+            let mut successor = rehost(&mut source, how);
+            let mut projection = successor.attach_view_projection().unwrap();
+            configure(&mut successor, &mut projection, 1, 4);
+            take_frame(&mut successor, &mut projection);
+
+            apply_find_intent(
+                &mut successor,
+                &mut projection,
+                2,
+                "absent",
+                FindStep::Restart,
+            );
+            let none = take_frame(&mut successor, &mut projection);
+
+            assert_eq!(
+                frame(&none).find.as_ref().unwrap().status,
+                terminal_state_protocol::FindStatus::NoMatch as i32,
+                "{how:?}"
+            );
+        }
     }
 
     #[test]

@@ -1602,8 +1602,8 @@ impl ColdHistoryAnchor {
             match self.move_rows_step(delta - moved, geometry) {
                 Ok(0) => break,
                 Ok(step) => moved += step,
-                // A line further on that can't be shown doesn't close the view.
-                // It stays on the last row that can.
+                // A line further on can be too long to walk through. This move
+                // ends before it; one that starts there gets the error.
                 Err(_) if moved != 0 => break,
                 Err(error) => return Err(error),
             }
@@ -1636,7 +1636,13 @@ impl ColdHistoryAnchor {
                 logical_line_id: anchor.logical_line_id,
                 logical_cell_offset: anchor.logical_cell_offset,
             }),
-            ColdAnchorPosition::AfterTail if delta > 0 => return Ok(0),
+            ColdAnchorPosition::AfterTail
+                if delta > 0
+                    || self.source.bounds.first_logical_line_id
+                        >= self.source.bounds.next_logical_line_id =>
+            {
+                return Ok(0);
+            }
             ColdAnchorPosition::AfterTail => {
                 captured_end.map(|logical_line_id| NativeHistoryAnchor {
                     logical_line_id,
