@@ -15,7 +15,7 @@ use crate::{ServiceState, now_ms};
 const AFTER_MS: i64 = 60_000;
 const MAX_BYTES: usize = 12 * 1024;
 /// What the reminder keeps free for Dure's own words around the messages.
-const OWN_WORDS_BYTES: usize = 1024;
+const OWN_WORDS_BYTES: usize = 1280;
 /// Dure's words before the messages, around `how_to_answer`.
 const BEFORE: &str = "The person is still waiting for your answer to these Work messages. Answer them \
                       together.";
