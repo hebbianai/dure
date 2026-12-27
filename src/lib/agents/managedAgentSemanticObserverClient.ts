@@ -35,8 +35,6 @@ export interface ManagedAgentSemanticObserverClient {
 }
 
 const REQUIRED_SEMANTIC_CAPABILITIES = [
-	"terminal_state_binary_v1",
-	"terminal_viewport_projection_v1",
 	"agent_runtime_state_v1",
 	"provider_conversation_identity_v1",
 ] as const;
@@ -82,7 +80,14 @@ function requireExactManagedReceipt(
 		}
 	}
 	const selected = new Set(receipt.selectedCapabilities);
-	if (REQUIRED_SEMANTIC_CAPABILITIES.some((value) => !selected.has(value))) {
+	const hasDelivery =
+		selected.has("agent_runtime_state_only_v1") ||
+		(selected.has("terminal_state_binary_v1") &&
+			selected.has("terminal_viewport_projection_v1"));
+	if (
+		!hasDelivery ||
+		REQUIRED_SEMANTIC_CAPABILITIES.some((value) => !selected.has(value))
+	) {
 		throw new Error("managed_agent_semantic_projection_unavailable");
 	}
 	if (selected.has(TERMINAL_INPUT_CAPABILITY)) {
@@ -150,9 +155,8 @@ function recordSemanticObserverFailure(
 		.catch(() => undefined);
 }
 
-/** Follows the agent's state on the Host's structured stream. Semantic access
- * keeps the terminal frames in the native client, so only state records cross
- * IPC. */
+/** Native semantic access asks for state alone when advertised and filters
+ * viewport records before IPC on older Hosts. */
 async function connectHmuxManagedAgentSemanticObserver(request: {
 	readonly binding: ManagedAgentRuntimeBinding;
 	readonly sshHosts: readonly SshHostConfig[];

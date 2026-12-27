@@ -189,7 +189,7 @@ export function mergeRecoveryWaits(
 	const held: Record<string, RecoveryHold> = {};
 	const kept: Record<string, boolean> = {};
 	const limitsReached: Record<string, RecoveryLimitReached> = {};
-	const chatLimits: Record<string, number> = {};
+	const chatLimits: Record<string, RecoveryLimitReached> = {};
 	const faults: Record<string, RecoveryFault> = {};
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
@@ -216,7 +216,14 @@ export function mergeRecoveryWaits(
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Nothing to keep an Agent from where recovery never moves it.
 		const agent = state.agents.find(({ id }) => id === agentId);
-		if (agent && report.lists.faultProviders?.includes(agent.provider))
+		// Passing-fault classification (`faultProviders` / `faultsOver`) covers
+		// terminal Agents whose Host reports `provider_error`; Chat Agents' own
+		// backend activity stream settles their passing faults directly.
+		if (
+			agent &&
+			agent.interactionProfile?.kind !== "structured_protocol" &&
+			report.lists.faultProviders?.includes(agent.provider)
+		)
 			faultsOver[agentId] = report.lists.faultsOver?.find((entry) => entry.agentId === agentId) ?? null;
 		if (keeps && agent && recoveryMovesAccounts(agent.provider))
 			kept[agentId] = keeps.includes(agentId);
@@ -229,7 +236,7 @@ export function mergeRecoveryWaits(
 		);
 		if (limit) limitsReached[agentId] = limit;
 		const chat = report.lists.chatLimitsReached?.find((entry) => entry.agentId === agentId);
-		if (chat) chatLimits[agentId] = chat.resetsAtMs;
+		if (chat) chatLimits[agentId] = chat;
 	}
 	// A server can offer a group without any of its agents in this window.
 	const limitMoves = recoveryWaitProfiles(state).flatMap((profile) => {
