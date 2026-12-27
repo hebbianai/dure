@@ -25,6 +25,7 @@ import {
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	addAgentUpdate,
+	openAgentUpdate,
 	resetAgentUpdateRunForTest,
 } from "@/lib/agents/agentUpdateRun";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
@@ -32,6 +33,7 @@ import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
@@ -213,6 +215,85 @@ describe("Update agents", () => {
 			).toHaveLength(2),
 		);
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a held restart on its Update agents row across Host changes", async () => {
+		seed(["Builder"]);
+		openAgentUpdate();
+		renderCorner();
+		const list = within(await screen.findByRole("list", { name: t("agents.update.title") }));
+		vi.useFakeTimers();
+		try {
+			const agent = useStore.getState().agents[0]!;
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(agent) }));
+			expect(list.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			const button = { name: t("agents.restart.action") };
+			expect(list.queryByRole("button", button)).toBeNull();
+			expect(screen.queryByRole("button", { name: t("agents.update.startOne") })).toBeNull();
+			act(() => {
+				useStore.setState({ agentActivity: { [agent.id]: "exited" } });
+				// The next Host list can lose the old process before Hmux finishes.
+				useAgentHostBuildStore.setState({ backends: {} });
+				vi.advanceTimersByTime(30_000);
+			});
+			const current = within(screen.getByRole("list", { name: t("agents.update.title") }));
+			expect(current.getByText(t("agents.restart.restarting"))).toBeTruthy();
+			expect(current.getByRole("button", button)).toBeTruthy();
+			expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
+			expect(screen.queryByRole("button", button)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("shows the current restart even if a previous session finished an update", async () => {
+		seed(["Builder"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({ kind: "updated" });
+		openAgentUpdate();
+		renderCorner();
+		const start = { name: t("agents.update.startOne") };
+		fireEvent.click(await screen.findByRole("button", start));
+		expect(await screen.findByText(t("agents.update.state.updated"))).toBeTruthy();
+		const next = {
+			...useStore.getState().agents[0]!,
+			sessionId: "next",
+			runtimeBinding: managedBindingFixture({ sessionId: "next" }),
+		};
+		act(() => {
+			seedAgentHostBuild(next, "0.2.148");
+			useStore.setState({
+				agents: [next],
+				agentRuntimeLaunchPresentation: applyingRestartFixture(next, Date.now() - 30_000),
+			});
+		});
+		expect(screen.queryByRole("button", start)).toBeNull();
+		expect(screen.getByText("0.2.148 → 0.2.150")).toBeTruthy();
+		expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("agents.restart.action") })).toBeTruthy();
+	});
+
+	it("replaces Update now on a waiting row until its named restart ends", async () => {
+		seed(["Builder"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "waiting", reason: "scheduled_tasks", message: "",
+		});
+		openAgentUpdate();
+		renderCorner();
+		fireEvent.click(await screen.findByRole("button", { name: t("agents.update.startOne") }));
+		const update = { name: t("agents.update.updateNow") };
+		expect(await screen.findByRole("button", update)).toBeTruthy();
+		const agent = useStore.getState().agents[0]!;
+		act(() => useStore.setState({
+			agentRuntimeLaunchPresentation: applyingRestartFixture(agent, Date.now() - 30_000),
+		}));
+		expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+		expect(screen.queryByRole("button", update)).toBeNull();
+		expect(screen.getByRole("button", { name: t("agents.restart.action") })).toBeTruthy();
+		act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+		expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
+		expect(screen.getByRole("button", update)).toBeTruthy();
 	});
 
 	it("offers Update agents for the others while an agent its pane handed over waits", async () => {

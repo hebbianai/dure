@@ -24,7 +24,7 @@ export function AgentRestartItem({
 	Item,
 }: {
 	agent: Agent;
-	Item: ComponentType<{ onSelect: () => void; children: ReactNode }>;
+	Item: ComponentType<{ onSelect: () => void; disabled?: boolean; children: ReactNode }>;
 }) {
 	const { restart, cancel } = useAgentRestart(agent);
 	const finish = useFinishAgentRestart(agent);
@@ -35,9 +35,10 @@ export function AgentRestartItem({
 			</Item>
 		);
 	}
-	const onSelect = finish ?? (restart && (() => restartAgent(restart)));
+	if (finish && !finish.ready) return null;
+	const onSelect = finish?.finish ?? (restart && (() => restartAgent(restart)));
 	return onSelect ? (
-		<Item onSelect={onSelect}>
+		<Item onSelect={onSelect} disabled={finish?.busy}>
 			<RotateCw /> {t("agents.restart.action")}
 		</Item>
 	) : null;

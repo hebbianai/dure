@@ -20,6 +20,7 @@ import {
 	usePaneRecoveryFailure,
 	usePaneRecoveryRunning,
 } from "@/components/terminal/usePaneRecoveryRunning";
+import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
@@ -98,6 +99,8 @@ export function StructuredTerminalRecoveryStatus({
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
 	const recoveryVisible = Boolean(!replacing && error && attachRecovery);
+	const restart = error && attachRecovery?.restart;
+	const speaks = recoveryVisible || !!restart;
 	// Include the ready-to-run render so manual controls cannot flash before
 	// the automatic effect starts. Inspection alone keeps its manual escape.
 	const automaticResumeReady = Boolean(
@@ -121,11 +124,11 @@ export function StructuredTerminalRecoveryStatus({
 	const recovering =
 		automaticResumeReady || broughtBack || attempting || (card && replacing);
 	useLayoutEffect(() => {
-		onPresentationChange?.(recoveryVisible);
+		onPresentationChange?.(speaks);
 		return () => {
-			if (recoveryVisible) onPresentationChange?.(false);
+			if (speaks) onPresentationChange?.(false);
 		};
-	}, [onPresentationChange, recoveryVisible]);
+	}, [onPresentationChange, speaks]);
 	useEffect(() => {
 		if (!error || !worktreePath) {
 			setWorktreeStatus("none");
@@ -353,6 +356,26 @@ export function StructuredTerminalRecoveryStatus({
 	]
 		.filter(Boolean)
 		.join("\n");
+
+	if (restart) {
+		return (
+			<SessionMessage
+				placement={placement}
+				text={t("agents.restart.restarting")}
+				actions={restart.ready && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={restart.finish}
+						disabled={restart.busy}
+					>
+						{t("agents.restart.action")}
+					</Button>
+				)}
+			/>
+		);
+	}
 
 	// The terminal shows a replacement that something else started. Only a card,
 	// which shows no terminal, and the person who asked for it are told.

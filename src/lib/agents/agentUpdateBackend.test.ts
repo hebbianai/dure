@@ -99,7 +99,9 @@ beforeEach(() => {
 describe("an agent's restart", () => {
 	it("waits instead of sending a second restart while one is applying", async () => {
 		mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost: { state: "applying", operationId: "held-1" } });
-		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting" });
+		// The dialog derives the line from the current operation. The run
+		// must not keep saying Restarting until its next retry after it clears.
+		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting", message: "" });
 		expect(mocks.hibernate).not.toHaveBeenCalled();
 	});
 

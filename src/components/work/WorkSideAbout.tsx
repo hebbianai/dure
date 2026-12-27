@@ -377,8 +377,8 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							{restart && (
 								<span role="status">{t("agents.restart.restarting")}</span>
 							)}
-							{finish && (
-								<Button type="button" variant="outline" size="sm" onClick={finish}>
+							{finish?.ready && (
+								<Button type="button" variant="outline" size="sm" onClick={finish.finish} disabled={finish.busy}>
 									{t("agents.restart.action")}
 								</Button>
 							)}

@@ -20,6 +20,8 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import type { Agent } from "@/types";
 import { needsAnotherAccount } from "@/lib/agents/agentRuntimeRepair";
 import {
 	waitsForBackgroundWork,
@@ -55,13 +57,14 @@ function AgentUpdateListRow({
 	stoppedHere,
 	canStopBackground,
 }: {
-	row: AgentUpdateRow;
+	row: AgentUpdateRow & { restarting?: Agent };
 	/** The run stopped at this agent. */
 	stoppedHere: boolean;
 	/** The agent waits only for background work and its backend supports an
 	 * explicit restart over that background work. */
 	canStopBackground: boolean;
 }) {
+	const restart = useFinishAgentRestart(row.restarting);
 	const failed = row.state.kind === "start_failed";
 	// Dure can't restart it at all, or its sign-in file stops every start:
 	// Start again would do nothing.
@@ -95,7 +98,7 @@ function AgentUpdateListRow({
 			<div
 				className={cn(
 					"flex items-center gap-2",
-					(startable || scheduled || (canStopBackground && !showingConfirm)) &&
+					(restart?.ready || startable || scheduled || (canStopBackground && !showingConfirm)) &&
 						"pe-2",
 				)}
 			>
@@ -151,7 +154,17 @@ function AgentUpdateListRow({
 						})}
 					</span>
 				</button>
-				{startable ? (
+				{restart?.ready ? (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						disabled={restart.busy}
+						onClick={restart.finish}
+					>
+						{t("agents.restart.action")}
+					</Button>
+				) : startable ? (
 					<Button
 						type="button"
 						size="sm"
@@ -247,15 +260,17 @@ function AgentUpdateAutomaticLine() {
  * Closing it leaves the run going. */
 export function AgentUpdateDialog() {
 	const run = useAgentUpdateRun();
-	const older = useOlderAgents();
+	const older = useOlderAgents(true);
 	const unchecked = useUncheckedServers();
 	const rows = useAgentUpdateRows(run, older);
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	if (!run.dialogOpen) return null;
 	const running = isAgentUpdateRunning(run);
 	// Agents the run doesn't have, as beside one a pane handed over.
+	const held = rows.filter((row) => row.restarting);
+	const restarting = new Set(held.map((row) => row.agentId));
 	const outside = older.filter(
-		(candidate) => !agentUpdateRowInHand(candidate.agentId, run),
+		(candidate) => !restarting.has(candidate.agentId) && !agentUpdateRowInHand(candidate.agentId, run),
 	);
 	const stopped =
 		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
@@ -268,7 +283,7 @@ export function AgentUpdateDialog() {
 			: [];
 	// Waiting agents are updated when they rest, but not while the run stops.
 	const waits =
-		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
+		run.stoppedAt === null && rows.some((row) => !row.restarting && row.state.kind === "waiting");
 
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
@@ -276,7 +291,7 @@ export function AgentUpdateDialog() {
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
 					<DialogDescription role="status">
-						{agentUpdateStatusText(run, running, older)}
+						{agentUpdateStatusText(run, running, older.length ? older : held)}
 					</DialogDescription>
 					{/* A server whose agents aren't listed: Settings › Backends
 					    says why. */}

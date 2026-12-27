@@ -10,6 +10,8 @@ import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { t } from "@/lib/i18n";
+import * as runtime from "@/lib/ipc/dureAgentRuntime";
+import { hmux } from "@/lib/ipc/hmux";
 import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { useStore } from "@/store";
@@ -56,10 +58,10 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	useStore.setState({ agents: [] });
+	useStore.setState({ agents: [], agentRuntimeLaunchPresentation: {} });
 });
 
-it("shows the backend restart and withdraws pane actions until the same selection clears", async () => {
+it("keeps menu and named Refresh on the exact operation through the first 30 seconds", async () => {
 	const binding = managedBindingFixture();
 	const agent = agentFixture({ runtimeBinding: binding, conversationId: "conversation" });
 	const id = "agent:agent-1";
@@ -80,19 +82,36 @@ it("shows the backend restart and withdraws pane actions until the same selectio
 		}),
 	}));
 	expect(result.current.refreshConversation).toBeDefined();
-	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", {
-		...read, pendingNativeRehost: { state: "applying", operationId: "held-1" },
-	}));
+	const pendingNativeRehost = { state: "applying" as const, operationId: "held-1", startedAtMs: Date.now() };
+	const inspectExact = vi.fn().mockResolvedValue({
+		...read, pendingNativeRehost, state: "stable", interactionProfile: "native_cli",
+		sessionId: binding.sessionId, workspaceId: binding.workspaceId,
+	});
+	vi.spyOn(runtime, "createDureAgentRuntimeClient").mockReturnValue({
+		...runtime.createDureAgentRuntimeClient(), inspectExact,
+	});
+	const finish = vi.spyOn(hmux, "reconcileManagedRecovery").mockRejectedValue("hmux_recovery_busy: locked");
+	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", { ...read, pendingNativeRehost }));
 	expect(result.current.line).toBeNull();
-	expect(result.current.rehostBusy).toBe(true);
+	expect(result.current.rehostBusy).toBe(false);
 	act(() => useStore.setState({ agentActivity: { [agent.id]: "exited" } }));
 	expect(result.current.line).toBe(t("agents.restart.restarting"));
-	expect(result.current.rehostBusy).toBe(true);
+	expect(result.current.rehostBusy).toBe(false);
 	expect(result.current.rehostAvailable).toBe(false);
-	expect(result.current.refreshConversation).toBeUndefined();
-	for (const action of ["rehost", "refresh"] as const) {
-		expect(await invokePaneAction(id, action)).toMatchObject({ ok: false });
+	expect(result.current.refreshConversation).toBeDefined();
+	expect(result.current.refreshDisabled).toBe(false);
+	expect(await invokePaneAction(id, "rehost")).toMatchObject({ ok: false });
+	await act(async () => { result.current.refreshConversation?.(); });
+	await act(async () => {
+		expect(await invokePaneAction(id, "refresh")).toMatchObject({ ok: true, result: { outcome: "pending" } });
+	});
+	expect(finish).toHaveBeenCalledTimes(2);
+	for (const [request] of finish.mock.calls) {
+		expect(request).toEqual({ recoveryId: "held-1", sessionId: binding.sessionId, workspaceId: binding.workspaceId });
 	}
+	expect(mocks.resume).not.toHaveBeenCalled();
+	expect(mocks.rehost).not.toHaveBeenCalled();
+	expect(mocks.error).not.toHaveBeenCalled();
 	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", {
 		...read, pendingNativeRehost: { state: "unavailable" },
 	}));
@@ -349,9 +368,10 @@ describe("Refresh failure toast", () => {
 		await waitFor(() => expect(mocks.error).toHaveBeenCalledOnce());
 		expect(request).toHaveBeenCalledOnce();
 		expect(inspect).toHaveBeenCalledExactlyOnceWith({ agentId: agent.id, backendProfileId });
-		expect(result.current.refreshConversation).toBeUndefined();
+		expect(result.current.refreshConversation).toBeDefined();
+		expect(result.current.refreshDisabled).toBe(false);
 		expect(result.current.rehostAvailable).toBe(false);
-		expect(result.current.rehostBusy).toBe(true);
+		expect(result.current.rehostBusy).toBe(false);
 	});
 
 	it("keeps the raw cause for any other Refresh failure", async () => {

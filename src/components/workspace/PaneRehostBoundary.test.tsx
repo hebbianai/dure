@@ -183,12 +183,13 @@ function browserTakesFocus(input: HTMLTextAreaElement) {
 
 /** The docked pane with a terminal's input, focused with the caret in it.
  * `show` renders it covered or not, ready or not, and as which input. */
-function focusedTerminal() {
+function focusedTerminal(onRestart?: () => void) {
 	const docked = dockedPane();
 	const view = (cover: boolean, ready: boolean, epoch: number) => (
 		<PaneRehostBoundary
 			pane={docked.api}
 			replacement={cover ? UPDATING : undefined}
+			replacementAction={onRestart && <button type="button" onClick={onRestart}>Restart</button>}
 		>
 			<PaneInput api={docked.api} ready={ready} epoch={epoch} />
 		</PaneRehostBoundary>
@@ -209,6 +210,22 @@ function focusedTerminal() {
 		},
 	};
 }
+
+it("hands keyboard focus on the cover action to the replacement terminal", () => {
+	const restart = vi.fn();
+	const pane = focusedTerminal(restart);
+	pane.show(true, true);
+	const button = screen.getByRole("button", { name: "Restart" });
+	act(() => button.focus());
+	fireEvent.keyDown(button, { key: "Enter" });
+	// jsdom does not generate the browser's click for Enter.
+	fireEvent.click(button, { detail: 0 });
+	expect(restart).toHaveBeenCalledOnce();
+	expect(document.activeElement).toBe(button);
+	const after = pane.attached();
+	expect(document.activeElement).toBe(after);
+	expect([after.selectionStart, after.selectionEnd]).toEqual([3, 7]);
+});
 
 it("gives a terminal's new input the focus and caret once it is ready after the restart", () => {
 	const pane = focusedTerminal();

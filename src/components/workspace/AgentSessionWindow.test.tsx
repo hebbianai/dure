@@ -32,6 +32,7 @@ import {
 import { agentTitle } from "@/lib/agents/agentTitle";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import { useStore } from "@/store";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { useContinuationProofs } from "@/lib/sessions/recovery/conversationContinuationProof";
@@ -2027,6 +2028,26 @@ describe("AgentSessionWindowRoot", () => {
 			expect(
 				screen.getByRole("button", { name: t("terminal.recovery.resume") }),
 			).toBeTruthy();
+		});
+
+		it("offers a held restart in the large window only after 30 seconds and only once", async () => {
+			open();
+			vi.useFakeTimers();
+			try {
+				act(() => useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(lead) }));
+				expect(screen.queryByText(t("agents.restart.restarting"))).toBeNull();
+				await end();
+				const button = { name: t("agents.restart.action") };
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
+				act(() => { vi.advanceTimersByTime(29_999); });
+				expect(screen.queryByRole("button", button)).toBeNull();
+				act(() => { vi.advanceTimersByTime(1); });
+				expect(screen.getByRole("button", button)).toBeTruthy();
+			} finally {
+				vi.useRealTimers();
+				act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			}
 		});
 
 		it("closes the window when a session the app cannot list holds it", async () => {

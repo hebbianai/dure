@@ -6,6 +6,7 @@ import type { AgentConversationHistoryActionLease } from "@/components/agents/Ag
 import { AgentPanel } from "@/components/panels/AgentPanel";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { t } from "@/lib/i18n";
+import * as toast from "@/lib/toast";
 import { normalizePersistedPaneDefinition } from "@/lib/workspace/layout/persistedPaneLayout";
 import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
@@ -168,13 +169,15 @@ describe("AgentPanel", () => {
 		expect(screen.getByText(t("common.unavailable"))).toBeTruthy();
 	});
 
-	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable"] as const)(
+	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable", "skew", "busy", "ssh-busy", "in-flight"] as const)(
 		"after 30 seconds a dead Host offers only its own operation, freshly read as %s",
 		async (answer) => {
 			const initial = useStore.getState();
 			vi.useFakeTimers();
 			try {
-				const ssh = answer === "ssh";
+				const ssh = answer === "ssh" || answer === "ssh-busy";
+				const warning = vi.spyOn(toast, "showToast").mockReturnValue(1);
+				const error = vi.spyOn(toast, "showErrorToast").mockReturnValue(1);
 				const profileId = ssh ? "host-1" : "local";
 				const agent = managedAgentFixture(ssh ? {
 					runtimeBinding: {
@@ -184,7 +187,7 @@ describe("AgentPanel", () => {
 					},
 				} : {});
 				mocks.agent = agent;
-				const pending = { state: "applying" as const, operationId: "held-1", startedAtMs: Date.now() - 29_000 };
+				const pending = { state: "applying" as const, operationId: "held-1", startedAtMs: Date.now() + (answer === "skew" ? 600_000 : -29_000) };
 				const routeAuthority = testDureBackendRouteAuthority(profileId, "gen-1", profileId);
 				const presentation = {
 					ownerKey: agentRuntimePresentationOwnerKey(agent),
@@ -201,6 +204,10 @@ describe("AgentPanel", () => {
 				});
 				const fresh = {
 					same: pending,
+					skew: pending,
+					busy: pending,
+					"ssh-busy": pending,
+					"in-flight": pending,
 					ssh: pending,
 					cleared: undefined,
 					changed: { ...pending, operationId: "held-2" },
@@ -247,7 +254,16 @@ describe("AgentPanel", () => {
 					action: "replace_ai_provider_with_explicit_conversation", outcome: "replaced",
 					replayed: false, operationId: "held-1", sourceSessionId: "session-1",
 				});
-				render(<AgentPanel {...props()} />);
+				if (answer === "busy") finish.mockRejectedValueOnce("hmux_recovery_busy: operation locked");
+				if (answer === "ssh-busy") remoteFinish.mockRejectedValueOnce(
+					"hmux_remote_managed_rehost_refused: the remote managed broker refused rehost (hmux_recovery_busy): locked",
+				);
+				const mounted = render(<AgentPanel {...props()} />);
+				if (answer === "skew") {
+					act(() => { vi.advanceTimersByTime(29_000); });
+					mounted.unmount();
+					render(<AgentPanel {...props()} />);
+				}
 				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
 				const name = t("agents.restart.action");
 				act(() => { vi.advanceTimersByTime(999); });
@@ -255,10 +271,29 @@ describe("AgentPanel", () => {
 				act(() => { vi.advanceTimersByTime(1); });
 				const button = screen.getByRole("button", { name });
 				expect(inspect).not.toHaveBeenCalled();
-				await act(async () => {
+				if (answer === "in-flight") {
+					const gate = deferred<unknown>();
+					const read = inspect.getMockImplementation()!;
+					inspect.mockReturnValueOnce(gate.promise);
 					fireEvent.click(button);
-					fireEvent.click(button);
-				});
+					expect(button.hasAttribute("disabled")).toBe(true);
+					await act(async () => gate.resolve(await read()));
+					expect(button.hasAttribute("disabled")).toBe(false);
+				} else {
+					await act(async () => {
+						fireEvent.click(button);
+						fireEvent.click(button);
+					});
+				}
+				if (answer === "busy" || answer === "ssh-busy") {
+					expect(error).not.toHaveBeenCalled();
+					expect(inspect).toHaveBeenCalledTimes(2);
+					expect(publish).not.toHaveBeenCalled();
+					expect(ssh ? remoteFinish : finish).toHaveBeenCalledOnce();
+					expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+					expect(button.hasAttribute("disabled")).toBe(false);
+					return;
+				}
 				expect(inspect).toHaveBeenCalledExactlyOnceWith(agent.id, routeAuthority);
 				expect(start).not.toHaveBeenCalled();
 				expect(remoteStart).not.toHaveBeenCalled();
@@ -271,12 +306,12 @@ describe("AgentPanel", () => {
 				} else {
 					expect(remoteFinish).not.toHaveBeenCalled();
 				}
-				if (answer === "same") {
+				if (answer === "same" || answer === "skew" || answer === "in-flight") {
 					expect(finish).toHaveBeenCalledExactlyOnceWith({
 						recoveryId: "held-1", sessionId: "session-1", workspaceId: "workspace-1",
 					});
 				}
-				if (answer === "same" || ssh) {
+				if (answer === "same" || ssh || answer === "skew" || answer === "in-flight") {
 					expect(publish).toHaveBeenCalledExactlyOnceWith({
 						agentId: agent.id, operationId: "held-1", routeAuthority,
 						sourceSessionId: "session-1", sourceWorkspaceId: "workspace-1",
@@ -286,7 +321,12 @@ describe("AgentPanel", () => {
 					expect(finish).not.toHaveBeenCalled();
 					expect(publish).not.toHaveBeenCalled();
 					if (answer === "recent") expect(screen.queryByRole("button", { name })).toBeNull();
-					expect(useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost).toEqual(fresh);
+					if (answer === "unavailable") {
+						expect(warning).toHaveBeenCalledWith(t("common.unverified"));
+						expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
+					}
+					expect(useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost)
+						.toEqual(answer === "unavailable" ? pending : fresh);
 				}
 			} finally {
 				cleanup();

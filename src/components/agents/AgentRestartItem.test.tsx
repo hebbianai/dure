@@ -100,6 +100,34 @@ describe("an agent menu's Restart", () => {
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
+	it("forgets an operation when it ends and gives the next one its own 30 seconds", () => {
+		vi.useFakeTimers();
+		try {
+			const held = (operationId: string) => ({
+				ownerKey: agentRuntimePresentationOwnerKey(agent),
+				routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+				selectionRevision: 1,
+				launchSelection: { model: null, effort: null, permissionMode: "default" as const },
+				pendingNativeRehost: { state: "applying" as const, operationId },
+			});
+			const showHeld = (operationId: string) => useStore.setState({
+				agentRuntimeLaunchPresentation: { [agent.id]: held(operationId) },
+			});
+			showHeld("first");
+			show();
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(30_000); });
+			expect(entry()).toBe(t("agents.restart.action"));
+			act(() => useStore.setState({ agentRuntimeLaunchPresentation: {} }));
+			act(() => showHeld("second"));
+			expect(entry()).toBeUndefined();
+			act(() => { vi.advanceTimersByTime(30_000); });
+			expect(entry()).toBe(t("agents.restart.action"));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("hands the agent to the run, can be taken back while it waits, and isn't listed as an update", async () => {
 		const waiting: AgentUpdateRowState = {
 			kind: "waiting",

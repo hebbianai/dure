@@ -44,6 +44,8 @@ export function PaneRehostBoundary({
 	const pending = rehosting || replacement !== undefined;
 	const covered = pending && !contentSpeaks;
 	const content = useCoverFocus(pending, pane);
+	const retainFocus = () =>
+		beginPaneContentFocus(pane, currentPaneContentFocus(pane)?.selection);
 	return (
 		<div className="relative h-full min-h-0 min-w-0">
 			<div
@@ -59,12 +61,8 @@ export function PaneRehostBoundary({
 				// once it can, and the browser doesn't move it onto the dock meanwhile.
 				<div
 					className="absolute inset-0 z-30 flex overflow-y-auto"
-					onPointerDown={() =>
-						beginPaneContentFocus(
-							pane,
-							currentPaneContentFocus(pane)?.selection,
-						)
-					}
+					onFocus={retainFocus}
+					onPointerDown={retainFocus}
 					onMouseDown={(event) => event.preventDefault()}
 				>
 					<PanelStatus

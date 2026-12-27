@@ -49,6 +49,12 @@ export interface TerminalAttachRecovery {
 	/** The owning pane is replacing this runtime. Keep its surface mounted,
 	 * but do not offer or automatically start a competing recovery. */
 	readonly transitioning?: boolean;
+	/** An ended terminal can continue the restart its Host already owns. */
+	readonly restart?: {
+		readonly ready: boolean;
+		readonly busy: boolean;
+		readonly finish: () => void;
+	};
 	/** Self-heal once per failure episode. A confirmed missing worktree pauses
 	 * self-healing so the user can choose restoration or fallback placement. */
 	readonly automatic?: boolean;
@@ -109,6 +115,7 @@ export function terminalReconnectRecovery(
 		resume: terminalReconnectAction(recovery, reconnect),
 		context: recovery?.context ?? fallbackContext,
 		transitioning: recovery?.transitioning,
+		restart: recovery?.restart,
 		...(recovery?.startSession ? { startSession: recovery.startSession } : {}),
 	};
 }

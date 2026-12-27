@@ -22,6 +22,7 @@ import { useComposerDrafts } from "@/lib/team/composerDrafts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
 import { useStore } from "@/store";
+import { applyingRestartFixture } from "@/test/managedRehostFixtures";
 import {
 	agentFixture,
 	managedAgentFixture,
@@ -263,6 +264,24 @@ describe("WorkConversation", () => {
 			useAgentAttention.setState({ displayStates: { "native-claude": "exited" }, restingSince: { "native-claude": 5 } });
 			render(<TooltipProvider><WorkConversation agent={nativeClaude} firstMessage={firstMessage} /></TooltipProvider>);
 		};
+		it("shows a held restart in Work in place of Resume and the composer", async () => {
+			vi.useFakeTimers();
+			try {
+				useStore.setState({ agentRuntimeLaunchPresentation: applyingRestartFixture(nativeClaude) });
+				await act(async () => show());
+				const button = { name: t("agents.restart.action") };
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				expect(screen.queryByPlaceholderText(placeholder)).toBeNull();
+				expect(screen.queryByRole("button", { name: t("terminal.recovery.resume") })).toBeNull();
+				act(() => { vi.advanceTimersByTime(29_999); });
+				expect(screen.queryByRole("button", button)).toBeNull();
+				act(() => { vi.advanceTimersByTime(1); });
+				expect(screen.getByRole("button", button)).toBeTruthy();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		const wake = async () => {
 			act(() => {
 				useStore.setState({ sessionAgentRuntimeState: { "s-native": workingNativeRuntime } });

@@ -1,11 +1,15 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { nativeRehostApplying } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import {
+	nativeRehostApplying,
+	restartReadyAt,
+} from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { t } from "@/lib/i18n";
 import {
 	finishManagedAgentRehost,
-	REHOST_GRACE_MS,
+	restartInProgress,
+	subscribeRestartProgress,
 } from "@/lib/sessions/managed/managedAgentRehostConvergence";
-import { showErrorToast } from "@/lib/toast";
+import { showErrorToast, showToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -26,7 +30,7 @@ function schedule() {
 			}
 			schedule();
 		},
-		Math.min(REHOST_GRACE_MS, Math.max(0, next - Date.now())),
+		Math.max(0, next - Date.now()),
 	);
 }
 
@@ -39,13 +43,9 @@ export function useFinishAgentRestart(agent: Agent | undefined) {
 			: undefined;
 	});
 	const held = shown?.pendingNativeRehost;
-	// Older backends can name an operation without dating it. Exact replay
-	// is safe even then and must not leave a permanent cover.
 	const deadline =
-		held?.state === "applying"
-			? held.startedAtMs === undefined
-				? 0
-				: held.startedAtMs + REHOST_GRACE_MS
+		shown && held?.state === "applying"
+			? restartReadyAt(shown, held.startedAtMs)
 			: undefined;
 	const subscribe = useCallback(
 		(notify: () => void) => {
@@ -63,10 +63,26 @@ export function useFinishAgentRestart(agent: Agent | undefined) {
 		subscribe,
 		() => deadline !== undefined && Date.now() >= deadline,
 	);
-	if (!ready || !agent || !shown) return undefined;
-	return () => {
-		void finishManagedAgentRehost(agent, shown).catch((error) =>
-			showErrorToast(t("workspace.rehost.failed", { error: String(error) })),
-		);
+	const busy = useSyncExternalStore(
+		subscribeRestartProgress,
+		() => !!shown && restartInProgress(shown),
+	);
+	if (!agent || !shown) return undefined;
+	const run = async (action: "restart" | "refresh") => {
+		const result = await finishManagedAgentRehost(agent, shown, action);
+		if (result === "unchecked") showToast(t("common.unverified"));
+		if (result === "pending") showToast(t("agents.restart.restarting"));
+		if (result === "changed") showToast(t("agents.nativeChat.error.changed"));
+		return result;
+	};
+	return {
+		ready,
+		busy,
+		refresh: () => run("refresh"),
+		finish: () => {
+			void run("restart").catch((error) =>
+				showErrorToast(t("workspace.rehost.failed", { error: String(error) })),
+			);
+		},
 	};
 }

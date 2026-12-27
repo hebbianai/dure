@@ -71,7 +71,8 @@ function applyingRestart(
 		if (profile) recordTerminalObservation(agent, profile, observed);
 	}
 	if (observed.pendingNativeRehost?.state === "applying") {
-		return { kind: "waiting", reason: null, message: t("agents.restart.restarting") };
+		// Only the live presentation knows when the restart line should clear.
+		return { kind: "waiting", reason: null, message: "" };
 	}
 }
 
