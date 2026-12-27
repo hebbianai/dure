@@ -1,22 +1,24 @@
 use super::*;
 use hmux_host::local_discovery::{DiscoveryError, SessionDiscovery};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 
 pub(super) struct CheckpointedRetryFixture {
+    launch: PausedLaunch,
+    _programs: HeldPrograms,
     _state: tempfile::TempDir,
     pub(super) discovery_root: PathBuf,
     pub(super) provider_pids: PathBuf,
     pub(super) cwd: PathBuf,
     pub(super) request: ManagedCreateRequest,
     pub(super) generation: ManagedStartingGeneration,
-    broker: Child,
 }
 
 impl CheckpointedRetryFixture {
     pub(super) fn new(suffix: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
+        let programs = HeldPrograms::new(state.path());
         let discovery_root = state.path().join("discovery");
         let provider_pids = state.path().join("retry-provider-pids");
         let cut_marker = state.path().join("provider-spawned-cut");
@@ -50,7 +52,7 @@ impl CheckpointedRetryFixture {
             .unwrap(),
         )
         .unwrap();
-        let mut broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        let broker = Command::new(env!("CARGO_BIN_EXE_hmux-runtime"))
             .arg("--no-autostart")
             .arg(MANAGED_CREATE_BROKER_SUBCOMMAND)
             .current_dir(&cwd)
@@ -61,20 +63,21 @@ impl CheckpointedRetryFixture {
             .stdout(fs::File::create(state.path().join("broker-response")).unwrap())
             .spawn()
             .unwrap();
-        write_json_frame(broker.stdin.as_mut().unwrap(), &request).unwrap();
-        drop(broker.stdin.take());
+        let mut launch = PausedLaunch::new(broker, &discovery_root, &request);
+        write_json_frame(launch.broker.stdin.as_mut().unwrap(), &request).unwrap();
+        drop(launch.broker.stdin.take());
 
         let deadline = Instant::now() + STATE_WAIT;
         while !cut_marker.exists() || !provider_started(&provider_pids) {
             assert!(
                 Instant::now() < deadline,
                 "the checkpointed provider did not cross its fixture boundary: {}",
-                startup_observation(state.path(), &request, &mut broker),
+                startup_observation(state.path(), &request, &mut launch.broker),
             );
             assert!(
-                broker.try_wait().unwrap().is_none(),
+                launch.broker.try_wait().unwrap().is_none(),
                 "managed create broker exited before the checkpointed cut: {}",
-                startup_observation(state.path(), &request, &mut broker),
+                startup_observation(state.path(), &request, &mut launch.broker),
             );
             thread::sleep(Duration::from_millis(10));
         }
@@ -87,13 +90,14 @@ impl CheckpointedRetryFixture {
         .expect("the provider-spawned cut must follow the exact Starting checkpoint");
         terminate_exact_process(generation.host_process(), "checkpointed Host");
         let fixture = Self {
+            launch,
+            _programs: programs,
             _state: state,
             discovery_root,
             provider_pids,
             cwd,
             request,
             generation,
-            broker,
         };
         fixture.wait_for_lost_host_lifetime_release();
         assert_eq!(
@@ -144,10 +148,10 @@ impl CheckpointedRetryFixture {
     }
 
     pub(super) fn stop_broker(&mut self) {
-        if self.broker.try_wait().unwrap().is_none() {
-            self.broker.kill().unwrap();
+        if self.launch.broker.try_wait().unwrap().is_none() {
+            self.launch.broker.kill().unwrap();
         }
-        self.broker.wait().unwrap();
+        self.launch.broker.wait().unwrap();
     }
 }
 
@@ -166,23 +170,17 @@ fn provider() {
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) },
         libc::SIG_ERR
     );
+    let state = Path::new(&state);
     let mut pid_file = fs::OpenOptions::new()
         .create(true)
-        .read(true)
         .append(true)
-        .open(Path::new(&state).join("retry-provider-pids"))
+        .open(state.join("retry-provider-pids"))
         .unwrap();
-    let mut previous = String::new();
-    pid_file.read_to_string(&mut previous).unwrap();
     pid_file
         .write_all(format!("{}\n", std::process::id()).as_bytes())
         .unwrap();
     drop(pid_file);
-    thread::sleep(Duration::from_secs(if previous.is_empty() {
-        30
-    } else {
-        2
-    }));
+    run_until_let_go(state);
 }
 
 #[test]

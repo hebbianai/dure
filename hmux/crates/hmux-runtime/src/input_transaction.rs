@@ -412,7 +412,6 @@ impl InputAdmission {
 
     /// The text of a fresh prompt its sender asked the Host to hold for its
     /// start (`held_fresh_prompt`), or `None` for every other write.
-    #[cfg(unix)]
     pub(crate) fn held_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
         match self {
             Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
@@ -420,14 +419,14 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => None,
+            | Self::DraftResolution { .. } => None,
+            #[cfg(unix)]
+            Self::BriefResubmit => None,
         }
     }
 
     /// Whether this is a fresh brief whose attempt is over in the Host
     /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
-    #[cfg(unix)]
     pub(crate) fn fresh_prompt_attempt_over(
         &self,
         host: &SessionHost,
@@ -438,14 +437,14 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => false,
+            | Self::DraftResolution { .. } => false,
+            #[cfg(unix)]
+            Self::BriefResubmit => false,
         }
     }
 
     /// The same admission for the Host's own write of a held prompt: each
     /// pass waits `pass` for its start, and it is never held again.
-    #[cfg(unix)]
     pub(crate) fn for_held_write(&self, pass: Duration) -> Self {
         match self {
             Self::AgentPrompt(prompt) => Self::AgentPrompt(ParsedAgentPromptAdmission {
@@ -526,7 +525,6 @@ impl InputAdmission {
     /// draft-guarded write waits while the terminal's input is the person's.
     /// The bounded wait outside the PTY writer and the check under it, once
     /// the provider's output is settled, read this one answer.
-    #[cfg(unix)]
     pub(crate) fn host_readiness(
         &self,
         host: &SessionHost,
@@ -548,8 +546,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => AgentPromptAdmission::Eligible,
+            | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
+            #[cfg(unix)]
+            Self::BriefResubmit => AgentPromptAdmission::Eligible,
         })
     }
 

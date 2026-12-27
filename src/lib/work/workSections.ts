@@ -1,9 +1,9 @@
 import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
 import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
-import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { folderDeclined, type WorkConversationRow } from "@/lib/work/conversationList";
 
 /** A row keeps its backend-qualified key even when the agent has no pane.
- * The two marks apply only to the message the person acted on. */
+ * The marks apply only to the message and, for a declined folder, the start the person acted on. */
 export type WorkListChoices = {
 	sections: Readonly<Record<string, string>>;
 	hidden: Readonly<Record<string, string>>;
@@ -105,6 +105,18 @@ function stamp(message: LatestMessage): string {
 	return message ? JSON.stringify(message) : "no-message";
 }
 
+/** An ended start can be replaced without changing its first message. */
+function hideStamp(row: WorkConversationRow): string {
+	const message = stamp(latest(row));
+	const start = row.direct?.failedStart;
+	return start?.stage === "folder_not_trusted" ? `${message}@${start.startFailedAtMs}` : message;
+}
+
+/** The message a hide mark is of, without the start it may name. */
+export function hiddenMessage(mark: string): string {
+	return mark.replace(/@\d+$/, "");
+}
+
 /** The team store can check a saved hide even before Work loads the row. */
 export function hiddenAt(mark: string | ReadonlySet<string> | undefined, attention: boolean, message: LatestMessage): boolean {
 	if (attention || mark === undefined) return false;
@@ -115,10 +127,21 @@ export function hiddenAt(mark: string | ReadonlySet<string> | undefined, attenti
 export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 	const { key, agent, direct } = row;
 	const message = latest(row);
-	const attention = agent?.needsPerson || row.startWaits || direct?.notSent || (direct?.asking ?? 0) > 0;
+	const declined = folderDeclined(direct);
+	const mark = choices.hidden[key];
+	// A mark that names a start was made on a declined one. It says so until the start is read again.
+	const markedDeclined = !agent && !direct?.failedStart && mark !== undefined
+		&& mark !== stamp(message) && hiddenMessage(mark) === stamp(message);
+	// An agent that never ran can't take unsent words, so they must not hold a declined row.
+	const unsentHolds = direct?.notSent && !markedDeclined;
+	const attention = agent?.needsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0;
+	// A phone's cached conversation, or the desktop's after a restart, has no failure annotation yet.
+	const cached = !agent && direct && !direct.failedStart && mark !== undefined;
 	return {
 		section: choices.sections[key],
-		hidden: hiddenAt(choices.hidden[key], attention, message),
+		// A mark without a start was made before the row knew of one.
+		hidden: declined ? !attention && !agent && (mark === hideStamp(row) || mark === stamp(message))
+			: hiddenAt(cached ? hiddenMessage(mark) : mark, attention, message),
 		canHide: !attention,
 		markedUnread: choices.unread[key] === stamp(message),
 	};
@@ -259,7 +282,7 @@ export function changeRow(choices: WorkListChoices, row: WorkConversationRow, ch
 	const field = operation === "move" || operation === "ungroup" ? "sections"
 		: operation === "hide" || operation === "restore" ? "hidden" : "unread";
 	const value = operation === "move" ? sectionName(change.section)
-		: operation === "hide" || operation === "unread" ? stamp(latest(row)) : undefined;
+		: operation === "hide" ? hideStamp(row) : operation === "unread" ? stamp(latest(row)) : undefined;
 	if (operation === "move" && !value) throw new Error("Enter a section name of 1 to 80 characters.");
 	if (choices[field][key] === value) return choices;
 	const next = { ...choices[field] };

@@ -128,6 +128,7 @@ vi.mock("@/lib/ipc/dureWorkflow", async (importOriginal) => {
 });
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => undefined,
+	useWorkspaceRuntimeActive: () => true,
 }));
 vi.mock(
 	"@/lib/agents/providerConversationInputAuthority",

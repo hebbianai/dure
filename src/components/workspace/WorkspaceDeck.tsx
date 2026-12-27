@@ -40,6 +40,11 @@ import {
   DEFAULT_TERMINAL_GPU_VIEWPORT_BYTES,
   DEFAULT_TERMINAL_MODEL_BYTES,
 } from "@/lib/workspace/performance/terminalResourceBudget";
+import {
+  publishRestingSpaces,
+  SPACES_REST_DELAY_MS,
+  useSpacesRest,
+} from "@/lib/workspace/desktop/spacesRest";
 import { browserMessageTasks } from "@/lib/scheduling/messageTask";
 import { useStore } from "@/store";
 import type { Space } from "@/types";
@@ -423,11 +428,27 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   return tiers;
 }
 
+/** Whether the deck has been out of sight long enough to let go of its
+ * terminals. A window that opens on Work never attaches them. */
+function useDeckRests(occluded: boolean): boolean {
+  const [rests, setRests] = useState(occluded);
+  useEffect(() => {
+    if (!occluded) {
+      setRests(false);
+      return;
+    }
+    const timer = setTimeout(() => setRests(true), SPACES_REST_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [occluded]);
+  return occluded && rests;
+}
+
 /** `occluded`: another main view (Work) is in front of the deck. The deck
- * never unmounts for it. The active Space keeps its place in the cache as the
- * active one, so it stays in the warm tier and is never frozen, but it renders
- * as an inactive warm shell: its terminals keep their attachments, publish no
- * geometry and lose input focus, exactly as behind another Space. */
+ * never unmounts for it. The active Space renders as an inactive warm shell at
+ * first, exactly as behind another Space; after a while every Space renders
+ * frozen, which releases its terminals (spacesRest). The cache still counts
+ * the active Space as the active one, so coming back finds it first. A pane
+ * command wakes the one Space it names. */
 export function WorkspaceDeck({
   spaces,
   activeSpaceId,
@@ -438,6 +459,16 @@ export function WorkspaceDeck({
   occluded?: boolean;
 }) {
   const tiers = useDesktopTiers(spaces, activeSpaceId);
+  const rests = useDeckRests(occluded);
+  const awake = useSpacesRest((state) => state.awake);
+  const resting = tiers.mounted.filter(
+    (id) => (rests || tiers.frozen.includes(id)) && !awake.includes(id),
+  );
+  const restingKey = JSON.stringify(resting);
+  useLayoutEffect(() => {
+    publishRestingSpaces(JSON.parse(restingKey) as string[]);
+    return () => publishRestingSpaces([]);
+  }, [restingKey]);
 
   return (
     <>
@@ -448,7 +479,7 @@ export function WorkspaceDeck({
             key={desktop.id}
             desktopId={desktop.id}
             active={!occluded && desktop.id === activeSpaceId}
-            frozen={tiers.frozen.includes(desktop.id)}
+            frozen={resting.includes(desktop.id)}
           />
         ))}
     </>

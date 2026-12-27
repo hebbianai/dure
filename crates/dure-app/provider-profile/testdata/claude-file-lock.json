@@ -1,0 +1,11 @@
+{
+  "lock": ".claude.json.lock",
+  "waitMs": 15000,
+  "leftBehindMs": 12000,
+  "cases": [
+    { "name": "nobody holds the lock", "found": null, "takes": true },
+    { "name": "another process holds it", "found": { "ageMs": 0 }, "takes": false },
+    { "name": "another process left it behind long ago", "found": { "ageMs": 3600000 }, "takes": false, "waits": false },
+    { "name": "another process gives it back meanwhile", "found": { "ageMs": 0, "goneAfterMs": 200 }, "takes": true }
+  ]
+}

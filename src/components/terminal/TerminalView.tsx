@@ -1,5 +1,6 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useSyncExternalStore } from "react";
+import { ReleasedTerminalWatch } from "@/components/terminal/ReleasedTerminalWatch";
 import { RetiredLegacyPane } from "@/components/terminal/RetiredLegacyPane";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
 import { useHmuxPaneHealthLifetime } from "@/components/terminal/useHmuxPaneHealthLifetime";
@@ -58,7 +59,7 @@ function VisibleTerminalPresentation({
 		detachedVisible,
 	);
 
-	if (!presentationRetained || !paneVisible) return null;
+	const released = !presentationRetained || !paneVisible;
 	if (isHmuxPaneBinding(props.binding)) {
 		const binding: HmuxPaneBindingV1 = props.binding;
 		const surfaceId =
@@ -70,6 +71,16 @@ function VisibleTerminalPresentation({
 						props.paneApi.id,
 					)
 				: props.paneApi?.id);
+		if (released) {
+			return props.alertsWhileReleased && surfaceId ? (
+				<ReleasedTerminalWatch
+					{...props}
+					binding={binding}
+					surfaceId={surfaceId}
+					desktopId={desktopId}
+				/>
+			) : null;
+		}
 		return (
 			<VisibilityRetainedStructuredTerminal
 				{...props}
@@ -81,6 +92,7 @@ function VisibleTerminalPresentation({
 		);
 	}
 
+	if (released) return null;
 	return (
 		<RetiredLegacyPane
 			onClose={props.paneApi ? () => props.paneApi?.close() : undefined}

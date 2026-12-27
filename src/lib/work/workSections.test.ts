@@ -77,6 +77,64 @@ describe("Work sections", () => {
 		});
 	});
 
+	it("hides only the declined start and message the person removed", () => {
+		const declined = (at: number, seq = 1): WorkConversationRow => ({
+			key: "local\na", waits: true, startWaits: true,
+			direct: {
+				key: "talk", source: { profile: "local" }, conversation: "dm", kind: "dm", with: [],
+				newest: { seq, atMs: 5, text: "hello", files: 0, author: "me" }, unread: 0, lastReadSeq: 1,
+				failedStart: { stage: "folder_not_trusted", startFailedAtMs: at },
+			},
+		});
+		const first = declined(10);
+		const choices = changeRow(noChoices, first, { operation: "hide" });
+		expect(rowChoices(first, choices).hidden).toBe(true);
+		expect(rowChoices(declined(11), choices).hidden).toBe(false);
+		expect(rowChoices(declined(10, 2), choices).hidden).toBe(false);
+		expect(rowChoices({ ...first, direct: { ...first.direct!, asking: 1 } }, choices).hidden).toBe(false);
+		const cached = { ...first, startWaits: false, direct: { ...first.direct!, failedStart: undefined } };
+		expect(rowChoices(cached, choices).hidden).toBe(true);
+		expect(rowChoices({ ...cached, agent: agent("a", "web").agent }, choices).hidden).toBe(false);
+	});
+
+	it("lets go of a declined start that holds unsent words, but of no other failed start (#4391)", () => {
+		const failed = (stage: "folder_not_trusted" | "runtime_launch"): WorkConversationRow => ({
+			key: "local\na", waits: true, startWaits: true,
+			direct: {
+				key: "talk", source: { profile: "local" }, conversation: "dm", kind: "dm", with: [], notSent: true,
+				newest: { seq: 1, atMs: 5, text: "hello", files: 0, author: "me" }, unread: 0, lastReadSeq: 1,
+				failedStart: { stage, startFailedAtMs: 10 },
+			},
+		});
+		const declined = failed("folder_not_trusted");
+		expect(rowChoices(declined, noChoices)).toMatchObject({ hidden: false, canHide: true });
+		expect(changeRow(noChoices, declined, { operation: "hide" }).hidden).toEqual({ "local\na": '["dm",1]@10' });
+		// After a restart the desktop hasn't read the start again, but still keeps the unsent words.
+		const { failedStart: _, ...unread } = declined.direct!;
+		const restarted: WorkConversationRow = { ...declined, waits: false, startWaits: false, direct: unread };
+		const hidden = changeRow(noChoices, declined, { operation: "hide" });
+		expect(rowChoices(restarted, hidden)).toMatchObject({ hidden: true, canHide: true });
+		expect(rowChoices(restarted, noChoices)).toMatchObject({ hidden: false, canHide: false });
+		const newer = { ...restarted, direct: { ...unread, newest: { ...unread.newest, seq: 2 } } };
+		expect(rowChoices(newer, hidden)).toMatchObject({ hidden: false, canHide: false });
+		const other = failed("runtime_launch");
+		expect(rowChoices(other, noChoices).canHide).toBe(false);
+		expect(rowChoices({ ...other, direct: { ...other.direct!, notSent: false } }, noChoices).canHide).toBe(false);
+	});
+
+	it("keeps a declined start hidden that was hidden before its row knew of the start (#4391)", () => {
+		const plain = {
+			key: "local\na", waits: false,
+			direct: {
+				key: "talk", source: { profile: "local" }, conversation: "dm", kind: "dm" as const, with: [],
+				newest: { seq: 1, atMs: 5, text: "hello", files: 0, author: "me" }, unread: 0, lastReadSeq: 1,
+			},
+		};
+		const choices = changeRow(noChoices, plain, { operation: "hide" });
+		const declined = { ...plain, direct: { ...plain.direct, failedStart: { stage: "folder_not_trusted" as const, startFailedAtMs: 10 } } };
+		expect(rowChoices(declined, choices).hidden).toBe(true);
+	});
+
 	it("keeps the last hidden row reachable and surfaces a request without hiding the agent", () => {
 		const a = row("local\na");
 		const choices = changeRow(noChoices, a, { operation: "hide" });

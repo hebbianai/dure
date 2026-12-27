@@ -109,7 +109,7 @@ pub use agent_names::AgentOriginV1;
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
-pub use agent_spawn::{AgentSpawnListing, RunParentage};
+pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
@@ -858,11 +858,21 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn complete_agent_turn_effect<'a>(
+    fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
+        deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
-        Box::pin(agent_timeline::complete_turn_effect(&self.pool, completion))
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, deferred,
+        ))
+    }
+
+    fn agent_runs_in_cloud<'a>(
+        &'a self,
+        agent_id: &'a dure_app::AgentIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(SqliteDomainStore::agent_runs_in_cloud(self, agent_id))
     }
 
     fn record_agent_turn_stop_asked<'a>(

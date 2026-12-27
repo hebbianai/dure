@@ -266,16 +266,17 @@ jobs:
       # The Rust tests and lint of the desktop app's Windows program, as
       # `pnpm app:windows:verify` runs them. No other check runs them, and once
       # neither passed with nobody told (#3951). A dispatch that names another
-      # commit may build one from before they passed.
+      # commit may build one from before they passed. They run after a failed step
+      # too, so one night reports every fault.
       - name: Test the desktop app's Windows program
-        if: ${{ inputs.ref == '' }}
+        if: ${{ !cancelled() && inputs.ref == '' }}
         timeout-minutes: 30
         env:
           DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
           HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ runner.temp }}/windows-desktop-supply/ghostty-proof
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dure
       - name: Lint the desktop app's Windows program
-        if: ${{ inputs.ref == '' }}
+        if: ${{ !cancelled() && inputs.ref == '' }}
         timeout-minutes: 20
         env:
           DURE_CHECKOUT_HELPER_ARTIFACT_ROOT: ${{ runner.temp }}/windows-desktop-supply/checkout-helper
@@ -301,5 +302,5 @@ jobs:
       body: >-
         The [nightly build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ github.sha }} did not finish. It builds the Windows installer, starts the installed app and a terminal
-        in it, and runs the Rust tests and lint of the desktop app's Windows program. Pull requests run it only with
-        the label "ci: macos", so any change since the last good night can be the cause.
+        in it, tests the Hmux runtime, and runs the Rust tests and lint of the desktop app's Windows program. Pull
+        requests run it only with the label "ci: macos", so any change since the last good night can be the cause.
