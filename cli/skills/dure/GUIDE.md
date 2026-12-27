@@ -569,43 +569,46 @@ the message not delivered, or unsupported.
 ## When you have too much to do
 
 Any agent can have too much to do, not only one that leads others: you compact
-your conversation often, messages arrive faster than you finish them, or you
-run nearly every command yourself. When Dure notices it, it tells you once,
-with the numbers: how often you compacted in the last three hours and how long
-that held you up, how many messages you got and from whom, and how many
-commands you ran yourself.
-
-Decide yourself whether part of your work can go to another agent:
+your conversation often, messages come faster than you finish them, or you run
+nearly every command yourself. Don't wait to be told; when you see it, decide
+yourself whether part of your work can go to another agent:
 
 - **Several kinds of work:** give one kind away, with the agents that report to
   you about it. Choose one whole kind, not a random half.
 - **One large task:** give away a part that can go on without you, with its own
   files and checks, and keep putting the results together yourself. If no part
-  can go on alone, carry on; Dure doesn't tell you again in the same episode.
+  can go on alone, carry on.
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
-Hand over at most one part per notice:
+Hand over one part at a time, and see whether it helped before you hand over
+another:
 
 1. **Write the brief to a file:** the state of the work, what is open, where it
    is (branch, worktree, issue), whom to report to, and the limits and safety
-   rules you were given that apply to it.
-2. **Give it to one agent.** An idle agent that already knows that work is
+   rules you were given that apply to it. Put no passwords, keys or tokens in
+   it, and keep the file out of what gets committed. Ask the new agent to
+   answer once it has read the brief and looked at the current state itself.
+2. **Pass on nothing you can't give.** The new agent has no permission you
+   don't have. An approval a person gave you is not passed on, and the new
+   agent asks again, unless the person said that the approval may go with the
+   work: then quote their words in the brief. Decisions that belong to the
+   person stay with the person.
+3. **Give it to one agent.** An idle agent that already knows that work is
    best; `dure ls` shows who is idle. Send it the brief with
    `dure send AGENT --file brief.md`. Otherwise start one with
    `dure run --prompt-file brief.md`: it becomes your child, and its results
    come back to you. Limits on accounts, usage and this computer's load apply
    as for every start.
-3. **Pass on nothing you can't give.** The new agent has no permission you
-   don't have. An approval a person gave you is not passed on: the new agent
-   asks again, so don't write in the brief that the person approved something.
-   Decisions that belong to the person stay with the person.
-4. **Tell each agent that reports to you about that work** whom to write to
-   from now on: `dure send REPORTER "From now on, send your reports on <work>
-   to <agent>."`
-5. **Stop doing that work.** Don't do it in parallel. Forward what still
-   arrives about it to the new agent.
-6. **Say what you did, in one line of your answer:** `Handed <work> to
+4. **Wait for its answer.** Until the new agent says it has read the brief and
+   looked at the current state itself, the work is still yours. This matters
+   most for what must never run twice or be dropped: a deploy, a payment, an
+   order.
+5. **Then stop doing that work.** Don't do it in parallel.
+6. **Then tell each agent that reports to you about that work** whom to write
+   to from now on: `dure send REPORTER "From now on, send your reports on
+   <work> to <agent>."` Forward what still arrives about it to the new agent.
+7. **Say what you did, in one line of your answer:** `Handed <work> to
    <agent>.` Tell the agent that manages you the same with `dure send`.
 
 If a limit stops the start, or no agent can take the work, tell the agent that
