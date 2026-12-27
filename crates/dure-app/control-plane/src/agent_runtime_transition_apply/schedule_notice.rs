@@ -164,7 +164,7 @@ pub(crate) async fn retry(
             source_background_work::RestartGap::of(state, &transition).await,
             None,
             0,
-        ) + &left_work.with_commands(),
+        ) + &left_work.text(),
         start_wait: None,
     };
     // Consume the revision before the write. A lost response, even across

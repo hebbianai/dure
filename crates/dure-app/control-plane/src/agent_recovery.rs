@@ -1938,11 +1938,10 @@ async fn continue_native(
     } else {
         None
     };
-    // The prompt goes to the terminal alone, so it names the commands.
     let left_work = match &committed {
         Some(transition) if record.target.is_some() => left_work::look_again(state, transition)
             .await
-            .with_commands(),
+            .text(),
         _ => String::new(),
     };
     let session =

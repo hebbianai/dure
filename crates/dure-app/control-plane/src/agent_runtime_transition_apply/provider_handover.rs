@@ -363,7 +363,7 @@ fn text_of(value: &Value) -> String {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CutAt {
+enum CutAt {
     /// Keeps the start.
     End,
     /// Keeps the end.
@@ -371,7 +371,7 @@ pub(super) enum CutAt {
 }
 
 /// `text` within `chars` characters, an ellipsis marking what was cut.
-pub(super) fn cut(text: &str, chars: usize, at: CutAt) -> String {
+fn cut(text: &str, chars: usize, at: CutAt) -> String {
     let count = text.chars().count();
     if count <= chars {
         return text.to_owned();

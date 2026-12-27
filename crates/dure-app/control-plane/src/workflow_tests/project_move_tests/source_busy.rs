@@ -1990,6 +1990,14 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
         ));
         let parked = active_switch(&state).await.unwrap();
+        // What the stop noted stands when a later round finds no process.
+        state.left_work.keep_empty(&admitted.intent.operation_id);
+        agent_runtime_transition_apply::left_work::note(
+            &state,
+            &admitted.intent.operation_id,
+            None,
+        )
+        .await;
         let launches = launcher.requests();
         assert_eq!(launches.len(), 1, "{provider}: {:?}", parked.target_failure);
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
@@ -2056,6 +2064,14 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             Some(&admitted.intent.operation_id)
         );
         assert!(resumed.intent.requested_at_ms >= admitted.intent.requested_at_ms + 1_000);
+        // That change's note of what its source left running is found too.
+        assert!(
+            told[0]
+                .handoff
+                .ends_with(agent_runtime_transition_apply::left_work::NONE_RUNS),
+            "{}",
+            told[0].handoff
+        );
         let at = |unix_ms| {
             chrono::DateTime::from_timestamp_millis(unix_ms)
                 .unwrap()
@@ -2410,11 +2426,12 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
     );
 }
 
-/// The Message in the inbox is stored, so it names what the old session left
-/// running by process ID alone, never by its command (#4681).
+/// What the old session left running is named without its arguments, which
+/// can hold a secret: the inbox is stored, and so is the terminal's
+/// conversation once it is opened as a Chat (#4681).
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_notice_left_in_the_inbox_names_a_left_process_without_its_command() {
+async fn a_notice_names_a_left_process_without_its_arguments() {
     let (root, _destination, mut state, _launcher) = setup(vec![LaunchOutcome::Succeed]).await;
     make_fixture_mutation_authority(&mut state);
     let deliverer = FakePromptDeliverer::new([
@@ -2438,9 +2455,10 @@ async fn a_notice_left_in_the_inbox_names_a_left_process_without_its_command() {
     old.end_provider();
     let typed = &deliverer.requests()[0].handoff;
     assert!(
-        typed.ends_with(&format!(":\n- {}: \"sleep 621\"", old.survives)),
+        typed.contains(&format!("stopped none of them: {} (sleep). ", old.survives)),
         "{typed}"
     );
+    assert!(!typed.contains("621"), "{typed}");
     assert!(stored(
         root.path(),
         &format!("`ps -o pid,command -p {}`", old.survives)

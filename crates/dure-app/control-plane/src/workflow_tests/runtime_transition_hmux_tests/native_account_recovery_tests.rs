@@ -1034,7 +1034,7 @@ async fn native_limit_move_names_the_server_the_stopped_session_left_uses_real_h
     assert!(
         told[0]
             .handoff
-            .ends_with(&format!(":\n- {}: \"sleep 631\"", server.0.process_id)),
+            .contains(&format!("stopped none of them: {} (", server.0.process_id)),
         "{}",
         told[0].handoff
     );
