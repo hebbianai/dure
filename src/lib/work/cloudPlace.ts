@@ -10,7 +10,9 @@ import { chosenPlace, type ChosenPlace } from "../../../cli/lib/contracts/start-
 import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
+	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
+import { asRecord } from "@/lib/payloadGuards";
 import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -195,6 +197,23 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+/** Ends a Run whose agent never got a session; false when it has one, or when
+ * an older backend can't tell. */
+export async function discardStart(operationId: string): Promise<boolean> {
+	try {
+		const { result } = await localRequester()("agent_spawn.discard", { schemaVersion: 1, operationId });
+		const receipt = asRecord(result.receipt);
+		return receipt?.operationId === operationId && receipt.state === "failed";
+	} catch (cause) {
+		if (
+			dureBackendCapabilityMissing(cause, "agent_spawn.discard.v1") ||
+			dureBackendRefused(cause, "agent_spawn_discard_runtime_present")
+		)
+			return false;
+		throw cause;
+	}
 }
 
 /** The agent that started this Run hears nothing of how it ends. */

@@ -231,6 +231,8 @@ export const work: Record<string, string> = {
 	"work.place.why.refused": "{cloud} rechazó la tarea.",
 	"work.place.unanswered": "{cloud} no respondió, así que Dure no sabe si tiene la tarea. Compruébalo allí antes de volver a iniciarla.",
 	"work.place.unknown": "Dure no sabe si {cloud} tiene la tarea. Compruébalo allí antes de volver a iniciarla.",
+	"work.place.stays": "{cloud} rechazó la tarea, pero Dure no pudo continuarla aquí, así que no se inició nada. Inténtalo de nuevo.",
+	"work.place.sentAgain": "Mientras tanto, la tarea se envió otra vez a {cloud}, así que aquí no se inició nada. Compruébalo allí primero.",
 	"work.new.accountAlternative": "Se mantuvo {chosen} como pediste. {alternative} tiene cuota disponible.",
 	"work.new.defaultAccountSubject": "La cuenta predeterminada",
 	"work.new.defaultAccount": "la cuenta predeterminada",

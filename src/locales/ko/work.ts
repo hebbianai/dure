@@ -231,6 +231,8 @@ export const work: Record<string, string> = {
 	"work.place.why.refused": "{cloud}가 작업을 받지 않았습니다.",
 	"work.place.unanswered": "{cloud}에서 응답이 없어 작업이 전달됐는지 알 수 없습니다. 다시 시작하기 전에 {cloud}에서 확인하세요.",
 	"work.place.unknown": "{cloud}에 작업이 전달됐는지 알 수 없습니다. 다시 시작하기 전에 {cloud}에서 확인하세요.",
+	"work.place.stays": "{cloud}가 작업을 받지 않았지만 Dure가 이 컴퓨터에서 이어 가지 못해 아무것도 시작하지 않았습니다. 다시 시도하세요.",
+	"work.place.sentAgain": "그사이 작업이 {cloud}에 다시 전달되어 여기서는 아무것도 시작하지 않았습니다. 먼저 그곳에서 확인하세요.",
 	"work.new.accountAlternative": "선택하신 {chosen} 계정을 유지했습니다. {alternative} 계정에는 여유가 있습니다.",
 	"work.new.defaultAccountSubject": "기본",
 	"work.new.defaultAccount": "기본",

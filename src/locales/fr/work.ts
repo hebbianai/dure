@@ -231,6 +231,8 @@ export const work: Record<string, string> = {
 	"work.place.why.refused": "{cloud} a refusé la tâche.",
 	"work.place.unanswered": "{cloud} n'a pas répondu, donc Dure ne sait pas s'il a la tâche. Vérifiez-y avant de la relancer.",
 	"work.place.unknown": "Dure ne sait pas si {cloud} a la tâche. Vérifiez-y avant de la relancer.",
+	"work.place.stays": "{cloud} a refusé la tâche, mais Dure n'a pas pu la poursuivre ici ; rien n'a été lancé. Réessayez.",
+	"work.place.sentAgain": "Entre-temps, la tâche a été renvoyée à {cloud} ; rien n'a été lancé ici. Vérifiez d'abord là-bas.",
 	"work.new.accountAlternative": "Votre choix de {chosen} est conservé. Il reste du quota sur {alternative}.",
 	"work.new.defaultAccountSubject": "Le compte par défaut",
 	"work.new.defaultAccount": "le compte par défaut",

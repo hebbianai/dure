@@ -231,6 +231,8 @@ export const work: Record<string, string> = {
 	"work.place.why.refused": "{cloud} はタスクを受け付けませんでした。",
 	"work.place.unanswered": "{cloud} から応答がなく、タスクが届いたか確認できません。もう一度開始する前に {cloud} で確認してください。",
 	"work.place.unknown": "{cloud} にタスクが届いたか確認できません。もう一度開始する前に {cloud} で確認してください。",
+	"work.place.stays": "{cloud} はタスクを受け付けませんでしたが、Dure がこのコンピュータで続けられなかったため、何も開始していません。もう一度お試しください。",
+	"work.place.sentAgain": "その間にタスクが {cloud} へ再び送られたため、ここでは何も開始していません。先に {cloud} で確認してください。",
 	"work.new.accountAlternative": "選択した {chosen} のままです。{alternative} には余裕があります。",
 	"work.new.defaultAccountSubject": "デフォルトのアカウント",
 	"work.new.defaultAccount": "デフォルトのアカウント",

@@ -230,6 +230,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.place.why.refused": "{cloud} refused the task.",
 	"work.place.unanswered": "{cloud} gave no answer, so Dure doesn't know whether it has the task. Check there before you start it again.",
 	"work.place.unknown": "Dure doesn't know whether {cloud} has the task. Check there before you start it again.",
+	"work.place.stays": "{cloud} refused the task, but Dure couldn't go on with it here, so nothing was started. Try again.",
+	"work.place.sentAgain": "The task was sent to {cloud} again meanwhile, so nothing was started here. Check there first.",
 	"work.new.accountAlternative": "Kept {chosen}, as you chose it. {alternative} has room.",
 	"work.new.defaultAccountSubject": "The default account",
 	"work.new.defaultAccount": "the default account",

@@ -12,7 +12,7 @@ import {
 } from "./newAgentCheckout";
 import { cloudProblem, cloudProvider, cloudWriter, sameCloudPlace, startCloud } from "./cloudPlace";
 import { placeStart } from "./startPlace";
-import { goOnHere } from "./goOnHere";
+import { goOnHere, refusedThere } from "./goOnHere";
 import { unknownPlace } from "./startPlaceNotice";
 import { hereKey } from "../../../cli/lib/contracts/start-place.mjs";
 import { setAgentName } from "@/lib/ipc/dureAgentManager";
@@ -270,13 +270,14 @@ export const startNewAgent: StartNewAgent = async (asked) => {
 				asRecord(status.result.receipt)?.state === "succeeded" ||
 				asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
 			) {
-				return completeStart(request, attempt.prepared, status);
+				const unknown = attempt.prepared.chosenPlace?.kind === "cloud" &&
+					!(await refusedThere(attempt, status).catch(() => undefined));
+				return completeStart(request, attempt.prepared, status, unknown);
 			}
 			const here = await goOnHere(attempt, status, prepare).catch((cause: unknown) => {
 				throw agentRunTransportError(cause);
 			});
-			if (here === "stays") return completeStart(request, attempt.prepared, status);
-			if (here) return sendKept(here.request, here);
+			if (here) return sendOnHere(here);
 			if (removedRun(status)) return unlock(attempt, new Error(whyEnded(status)));
 		}
 	} else {
@@ -349,9 +350,14 @@ async function sendKept(request: StartNewAgentRequest, attempt: NewAgentAttempt)
 	const settled = await folderAnswered(attempt, call);
 	// Without an answer Dure doesn't know that the cloud refused it.
 	const here = await goOnHere(attempt, settled, prepare).catch(() => undefined);
-	if (here && here !== "stays") return sendKept(here.request, here);
+	if (here) return sendOnHere(here);
 	if (removedRun(settled)) return unlock(attempt, new Error(whyEnded(settled)));
-	return completeStart(request, attempt.prepared, settled, !here && attempt.prepared.chosenPlace?.kind === "cloud");
+	return completeStart(request, attempt.prepared, settled, attempt.prepared.chosenPlace?.kind === "cloud");
+}
+
+function sendOnHere(here: { next: NewAgentAttempt } | { said: string }): Promise<StartedNewAgent> {
+	if ("said" in here) throw new Error(here.said);
+	return sendKept(here.next.request, here.next);
 }
 
 /** How often New looks whether its start's folder question is answered. */

@@ -231,6 +231,8 @@ export const work: Record<string, string> = {
 	"work.place.why.refused": "{cloud} 没有接受该任务。",
 	"work.place.unanswered": "{cloud} 没有响应，Dure 不知道它是否收到了任务。请先在 {cloud} 中确认，再重新开始。",
 	"work.place.unknown": "Dure 不知道 {cloud} 是否收到了任务。请先在 {cloud} 中确认，再重新开始。",
+	"work.place.stays": "{cloud} 没有接受该任务，但 Dure 无法在这台电脑上继续，因此没有启动任何内容。请重试。",
+	"work.place.sentAgain": "任务在此期间又发送到了 {cloud}，因此这里没有启动任何内容。请先在那里确认。",
 	"work.new.accountAlternative": "已保留你选择的 {chosen}。{alternative} 仍有可用额度。",
 	"work.new.defaultAccountSubject": "默认账户",
 	"work.new.defaultAccount": "默认账户",
