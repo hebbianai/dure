@@ -29,9 +29,11 @@ import {
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { addAgent } from "@/lib/agents/agentRegistration";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
+import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 import {
@@ -229,6 +231,20 @@ export function useRepositoryQuickAdd(
 					}
 				} catch (cause) {
 					if (action.attempt === attempt) action.attempt = null;
+					// The agent is there; its pane asks how to sign in on the server.
+					if ("remoteAgent" in prepared && serverSignInNeeded(cause)) {
+						const agent = prepared.remoteAgent;
+						pendingAgentActions.current.delete(actionKey);
+						withDesktopDockview(
+							desktopId,
+							() => {
+								openAgentPanel(desktopId, agent, position);
+								void resumeAgentPanel(desktopId, agent);
+							},
+							{ kind: "open-agent", agentId: agent.id },
+						);
+						return;
+					}
 					// Remote retries keep the registered Agent, as the dialog does.
 					if (
 						!("remoteAgent" in prepared) &&

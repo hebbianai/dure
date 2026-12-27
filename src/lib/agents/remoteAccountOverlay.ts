@@ -9,6 +9,10 @@ import {
 	remoteLoginCmd,
 } from "@/lib/agents/providers";
 import {
+	ServerSignInNeededError,
+	type ServerSignInTarget,
+} from "@/lib/agents/serverSignIn";
+import {
 	hostToOpts,
 	type RemoteAccountOverlayReceipt,
 	sshCopyAccount,
@@ -82,27 +86,48 @@ export interface RemoteAccountLaunchPreflight {
 export interface RemoteAccountLaunchPreflightOptions {
 	requireCredential?: boolean;
 	remoteProfileDirectory?: string;
+	/** The person chose to share this computer's sign-in with the server. */
+	sharedSignInChosen?: boolean;
 }
 
 /** Classify the existing adapter refusal, never a generic SSH/launch failure. */
-export function isRemoteCredentialUnavailable(error: unknown): boolean {
+function isRefusal(error: unknown, code: string): boolean {
 	if (error && typeof error === "object" && "code" in error) {
-		return error.code === "remote_credential_unavailable";
+		return error.code === code;
 	}
 	const message = error instanceof Error ? error.message : String(error);
-	return /^(?:Error: )?remote_credential_unavailable(?::|$)/.test(message);
+	return new RegExp(`^(?:Error: )?${code}(?::|$)`).test(message);
 }
 
 /** Login provisions the same profile but cannot require its missing credential. */
-export async function prepareRemoteAccountLogin(
-	host: SshHostConfig,
-	cwd: string,
-	account: AccountProfile,
-): Promise<string> {
+export async function prepareRemoteAccountLogin({
+	host,
+	account,
+	cwd,
+}: ServerSignInTarget): Promise<{ commandLine: string; signedIn: boolean }> {
+	const { overlay } = await preflightRemoteAccountLaunch(
+		host,
+		account.provider,
+		cwd,
+		account,
+		{ requireCredential: false },
+	);
+	return {
+		commandLine: remoteLoginCmd(account),
+		signedIn: overlay?.credentialPresent === true,
+	};
+}
+
+/** Copies this computer's sign-in to a server that has none for the account,
+ * which the person chose. */
+export async function shareSignInWithServer({
+	host,
+	account,
+	cwd,
+}: ServerSignInTarget): Promise<void> {
 	await preflightRemoteAccountLaunch(host, account.provider, cwd, account, {
-		requireCredential: false,
+		sharedSignInChosen: true,
 	});
-	return remoteLoginCmd(account);
 }
 
 /** Verify the provider and reviewed overlay version before any remote profile
@@ -115,7 +140,11 @@ export async function preflightRemoteAccountLaunch(
 	account?: AccountProfile,
 	options: RemoteAccountLaunchPreflightOptions = {},
 ): Promise<RemoteAccountLaunchPreflight> {
-	const { requireCredential = true, remoteProfileDirectory } = options;
+	const {
+		requireCredential = true,
+		remoteProfileDirectory,
+		sharedSignInChosen = false,
+	} = options;
 	const profileDirectory =
 		remoteProfileDirectory ?? (account ? remoteAccountDir(account) : undefined);
 	const needsVersion =
@@ -173,7 +202,7 @@ export async function preflightRemoteAccountLaunch(
 	).catch(async (error: unknown) => {
 		if (
 			!requireCredential ||
-			!isRemoteCredentialUnavailable(error) ||
+			!isRefusal(error, "remote_credential_unavailable") ||
 			!account ||
 			account.provider !== provider ||
 			profileDirectory !== remoteAccountDir(account)
@@ -185,7 +214,12 @@ export async function preflightRemoteAccountLaunch(
 			provider,
 			account.dir,
 			profileDirectory,
-		);
+			sharedSignInChosen,
+		).catch((cause: unknown) => {
+			throw isRefusal(cause, "remote_credential_copy_needs_choice")
+				? new ServerSignInNeededError(account.name, host.name)
+				: cause;
+		});
 		return sshPrepareAccountOverlay(
 			hostToOpts(host),
 			provider,

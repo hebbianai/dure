@@ -12,12 +12,14 @@ import {
 	ProviderExplicitResumeUnsupportedError,
 	providerSupportsExplicitResume,
 } from "@/lib/agents/providers";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { normalizeSlashPath } from "@/lib/files/paths";
 import { t } from "@/lib/i18n";
 import {
 	isDureProviderConversationRefV1,
 	LOCAL_BACKEND_PROFILE,
 } from "@/lib/ipc/dureProtocolIdentity";
+import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
@@ -399,6 +401,11 @@ export function launchDiscoveredRemoteConversationPane(input: {
 					},
 				}),
 		);
+		if (admission.state === "rejected" && serverSignInNeeded(admission.error)) {
+			// Its pane asks how to sign in on the server, and starts it then.
+			void resumeAgentPanel(desktopId, admission.agent);
+			return admission.agent;
+		}
 		if (admission.state === "rejected") {
 			await rollbackCreatedAgentRegistration(admission.agent, rollbackEvidence);
 			throw admission.error;

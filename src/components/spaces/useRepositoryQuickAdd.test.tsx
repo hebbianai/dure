@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	ensureRuntime: vi.fn(),
 	ensureDefaults: vi.fn(),
 	openAgentPanel: vi.fn(),
+	resumeAgentPanel: vi.fn(),
 	openTerminalOnDesktop: vi.fn(),
 	withDesktopDockview: vi.fn(),
 	readSshHosts: vi.fn(),
@@ -23,6 +24,9 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message }));
 vi.mock("@/lib/agents/agentRegistration", () => ({ addAgent: mocks.addAgent }));
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 	beginManagedRuntimeEnsure: mocks.ensureRuntime,
+}));
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", () => ({
+	resumeAgentPanel: mocks.resumeAgentPanel,
 }));
 vi.mock("@/lib/settings/providerLaunchDefaults", () => ({
 	ensureProviderLaunchDefaultsProjection: mocks.ensureDefaults,
@@ -71,6 +75,7 @@ vi.mock("@tauri-apps/api/webviewWindow", async (original) => ({
 }));
 
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 
@@ -250,6 +255,35 @@ describe("repository quick Add Agent action", () => {
 			expect.stringContaining("remote unavailable"),
 			undefined,
 		);
+	});
+
+	it("opens the agent's pane, which asks, when its account has no sign-in on the server", async () => {
+		mocks.ensureProjectForPath.mockResolvedValue({
+			...project,
+			kind: "ssh",
+			sshHostId: "host-1",
+		});
+		mocks.ensureRuntime.mockImplementationOnce(() => ({
+			source: "ssh",
+			receipt: Promise.reject(new ServerSignInNeededError("Work", "build-box")),
+		}));
+		const position = {
+			referencePanel: "launcher:reserved",
+			direction: "within" as const,
+		};
+		const { result } = renderHook(() => useRepositoryQuickAdd(vi.fn(), position));
+		await act(() =>
+			result.current.onAddRepositoryAgent("space-1", target, "codex"),
+		);
+		const agent = expect.objectContaining({ id: "remote-1" });
+		expect(mocks.openAgentPanel).toHaveBeenCalledExactlyOnceWith("space-1", agent, position);
+		expect(mocks.resumeAgentPanel).toHaveBeenCalledExactlyOnceWith("space-1", agent);
+		expect(mocks.showErrorToast).not.toHaveBeenCalled();
+		// The agent there is that click's; the next click is a new one.
+		await act(() =>
+			result.current.onAddRepositoryAgent("space-1", target, "codex"),
+		);
+		expect(mocks.addAgent).toHaveBeenCalledTimes(2);
 	});
 
 	it("coalesces concurrent SSH clicks and creates a new agent after success", async () => {

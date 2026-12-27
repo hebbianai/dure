@@ -1,10 +1,4 @@
-import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
-import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
-import {
-	isRemoteCredentialUnavailable,
-	prepareRemoteAccountLogin,
-} from "@/lib/agents/remoteAccountOverlay";
 import { hmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import {
 	hmuxManagedGeneration,
@@ -24,8 +18,6 @@ import { managedCreateSuccessorProjection } from "@/lib/sessions/managed/managed
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { openAgentPanel, resolvePaneById } from "@/lib/workspace/dock";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -312,35 +304,11 @@ export async function requireRemoteSessionEnded(
 
 const SESSION_END_UNCONFIRMED = "managed_exited_conversation_recovery_required";
 
-async function openRemoteSignInForAgent(
-	desktopId: string,
-	agent: Agent,
-): Promise<void> {
-	const state = useStore.getState();
-	const project = state.projects.find((entry) => entry.id === agent.projectId);
-	const host = state.sshHosts.find((entry) => entry.id === project?.sshHostId);
-	const account = agentLoginAccount(agent, project, state.accounts);
-	const dockview = getDockview(desktopId);
-	if (!host || !account || !dockview) return;
-	const commandLine = await prepareRemoteAccountLogin(
-		host,
-		agent.worktreePath,
-		account,
-	);
-	await openTerminal(dockview, {
-		kind: "ssh",
-		hostId: host.id,
-		hostName: host.name,
-		commandLine,
-		title: signInTitle(account.provider, account.name, host.name),
-	});
-}
-
 /** Resume of an Agent from the Spaces list: opens its pane and, when its
  * session was never created, starts it. The pane shows it as being brought
  * back until the start ends. A failed start leaves its cause on the pane's
- * health (shown in the pane body) and opens the Host sign-in when the Host has
- * no credential; the pane's Reconnect starts it again. */
+ * health (shown in the pane body), where the pane asks about a sign-in its
+ * server is missing; the pane's Reconnect starts it again. */
 export async function resumeAgentPanel(
 	desktopId: string,
 	agent: Agent,
@@ -349,9 +317,5 @@ export async function resumeAgentPanel(
 	if (!panelId || !managedAgentAwaitsFirstStart(agent)) return;
 	await startShownInPane(desktopId, panelId, () =>
 		startManagedAgentFirstSession(agent.id),
-	).catch(async (error: unknown) => {
-		if (isRemoteCredentialUnavailable(error)) {
-			await openRemoteSignInForAgent(desktopId, agent).catch(() => {});
-		}
-	});
+	).catch(() => {});
 }

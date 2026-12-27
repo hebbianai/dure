@@ -9,6 +9,7 @@
 use crate::{accounts, remote_path::RemotePosixPath, ssh};
 use crate::shell_words;
 use dure_app::provider_credential_environment_policy_v1;
+use dure_provider_profile::usage_check::sign_in_renews_itself;
 use hmux_client::ProviderStateEnvironment;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -664,8 +665,18 @@ harden_credential() {
     typed_fail remote_credential_overlay_io "secure provider credential"
 }
 
+# Claude Code on macOS keeps a sign-in made there in the Keychain, under its
+# folder's digest (claude_login.rs). Only whether it is there is asked.
+in_keychain() {
+  [ "$provider" = claude ] && [ -x /usr/bin/security ] || return 1
+  service="Claude Code-credentials-$(printf '%s' "$profile" | digest | cut -c1-8)"
+  /usr/bin/security find-generic-password -s "$service" >/dev/null 2>&1
+}
+
 if exists "$credential"; then
   harden_credential
+  credential_present=1
+elif in_keychain; then
   credential_present=1
 else
   credential_present=0
@@ -1028,16 +1039,20 @@ pub fn prepare(
     receipt_from_result(ssh::exec_once(opts, &command)?, remote_directory)
 }
 
+/// The one place a sign-in leaves this computer. One that renews itself goes
+/// only when the person chose to share it: `shared_sign_in_chosen`.
 pub fn copy_account(
     opts: &ssh::SshOptions,
     provider: &str,
     local_directory: &str,
     remote_directory: &str,
+    shared_sign_in_chosen: bool,
 ) -> Result<Vec<String>, String> {
     validate_remote_directory(provider, remote_directory)?;
     let home = std::env::var("HOME").map_err(|error| error.to_string())?;
     let (credential_name, credential_bytes) =
         accounts::read_profile_credential(provider, &home, local_directory)?;
+    require_choice_to_share(provider, &credential_bytes, shared_sign_in_chosen)?;
     prepare(opts, provider, remote_directory, false)?;
 
     let sequence = REMOTE_UPLOAD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -1081,12 +1096,41 @@ pub fn copy_account(
     Ok(vec![credential_name])
 }
 
+fn require_choice_to_share(
+    provider: &str,
+    credential: &[u8],
+    shared_sign_in_chosen: bool,
+) -> Result<(), String> {
+    if shared_sign_in_chosen || !sign_in_renews_itself(provider, credential) {
+        return Ok(());
+    }
+    Err(typed_error(
+        "remote_credential_copy_needs_choice",
+        "this sign-in renews itself, so copying it needs the person's choice",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::fixture_executable::write_fixture_executable;
     use serde_json::json;
+
+    #[test]
+    fn a_sign_in_that_renews_itself_is_copied_only_when_the_person_chose_it() {
+        let renewing = br#"{"claudeAiOauth":{"accessToken":"a-secret","refreshToken":"r-secret"}}"#;
+        let refused = require_choice_to_share("claude", renewing, false).unwrap_err();
+        assert!(
+            refused.starts_with("remote_credential_copy_needs_choice: "),
+            "{refused}"
+        );
+        assert!(!refused.contains("secret"), "{refused}");
+        assert_eq!(require_choice_to_share("claude", renewing, true), Ok(()));
+
+        let long_lived = br#"{"OPENAI_API_KEY":"key","tokens":null}"#;
+        assert_eq!(require_choice_to_share("codex", long_lived, false), Ok(()));
+    }
 
     #[test]
     fn remote_profile_name_has_a_hostile_input_bound() {

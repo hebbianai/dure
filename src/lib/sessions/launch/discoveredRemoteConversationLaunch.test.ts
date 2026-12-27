@@ -5,6 +5,14 @@ const mocks = vi.hoisted(() => ({
 	mountedDockviewEntries: vi.fn(),
 	navigateToPanel: vi.fn(),
 	openAgentPanel: vi.fn(),
+	resumeAgentPanel: vi.fn(),
+}));
+
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("@/lib/sessions/launch/managedAgentFirstStart")
+	>()),
+	resumeAgentPanel: mocks.resumeAgentPanel,
 }));
 
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
@@ -28,6 +36,7 @@ vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
 	navigateToPanel: mocks.navigateToPanel,
 }));
 
+import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
 import { useStore } from "@/store";
@@ -120,6 +129,7 @@ beforeEach(() => {
 	mocks.mountedDockviewEntries.mockReset();
 	mocks.mountedDockviewEntries.mockReturnValue([]);
 	mocks.navigateToPanel.mockReset();
+	mocks.resumeAgentPanel.mockReset();
 	mocks.openAgentPanel.mockReset();
 	mocks.openAgentPanel.mockReturnValue(true);
 	useStore.setState((state) => ({
@@ -420,6 +430,20 @@ describe("launchDiscoveredRemoteConversationPane", () => {
 		expect(mocks.openAgentPanel).toHaveBeenCalledWith(
 			"desktop-active",
 			successor,
+		);
+	});
+
+	it("keeps the Agent and opens its pane, which asks, when the server has no sign-in", async () => {
+		mocks.ensureRemoteRuntime.mockRejectedValueOnce(
+			new ServerSignInNeededError("Work", "build-box"),
+		);
+
+		const agent = await launch();
+
+		expect(useStore.getState().agents).toEqual([agent]);
+		expect(mocks.resumeAgentPanel).toHaveBeenCalledExactlyOnceWith(
+			"desktop-active",
+			agent,
 		);
 	});
 
