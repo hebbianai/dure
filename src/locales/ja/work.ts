@@ -197,7 +197,6 @@ export const work: Record<string, string> = {
 	"work.new.installerFinished": "インストーラーが終了しました。もう一度送信すると {provider} が開始します。",
 	"work.new.promptUncertain": "エージェントは開始しましたが、メモはまだ確認されていません。再送する前に会話を確認してください。",
 	"work.side.label": "エージェントの作業と詳細",
-	"work.side.resize": "ドラッグで幅を調整します。ダブルクリックまたは Enter キーで元の幅に戻します。",
 	"work.side.tabsLabel": "エージェントの表示",
 	"work.side.tab.work": "作業",
 	"work.side.work.composerPlaceholder": "このセッションに送信…",

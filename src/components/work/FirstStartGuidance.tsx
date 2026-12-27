@@ -177,6 +177,7 @@ function FirstStartSession({
 	}, [active, blocked, fits, setActive]);
 	if (!active || !same || !fits || blocked || !visible) return null;
 	const copy = COPY[active.id];
+	const values = active.id === "phone" ? { page: t("settings.nav.phone") } : undefined;
 	const act = () => {
 		if (active.id === "new") requestQuickDispatch();
 		else if (active.id === "phone") openSettingsPage("mobile");
@@ -216,7 +217,7 @@ function FirstStartSession({
 					id={body}
 					className="m-0 text-xs leading-[19px] text-muted-foreground"
 				>
-					{t(copy.body)}
+					{t(copy.body, values)}
 				</p>
 				<div className="mt-4 flex flex-wrap items-center justify-between gap-2">
 					<Button
@@ -232,7 +233,7 @@ function FirstStartSession({
 						className="ml-auto h-auto min-h-8 max-w-full whitespace-normal text-left"
 						onClick={act}
 					>
-						{t(copy.action)}
+						{t(copy.action, values)}
 					</Button>
 				</div>
 			</div>

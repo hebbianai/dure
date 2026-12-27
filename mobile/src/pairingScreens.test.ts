@@ -8,7 +8,10 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { settingsEnglishTranslations as en } from "@/locales/en/settings";
+import { settings as ko } from "@/locales/ko/settings";
 import { t } from "./i18n";
+import { loadSettingsPreferences, saveSettingsPreferences } from "./settingsPreferences";
 import {
   renderConfirm,
   renderFirstRun,
@@ -24,6 +27,21 @@ function press(host: HTMLElement, selector: string): void {
   if (!button) throw new Error(`no ${selector} in: ${host.textContent}`);
   button.click();
 }
+
+it.each(["en", "ko"] as const)("names the desktop Phone page in both QR instructions in %s", (language) => {
+  const saved = loadSettingsPreferences();
+  try {
+    saveSettingsPreferences({ ...saved, language });
+    const desktop = language === "en" ? en : ko;
+    const path = [desktop["settings.dialog.title"], desktop["settings.nav.phone"]].join(" › ");
+    const first = renderFirstRun({ scan: () => {}, paste: () => {} });
+    const scan = renderScan({}, { close: () => {}, paste: () => {} });
+    expect.soft(first.textContent).toContain(path);
+    expect.soft(scan.textContent).toContain(path);
+  } finally {
+    saveSettingsPreferences(saved);
+  }
+});
 
 describe("first run", () => {
   it("offers both doors, and each one leads somewhere", () => {
@@ -57,7 +75,7 @@ describe("first run", () => {
     const host = renderFirstRun({ scan: () => {}, paste: () => {} });
 
     expect(host.querySelectorAll(".pair-steps__item")).toHaveLength(3);
-    expect(host.textContent ?? "").toContain(t("설정 › 모바일 연결에서 페어링 QR을 만듭니다."));
+    expect(host.textContent ?? "").toContain(t("pairing.createQr"));
   });
 });
 

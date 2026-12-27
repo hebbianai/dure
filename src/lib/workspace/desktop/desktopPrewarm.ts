@@ -1,14 +1,14 @@
 /**
- * Side-effect-free workspace mount hint. Hover intent and background pane
- * presentation can ask WorkspaceDeck to prepare a cold desktop without gaining
- * selection, session, or layout authority. The cache policy remains the sole
- * authority over whether the desktop is admitted.
+ * Asks WorkspaceDeck to mount a cold desktop, without gaining selection,
+ * session, or layout authority. A request is for work that needs the desktop,
+ * and the least recent one gives way to it; a hint only uses spare room.
  */
 import { createBroadcast } from "@/lib/state/broadcast";
 
 type PrewarmListener = (desktopId: string) => void;
 
 const requests = createBroadcast<string>();
+const hints = createBroadcast<string>();
 
 export function requestDesktopPrewarm(desktopId: string) {
   requests.publish(desktopId);
@@ -16,6 +16,40 @@ export function requestDesktopPrewarm(desktopId: string) {
 
 export function onDesktopPrewarmRequest(listener: PrewarmListener) {
   return requests.subscribe(listener);
+}
+
+export function hintDesktopPrewarm(desktopId: string) {
+  hints.publish(desktopId);
+}
+
+export function onDesktopPrewarmHint(listener: PrewarmListener) {
+  return hints.subscribe(listener);
+}
+
+/** Longer than a pane command takes once its Space is mounted. */
+const MOUNT_REQUEST_MS = 60_000;
+
+/** The Spaces that commands asked this window for, each for as long as a
+ * command may work in it. */
+export class DesktopMountRequests {
+  private readonly requestedAt = new Map<string, number>();
+
+  add(desktopId: string) {
+    this.requestedAt.delete(desktopId);
+    this.requestedAt.set(desktopId, Date.now());
+    const live = new Set(this.ids());
+    for (const id of this.requestedAt.keys()) {
+      if (!live.has(id)) this.requestedAt.delete(id);
+    }
+  }
+
+  /** The newest last. */
+  ids(): string[] {
+    const since = Date.now() - MOUNT_REQUEST_MS;
+    return [...this.requestedAt]
+      .filter(([, requestedAt]) => requestedAt > since)
+      .map(([desktopId]) => desktopId);
+  }
 }
 
 /**
