@@ -34,6 +34,7 @@ export function useWorkAccountSwitch(agent: Agent, failedAtMs?: number) {
 						? usageLimitHandoffState.beginAgain(agent.id)
 						: usageLimitHandoffState.begin(agent.id, failedAtMs),
 					() => moves.switch(...move),
+					move[1]?.stopAtRevision !== undefined,
 				),
 			...(openSignIn && {
 				signIn: (account: AccountProfile) => void openSignIn({

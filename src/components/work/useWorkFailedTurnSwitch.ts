@@ -40,10 +40,11 @@ export function useWorkFailedTurnSwitch(
 	const answer = episode?.result;
 	// A switch from any other place that answered the failure since outdates
 	// what this card's own press said.
-	const failed =
-		answer && answer.kind !== "failed"
-			? undefined
-			: (switcher?.failure ?? answer?.error);
+	const failed = answer
+		? answer.kind === "failed"
+			? answer.error
+			: undefined
+		: switcher?.failure;
 	const pending = switcher?.pending;
 	const waiting =
 		pending &&

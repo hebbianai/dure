@@ -301,6 +301,11 @@ it("offers the same press again after its person answered no to a busy agent's q
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
 	await press(t("common.cancel"));
 	expect(screen.getByRole("button", { name: toSpare })).toBeTruthy();
+	// A stop they confirmed that is refused again is a press that failed.
+	await press(toSpare);
+	await press(t("agents.runtime.discardSourceAction"));
+	expect(calls.move).toHaveBeenLastCalledWith("acc-spare", { stopAtRevision: 7 });
+	expect(usageLimitHandoffState.read("chatty", 1_008)?.result.kind).toBe("failed");
 });
 
 it("drops an old press's reason once the account menu's switch answered the failure", async () => {
@@ -310,9 +315,14 @@ it("drops an old press's reason once the account menu's switch answered the fail
 	await screen.findByRole("button", { name: toSpare });
 	await press(toSpare);
 	expect(screen.getByText("the new account's folder is locked")).toBeTruthy();
-	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
 	const about = renderHook(() => useWorkAccountSwitch(agent));
+	calls.move.mockRejectedValueOnce(new Error("the server is away"));
 	await act(async () => about.result.current.switcher?.onSwitch("acc-spare"));
+	expect(screen.getByText("the server is away")).toBeTruthy();
+	expect(screen.queryByText("the new account's folder is locked")).toBeNull();
+	calls.move.mockResolvedValue({ kind: "completed", conversationId: "thread" });
+	await act(async () => about.result.current.switcher?.onSwitch("acc-spare"));
+	expect(screen.queryByText("the server is away")).toBeNull();
 	expect(screen.queryByText("the new account's folder is locked")).toBeNull();
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
 });

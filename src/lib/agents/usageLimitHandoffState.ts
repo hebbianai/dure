@@ -77,11 +77,13 @@ export const usageLimitHandoffState = {
 			: undefined;
 	},
 	/** Runs an account move and records how it answered the attempt. One that
-	 * asks its person first answered nothing yet, so the attempt is given up;
-	 * without an attempt the move runs alone. */
+	 * asks its person first answered nothing yet, so the attempt is given up,
+	 * unless they `confirmed` it already; without an attempt the move runs
+	 * alone. */
 	async settleBy(
 		attempt: HandoffAttempt | undefined,
 		perform: () => Promise<AgentCredentialTransitionResult>,
+		confirmed = false,
 	): Promise<AgentCredentialTransitionResult> {
 		if (!attempt) return perform();
 		try {
@@ -97,7 +99,7 @@ export const usageLimitHandoffState = {
 			);
 			return result;
 		} catch (error) {
-			if (switchAsksFirst(error)) {
+			if (!confirmed && switchAsksFirst(error)) {
 				if (episodes.get(attempt.agentId)?.attempt === attempt) {
 					episodes.delete(attempt.agentId);
 					publish();
