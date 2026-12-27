@@ -16,7 +16,7 @@ pub(super) enum Choice {
     Automatic,
     /// The same from a client that can't say why Dure took another account
     /// while the selected one has room. It moves only at a limit. Clients up
-    /// to 0.3.81 send it.
+    /// to 0.3.83 send it.
     AppSelected,
     Fixed,
 }

@@ -2,7 +2,7 @@ import { isDureDomainIdV1 } from "./protocol-identity.mjs";
 import { exactKeysWithOptional } from "./wire-validation.mjs";
 
 /** How to ask a backend for an account nobody picked, newest first. A backend
- * up to 0.3.81 takes only the second, and leaves the selected account only at
+ * up to 0.3.83 takes only the second, and leaves the selected account only at
  * its limit. */
 export const UNPICKED_ACCOUNT_CHOICES = ["automatic", "app_selected"];
 
