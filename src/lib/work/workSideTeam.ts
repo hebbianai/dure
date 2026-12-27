@@ -31,6 +31,9 @@ export interface TeamAgentFact {
 	readonly waits: boolean;
 	/** The request's own words when waiting for the person. */
 	readonly waitingWords?: string;
+	/** Nobody knows whether it has the person's message (#4301): it waits, as
+	 * its row in Work's list does. */
+	readonly unconfirmed?: true;
 	/** Newest message or activity timestamp. */
 	readonly atMs?: number;
 	/** Where it runs, in words, when a server runs it ("on build-box"). */
@@ -59,6 +62,9 @@ export interface TeamJobRow {
 	/** Second line: the waiting request's own words, or the claim's note when
 	 * `gh` had no answer for an issue claim. */
 	readonly subtitle?: string;
+	/** It waits with no request's words: nobody knows whether an agent of it
+	 * has the person's message (#4301), and its second line says that. */
+	readonly unconfirmed?: true;
 	/** Issue number when this job is linked to a GitHub issue. */
 	readonly issueNumber?: number;
 	/** Issue URL when GitHub answered with one. */
@@ -403,6 +409,7 @@ export function buildWorkTeamJobs({
 			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
 			if (waitingWords) subtitle = waitingWords;
 		}
+		const unconfirmed = waits && !subtitle && groupAgents.some((agent) => agent.unconfirmed);
 
 		const bucket: TeamJobRow["bucket"] = isFinished
 			? "finished"
@@ -414,6 +421,7 @@ export function buildWorkTeamJobs({
 			key: group.key,
 			title,
 			...(subtitle ? { subtitle } : {}),
+			...(unconfirmed ? { unconfirmed: true as const } : {}),
 			...(group.issueNumber === undefined
 				? {}
 				: { issueNumber: group.issueNumber }),

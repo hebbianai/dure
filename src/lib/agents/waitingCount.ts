@@ -1,6 +1,8 @@
 // How many things wait for the person: the agents a human is blocking, the
 // count the Next up chip leads with, and the team space's unread direct
 // messages and mentions; an agent of both counts once, as unread (#2970).
+// So does an agent of whom nobody knows whether it has the person's message
+// (#4301): its row waits in Work's list, and the number and the list agree.
 // The app icon's badge and the menu bar item (#3098) show this one number.
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -8,6 +10,7 @@ import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, watchDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import { readerMessageUnconfirmed } from "@/lib/team/recentConversations";
 import { conversationKey, type ConversationKey, conversationOf } from "@/lib/team/teamModel";
 import { needYouOnly, sameTeamUnread, type TeamUnread } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
@@ -108,7 +111,11 @@ export function readWorkUnread(): TeamUnread {
 			if (told.has(key)) unreadFrom.push(agentId);
 		}
 	}
-	const now = { channels: team.channels, agents: unread, unreadFrom };
+	// Nobody knows whether these agents have the person's message (#4301).
+	// Such a row waits in Work's list and can't be hidden, on this computer
+	// or a server; a conversation that names no agent counts by itself.
+	const unconfirmedFrom = [...new Set(rows.filter(readerMessageUnconfirmed).map((row) => partyAgentId(row) ?? row.key))].sort();
+	const now = { channels: team.channels, agents: unread, unreadFrom, ...(unconfirmedFrom.length > 0 && { unconfirmedFrom }) };
 	// The list changes with every delivery; a count that stays keeps its object.
 	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };
 	return last.counted;
