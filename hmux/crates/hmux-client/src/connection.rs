@@ -3327,7 +3327,7 @@ fn read_handshake_frame(
         Ok(Some(frame)) => frame.into_valid().map_err(ClientError::Protocol),
         Ok(None) => Err(ClientError::UnexpectedFrame {
             expected,
-            actual: "closed transport".to_string(),
+            actual: crate::error::CLOSED_TRANSPORT.to_string(),
         }),
         Err(error) => Err(classify_handshake_failure(error, expected)),
     }

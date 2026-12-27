@@ -24,15 +24,6 @@ const FILTER_FROM = 8;
 const EXISTING = "at:";
 const BRANCH = "from:";
 
-/** What the run line says of a checkout; nothing for the usual one, a new
- * worktree from the current commit. */
-export function checkoutLine(checkout: NewAgentCheckout): string | undefined {
-	if (checkout.kind === "own") return t("work.new.inOwnCheckout");
-	if (checkout.kind === "existing")
-		return t("work.new.inWorktree", { name: worktreeName(checkout) });
-	return checkout.baseBranch && t("work.new.fromBranch", { branch: checkout.baseBranch });
-}
-
 /** The repository's branches and worktrees, read each time the menu opens. */
 function useRepoBranches(folder: Project, hosts: readonly SshHostConfig[]) {
 	const [request, setRequest] = useState(0);
@@ -111,8 +102,18 @@ export function WorkNewPlaceMenu({
 				}
 				value={checkout.kind === "existing" ? EXISTING + checkout.path : checkout.kind}
 				usual={[
-					{ value: "new", label: t("work.new.newWorktree") },
-					{ value: "own", label: t("work.new.ownCheckout"), detail: folder.path, agents: agentsIn(folder.path) },
+					{
+						value: "new",
+						label: t("work.new.newWorktree"),
+						description: t("work.new.newWorktreeDescription"),
+					},
+					{
+						value: "own",
+						label: t("work.new.ownCheckout"),
+						description: t("work.new.ownCheckoutDescription"),
+						detail: folder.path,
+						agents: agentsIn(folder.path),
+					},
 				]}
 				listLabel={t("work.new.existingWorktrees")}
 				list={worktrees.map((worktree) => ({
@@ -155,6 +156,7 @@ export function WorkNewPlaceMenu({
 interface PlaceOption {
 	value: string;
 	label: string;
+	description?: string;
 	detail?: string;
 	/** Who works there already. */
 	agents?: readonly string[];
@@ -271,10 +273,21 @@ function PlaceChoice({
 
 function PlaceItem({ option }: { option: PlaceOption }) {
 	const agents = option.agents ?? [];
+	const hasSubtext = Boolean(
+		option.description || option.detail || agents.length > 0,
+	);
 	return (
-		<DropdownMenuRadioItem value={option.value}>
+		<DropdownMenuRadioItem
+			value={option.value}
+			className={hasSubtext ? "items-start" : undefined}
+		>
 			<span className="flex min-w-0 flex-col whitespace-normal [overflow-wrap:anywhere]">
 				<span>{option.label}</span>
+				{option.description && (
+					<span className="text-meta text-muted-foreground">
+						{option.description}
+					</span>
+				)}
 				{option.detail && (
 					<span className="text-meta text-muted-foreground">{option.detail}</span>
 				)}

@@ -26,6 +26,13 @@ interface AppCommandView {
 	readonly keywords: readonly string[];
 }
 
+/** A registered SSH host the palette can open a terminal on. */
+interface AppCommandSshHost {
+	readonly id: string;
+	readonly name: string;
+	readonly address: string;
+}
+
 /** What the app looks like at the moment the palette opens. */
 export interface AppCommandContext {
 	/** The Spaces the tab strip shows, in its order (desktopStripTabs). */
@@ -44,6 +51,8 @@ export interface AppCommandContext {
 	readonly views: readonly AppCommandView[];
 	/** The key of the view on screen now, while the sidebar is open. */
 	readonly shownView: string | null;
+	/** Registered SSH hosts the person can open a remote terminal on. */
+	readonly sshHosts: readonly AppCommandSshHost[];
 }
 
 type Applies = (context: AppCommandContext) => boolean;
@@ -67,6 +76,9 @@ interface AppCommandBehavior {
 	/** Acts on one sidebar view. The palette offers it once per view it could
 	 * open, titled with the view's `{name}`, and the request names that view. */
 	readonly perView?: true;
+	/** Acts on one registered SSH host. The palette offers it once per host,
+	 * titled with the host's `{name}`, and the request names that host. */
+	readonly perSshHost?: true;
 }
 
 interface AppCommandPerSpace {
@@ -80,14 +92,14 @@ const KEYBOARD_ONLY = "keyboard-only" as const;
 
 const SHORTCUT_COMMANDS = {
 	"native-search": {
-		keywords: ["palette", "command", "find"],
+		keywords: ["palette", "command", "quick open", "search", "find"],
 		unavailable: "already-open",
 	},
 	"quick-dispatch": { keywords: ["agent", "request", "new", "dispatch"] },
 	"toggle-sidebar": { keywords: ["hide", "show", "panel"] },
 	"open-settings": { keywords: ["preferences"] },
 	"close-pane": { keywords: ["tab"], applies: hasActivePane },
-	"new-desktop": { keywords: ["space", "workspace"] },
+	"new-desktop": { keywords: ["desktop", "space", "workspace"] },
 	"switch-desktop": {
 		keywords: ["space", "workspace", "tab", "go"],
 		perSpace: {
@@ -137,7 +149,10 @@ const SHORTCUT_COMMANDS = {
 	"term-eol": { keywords: ["cursor", "end"], unavailable: KEYBOARD_ONLY },
 	"term-kill-word": { keywords: ["delete"], unavailable: KEYBOARD_ONLY },
 	"term-find": { keywords: ["search", "scrollback"], unavailable: KEYBOARD_ONLY },
-} as const satisfies Record<ShortcutId, Omit<AppCommandBehavior, "perView">>;
+} as const satisfies Record<
+	ShortcutId,
+	Omit<AppCommandBehavior, "perView" | "perSshHost">
+>;
 
 /** Commands reached from a menu that have no shortcut. Their titles are not in
  * the shortcut table, so they are spelled here. */
@@ -156,7 +171,7 @@ const MENU_COMMANDS = {
 	},
 	"open-onboarding": {
 		title: "common.openGettingStarted",
-		keywords: ["guide", "start", "tutorial"],
+		keywords: ["guide", "start", "tutorial", "agent"],
 	},
 	"open-token-inspector": {
 		title: "search.appCommand.openTokenInspector",
@@ -167,6 +182,12 @@ const MENU_COMMANDS = {
 		title: "search.appCommand.showView",
 		keywords: ["view", "sidebar", "panel", "show"],
 		perView: true,
+	},
+	// Every registered SSH host by name, reachable without an SSH sidebar tab (#4620).
+	"open-ssh-terminal": {
+		title: "search.appCommand.openSshTerminal",
+		keywords: ["ssh", "terminal", "remote", "shell", "connect"],
+		perSshHost: true,
 	},
 } as const satisfies Record<
 	string,
@@ -202,19 +223,26 @@ export type ViewCommandId = {
 		: never;
 }[MenuCommandId];
 
+export type SshHostCommandId = {
+	[Id in MenuCommandId]: (typeof MENU_COMMANDS)[Id] extends { perSshHost: true }
+		? Id
+		: never;
+}[MenuCommandId];
+
 /** Commands the palette runs with nothing more than their id. */
 export type PlainAppCommandId = Exclude<
 	RunnableAppCommandId,
-	SpaceCommandId | ViewCommandId
+	SpaceCommandId | ViewCommandId | SshHostCommandId
 >;
 
-/** What the palette asks the runner to do: a command, plus the Space or the
- * view it acts on when it acts on one. The runner's tables are keyed by these
- * ids. */
+/** What the palette asks the runner to do: a command, plus the Space, view, or
+ * SSH host it acts on when it acts on one. The runner's tables are keyed by
+ * these ids. */
 export type AppCommandRequest =
 	| { readonly command: PlainAppCommandId }
 	| { readonly command: SpaceCommandId; readonly spaceId: string }
-	| { readonly command: ViewCommandId; readonly view: string };
+	| { readonly command: ViewCommandId; readonly view: string }
+	| { readonly command: SshHostCommandId; readonly hostId: string };
 
 export interface AppCommand extends AppCommandBehavior {
 	readonly id: AppCommandId;
@@ -271,4 +299,11 @@ export function appCommandViewTargets(
 	context: AppCommandContext,
 ): AppCommandView[] {
 	return context.views.filter((view) => view.key !== context.shownView);
+}
+
+/** Every registered SSH host the palette can open a terminal on. */
+export function appCommandSshHostTargets(
+	context: AppCommandContext,
+): readonly AppCommandSshHost[] {
+	return context.sshHosts;
 }

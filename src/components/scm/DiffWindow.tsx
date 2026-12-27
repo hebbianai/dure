@@ -12,6 +12,7 @@ import { t } from "@/lib/i18n";
 import { startDiffReviewTargetRetention } from "@/lib/scm/review/diffReviewRetention";
 import { newDiffReviewId } from "@/lib/scm/review/diffReviewTarget";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
+import { secondaryTitleInset } from "@/lib/workspace/window/windowShellShape";
 import { useStore } from "@/store";
 
 /** ?diff=<agentId>로 열린 단독 Diff 창의 루트. 사이드바·데스크탑 탭 등 IDE
@@ -33,12 +34,16 @@ export function DiffWindowRoot({ agentId }: { agentId: string }) {
 
 	return (
 		<SecondaryWindowShell key={lang} className="overflow-hidden">
-			{/* 상단 드래그 스트립 — 신호등(overlay) 자리 82px 비우고 제목만 표시 */}
+			{/* 상단 드래그 스트립 — 신호등(overlay) 자리를 비우고 제목만 표시 */}
 			<div
 				className="z-10 flex h-[var(--app-chrome-bar-height)] shrink-0 items-center gap-2 border-b border-border/60 bg-sidebar pr-3 text-sidebar-foreground select-none"
 				onMouseDown={windowChromeDragHandler()}
 			>
-				<span className="w-[82px] shrink-0" aria-hidden="true" />
+				<span
+					className="shrink-0"
+					style={{ width: secondaryTitleInset() }}
+					aria-hidden="true"
+				/>
 				<Titled title={heading}>
 					<span
 						className="min-w-0 flex-1 truncate text-xs font-medium"

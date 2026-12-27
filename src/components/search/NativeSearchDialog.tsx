@@ -132,6 +132,7 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	proInterface: false,
 	views: [],
 	shownView: null,
+	sshHosts: [],
 };
 
 interface NativeSearchDialogRequest {

@@ -96,7 +96,7 @@ fn failure(code: &str) -> CommandError {
 fn unconfirmed() -> CommandError {
     // Claude queues each send separately even when its receipt is lost.
     CommandError::new(
-        "agent_conversation_turn_unconfirmed",
+        AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
         "Claude did not confirm delivery. Check Claude before sending again.",
     )
 }
@@ -294,8 +294,12 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         };
         self.host
             .runtime_registry
-            .register(binding.clone(), Arc::new(commands))
-            .map_err(|_| conflict())?;
+            .register_attached(&self.conversation_service, &binding, Arc::new(commands))
+            .await
+            .map_err(|error| match error {
+                crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => conflict(),
+                _ => unavailable(),
+            })?;
         Ok(binding)
     }
 
@@ -443,6 +447,9 @@ impl AgentProviderCommands for ClaudeCloud {
         Box::pin(self.deliver(binding, intent))
     }
     fn steers(&self) -> bool {
+        true
+    }
+    fn queues_steers(&self) -> bool {
         true
     }
     fn steer_turn<'a>(

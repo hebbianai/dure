@@ -58,13 +58,14 @@ export async function inspectRuntimeIntent({ agentId, target, stage, backend, re
 
 const HOLD_READ_MS = 10 * 60_000;
 
-/** Reads what holds the change that waits for an Agent's rest, each time ten
- * minutes passed since that was last heard: the turn it waited for may have
+/** Reads what holds the change that waits for an Agent's rest, each time
+ * `everyMs` passed since that was last heard: the turn it waited for may have
  * ended and left work running (#2961). A read, which can't apply the change.
  * Resolves to the busy reason and the work behind it, or to nothing, also
- * where a backend can't be asked. */
-export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt }) => async (backend) => {
-  if (now() - heardAt < HOLD_READ_MS) return undefined;
+ * where a backend can't be asked. A reader for every look (`everyMs` 0) gets
+ * the `error` of a backend that has no such read. */
+export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, everyMs = HOLD_READ_MS }) => async (backend) => {
+  if (now() - heardAt < everyMs) return undefined;
   heardAt = now();
   try {
     // Short: Ctrl-C and the end of the wait come after it.
@@ -72,8 +73,10 @@ export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt }) => 
       requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
     if (typeof result?.reasonCode !== "string") return undefined;
     return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };
-  } catch {
-    return undefined;
+  } catch (error) {
+    // Only a caller that acts on each read needs to hear that there is none.
+    const failure = backendRequestFailure(error, backend.profile);
+    return everyMs === 0 && failure.remoteCode === "backend_operation_unsupported" ? { error: failure } : undefined;
   }
 };
 
@@ -166,6 +169,9 @@ const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
 export const KEEP_CURRENT_LOGIN_CAPABILITY = "agent_runtime.transition.keep_current_login.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
+/** That restart may end background work its turn left running, and still
+ * refuses a running turn, an open question or unsent text (#3716). */
+export const STOP_BACKGROUND_WORK_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.stop_background.v1";
 /** Backends that wake a resting terminal agent for a message (#3928). */
 export const WAKE_MESSAGE_CAPABILITY = "agent_runtime.wake.message.v1";
 
@@ -259,6 +265,7 @@ export async function collectAgentRuntimeCommand({
   // and no `result`.
   atRest,
   wakeAfterStop = false,
+  stopBackgroundWork = false,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
   message,
   requestBackend = performBackendProfileRequest,
@@ -281,7 +288,7 @@ export async function collectAgentRuntimeCommand({
   const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
-    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
+    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop, stopBackgroundWork })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
           expectedProviderConversationRef: conversationId, message })
@@ -310,7 +317,7 @@ export async function collectAgentRuntimeCommand({
     (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
     (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
-    (wakeAfterStop && action !== "hibernate") ||
+    ((wakeAfterStop || stopBackgroundWork) && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (shareConversations && action !== "switch") ||
@@ -350,6 +357,7 @@ export async function collectAgentRuntimeCommand({
           ...(stay ? [KEEP_CURRENT_LOGIN_CAPABILITY] : []),
           ...(atRest ? [AGENT_RUNTIME_AT_REST_CAPABILITY] : []),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : []),
+          ...(stopBackgroundWork ? [STOP_BACKGROUND_WORK_CAPABILITY] : []),
           ...(message === undefined ? [] : [WAKE_MESSAGE_CAPABILITY])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({

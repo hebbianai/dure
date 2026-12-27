@@ -4,9 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import {
+	launchPermissionDescription,
+	launchPermissionLabel,
+} from "@/lib/agents/providerPermissions";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
+import { PROVIDERS } from "@/types";
 import type { useWorkNew } from "./useWorkNew";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 
@@ -86,6 +91,98 @@ it("names the agent in a place as its Work row does", async () => {
 		t("work.new.agentWorksHere", { name: agentTitle(app, { sessionTitle: {}, sessionCwd: {} }) }),
 	);
 	expect(own.textContent).not.toContain("launch-name");
+});
+
+it("shows permission descriptions and danger tone for bypass_approvals in both trigger summary and submenu", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.permission = "bypass_approvals";
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	const triggerButton = screen.getByRole("button", {
+		name: t("work.new.runSettings"),
+	});
+	expect(triggerButton.querySelector(".text-destructive")?.textContent).toBe(
+		launchPermissionLabel("bypass_approvals"),
+	);
+	fireEvent.keyDown(triggerButton, { key: "Enter" });
+	const trigger = item(t("agents.chat.permissionLabel"))!;
+	expect(trigger.querySelector(".text-destructive")?.textContent).toBe(
+		launchPermissionLabel("bypass_approvals"),
+	);
+	fireEvent.keyDown(trigger, { key: "Enter" });
+	for (const permission of [
+		"inherit",
+		"require_approvals",
+		"auto_edit",
+		"bypass_approvals",
+	] as const) {
+		const radio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(launchPermissionLabel(permission)),
+		});
+		expect(radio.textContent).toContain(
+			launchPermissionDescription(permission),
+		);
+		if (permission === "bypass_approvals") {
+			expect(radio.className).toContain("text-destructive");
+		} else {
+			expect(radio.className).not.toContain("text-destructive");
+		}
+	}
+});
+
+describe("N6: decluttered closed run-line summary", () => {
+	it("shows only the provider name when defaults apply and weekly usage is unknown, while keeping all popover options", () => {
+		const state = newState(true, { kind: "new" });
+		state.choices.provider = "claude";
+		state.choices.model = null;
+		state.choices.effort = null;
+		state.choices.permission = "inherit";
+		state.weeklyPercent = null;
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const button = screen.getByRole("button", {
+			name: t("work.new.runSettings"),
+		});
+		expect(button.textContent).toBe(PROVIDERS.claude.label);
+		expect(button.textContent).not.toContain(t("common.backend.thisComputer"));
+		expect(button.textContent).not.toContain(t("agents.quickDispatch.defaultAccount"));
+		expect(button.textContent).not.toContain(t("usage.account.notCheckedYet"));
+		expect(button.textContent).not.toContain(t("agents.quickDispatch.autoModel"));
+
+		fireEvent.keyDown(button, { key: "Enter" });
+		expect(item(t("work.new.computer"))).not.toBeNull();
+		expect(item(t("common.provider"))).not.toBeNull();
+		expect(item(t("work.new.account"))).not.toBeNull();
+		expect(item(t("agents.chat.modelLabel"))).not.toBeNull();
+		expect(item(t("agents.chat.effortLabel"))).not.toBeNull();
+		expect(item(t("agents.chat.permissionLabel"))).not.toBeNull();
+	});
+
+	it("surfaces remote host, account choice, weekly usage, model, and labeled effort when non-default", () => {
+		const state = newState(true, { kind: "new" });
+		state.hosts = [{ id: "host-1", name: "Build" }] as typeof state.hosts;
+		state.accountChoices = [
+			{ id: "codex-work", name: "work" },
+		] as typeof state.accountChoices;
+		state.choices.accountId = "codex-work";
+		state.choices.model = "gpt-5";
+		state.models = { options: [{ value: "gpt-5", label: "GPT-5" }] } as typeof state.models;
+		state.choices.effort = "high";
+		state.efforts = [{ value: "high", label: "High" }] as typeof state.efforts;
+		state.weeklyPercent = 18;
+		render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+		const text = screen.getByRole("button", {
+			name: t("work.new.runSettings"),
+		}).textContent;
+		expect(text).toBe(
+			[
+				t("common.backend.thisComputer"),
+				"work",
+				PROVIDERS.codex.label,
+				t("work.new.weekUse", { percent: 18 }),
+				"GPT-5",
+				t("work.new.effortSummary", { effort: "High" }),
+			].join(" ·"),
+		);
+	});
 });
 
 describe("signing in on a server (#3940)", () => {

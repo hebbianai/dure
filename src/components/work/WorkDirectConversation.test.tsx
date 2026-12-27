@@ -19,10 +19,12 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { momentLabel } from "@/lib/ui/moment";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkPersonalTerminalStore } from "@/lib/work/workPersonalTerminalStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import {
+	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 	managedBindingFixture,
 	stopFenceFixture,
@@ -35,6 +37,11 @@ const mocks = vi.hoisted(() => ({
 	terminal: vi.fn(),
 	open: vi.fn(),
 	revealAgent: vi.fn(),
+	writeText: vi.fn<(text: string) => Promise<void>>(async () => {}),
+}));
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	writeText: (text: string) => mocks.writeText(text),
 }));
 
 vi.mock("@/lib/ipc/conversations", () => ({
@@ -79,7 +86,6 @@ import { WorkDirectConversation } from "@/components/work/WorkDirectConversation
 import { WorkMain } from "@/components/work/WorkMain";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
-import { chooseFromSideMore, sideMore } from "@/test/workSideMore";
 
 function agent(id: string, patch: Partial<Agent> = {}) {
 	return managedAgentFixture({
@@ -170,18 +176,21 @@ beforeEach(() => {
 	});
 	useWindowSidebarStore.getState().setTab("work");
 	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
+	useWorkNewStore.setState({ started: null });
 	useWorkSideStore.setState({ byRow: new Map(), columnTerminals: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
 	mocks.terminal.mockReset();
 	mocks.open.mockReset();
 	mocks.revealAgent.mockReset();
+	mocks.writeText.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 	useWorkConversationStore.setState({ columns: [], selected: null, opening: null, answerAsked: null, all: false });
+	useWorkNewStore.setState({ started: null });
 	useWorkSideStore.setState({ byRow: new Map() });
 });
 
@@ -341,12 +350,12 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(button);
 		expect(screen.getByTestId("terminal")).toBeTruthy();
 		// Behind another tab it doesn't show, so the button opens it again.
-		chooseFromSideMore(side()!, about);
+		fireEvent.click(within(side()!).getByRole("tab", { name: about }));
 		expect(button.getAttribute("aria-pressed")).toBe("false");
 		fireEvent.click(button);
 		expect(button.getAttribute("aria-pressed")).toBe("true");
 		fireEvent.click(button);
-		expect(sideMore(side()!).textContent).toBe(about);
+		expect(within(side()!).getByRole("tab", { name: about }).getAttribute("aria-selected")).toBe("true");
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 
@@ -418,9 +427,10 @@ describe("the terminal the agent runs in (#4106)", () => {
 		fireEvent.click(screen.getByRole("button", openTerminal));
 		const input = () => screen.getByRole("textbox", { name: "terminal input" });
 		expect(document.activeElement).toBe(input());
-		chooseFromSideMore(
-			screen.getByRole("complementary", { name: t("work.side.label") }),
-			t("work.side.tab.about"),
+		fireEvent.click(
+			within(screen.getByRole("complementary", { name: t("work.side.label") })).getByRole("tab", {
+				name: t("work.side.tab.about"),
+			}),
 		);
 		const work = screen.getByRole("tab", { name: t("work.side.tab.work") });
 		work.focus();
@@ -636,7 +646,9 @@ describe("the terminal the agent runs in (#4106)", () => {
 		await act(async () => {});
 		rerender(<WorkDirectConversation key="local" row={row} />);
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
-		expect(sideMore(aside).textContent).toBe(t("work.side.tab.about"));
+		expect(
+			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
+		).toBe("true");
 		expect(document.activeElement).toBe(document.body);
 		fireEvent.click(screen.getByRole("tab", { name: t("work.side.tab.work") }));
 		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
@@ -760,6 +772,21 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(await screen.findByText("Fix the flaky test")).toBeTruthy();
 		const line = screen.getByText(t("work.conversation.resting", { time: momentLabel(since, Date.now()) }));
 		const box = screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent d" }));
+		act(() => useAgentAttention.setState({ restingAfterFailure: { d: true } }));
+		expect(line.textContent?.startsWith(t("agents.chat.lifecycle.turn_failed"))).toBe(true);
+		// One whose provider then exited on its own says no failed turn.
+		act(() => useStore.setState({
+			hmuxSessionMetadata: hmuxSessionMetadataFixture({
+				sessionId: "s-d",
+				failure: {
+					correlationId: "f", sessionId: "s-d", workspaceId: "workspace-1", terminalEpoch: "terminal-1",
+					code: "provider_exited", phase: "provider_runtime", summary: "", exitKind: "provider_error",
+					exitCode: 1, occurredUnixMs: "5", retryPosture: "never",
+				},
+			}),
+		}));
+		expect(line.textContent).not.toContain(t("agents.chat.lifecycle.turn_failed"));
+		act(() => useStore.setState({ hmuxSessionMetadata: {} }));
 		expect(line.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 		fireEvent.change(box, { target: { value: "Continue" } });
@@ -1019,5 +1046,97 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		expect(leftBox.getAttribute("aria-label")).not.toBe(
 			rightBox.getAttribute("aria-label"),
 		);
+	});
+});
+
+describe("N12: post-start worktree path visibility and copy", () => {
+	it("shows a separate-copy note with a copyable worktree path button when started in a worktree", async () => {
+		const worktreePath = "/app/.worktrees/agent-solo";
+		const app = agent("solo", { worktreePath });
+		const row = directRow(app);
+		useWorkNewStore.setState({
+			started: {
+				requestId: "req-1",
+				agentId: app.id,
+				name: "Agent solo",
+				profile: "local",
+				conversation: "dm",
+				seq: 1,
+				place: "/app",
+				worktreePath,
+			},
+		});
+		render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+
+		const startedBanner = document.querySelector('[data-slot="work-new-started"]');
+		expect(startedBanner?.textContent).toContain(
+			t("work.new.started", { name: "Agent solo", place: "/app" }),
+		);
+		const worktreeRow = document.querySelector('[data-slot="work-new-started-worktree"]');
+		expect(worktreeRow?.textContent).toContain(t("work.new.startedWorktreeNote"));
+		const copyButton = screen.getByRole("button", {
+			name: t("work.new.copyWorktreePath"),
+		});
+		expect(copyButton.textContent).toContain(worktreePath);
+
+		await act(async () => {
+			fireEvent.click(copyButton);
+		});
+		expect(mocks.writeText).toHaveBeenCalledExactlyOnceWith(worktreePath);
+		expect(
+			screen.getByRole("button", { name: t("common.copiedToClipboard") }),
+		).toBe(copyButton);
+	});
+
+	it("omits the separate-copy note when started in the project's own checkout or cloud", () => {
+		const app = agent("solo", { worktreePath: "/app" });
+		const row = directRow(app);
+		useWorkNewStore.setState({
+			started: {
+				requestId: "req-2",
+				agentId: app.id,
+				name: "Agent solo",
+				profile: "local",
+				conversation: "dm",
+				seq: 1,
+				place: "/app",
+			},
+		});
+		const view = render(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(document.querySelector('[data-slot="work-new-started"]')).not.toBeNull();
+		expect(
+			document.querySelector('[data-slot="work-new-started-worktree"]'),
+		).toBeNull();
+
+		act(() =>
+			useWorkNewStore.setState({
+				started: {
+					requestId: "req-3",
+					agentId: app.id,
+					name: "Agent solo",
+					profile: "local",
+					conversation: "dm",
+					seq: 1,
+					place: "Claude Cloud",
+					cloud: true,
+				},
+			}),
+		);
+		view.rerender(
+			<TeamChannelsProvider source={directSource(app, "dm")}>
+				<WorkDirectConversation row={row} />
+			</TeamChannelsProvider>,
+		);
+		expect(
+			document.querySelector('[data-slot="work-new-started-worktree"]'),
+		).toBeNull();
 	});
 });

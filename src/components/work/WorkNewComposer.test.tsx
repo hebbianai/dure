@@ -18,35 +18,64 @@ import {
 	draftAt,
 	draftPlace,
 } from "@/lib/team/composerDrafts";
+import { chosenCheckout, newAgentFolder } from "@/lib/work/newAgentCheckout";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
 import { conversationKey } from "@/lib/team/teamModel";
 import { t } from "@/lib/i18n";
 import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
-import { PROVIDERS } from "@/types";
+import { PROVIDERS, type Provider } from "@/types";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
 	limited: false,
 	offline: false,
 	isRepo: true,
+	projects: [] as { id: string; name: string; path: string; kind: "local"; isRepo: boolean }[],
+	hosts: [] as { id: string; name: string }[],
+	providers: ["claude", "codex", "kimi"] as Provider[],
+	installed: [] as Provider[],
+	installedDetected: false,
+	firstLocalChatNoticeKey: undefined as string | undefined,
+	runInstall: vi.fn(),
 	opened: vi.fn(async () => ({})),
 }));
 vi.mock("./useWorkNew", async () => {
 	const { useWorkNewStore } = await import("@/lib/work/workNewStore");
+	const checkout = await import("@/lib/work/newAgentCheckout");
 	return {
-		useWorkNew: () => ({
-			...useWorkNewStore(),
-			projects: [],
-			hosts: [],
-			conversations: { rows: [] },
-			lead: fixture.lead,
-			limited: fixture.limited,
-			offline: fixture.offline,
-			isRepo: fixture.isRepo,
-			show: vi.fn(),
-		}),
+		useWorkNew: () => {
+			const store = useWorkNewStore();
+			const choices = store.choices!;
+			const project = fixture.projects.find((item) => item.id === choices.projectId);
+			return {
+				...store,
+				project,
+				projects: fixture.projects,
+				folder: checkout.newAgentFolder(choices, fixture.projects),
+				checkout: checkout.chosenCheckout(choices),
+				hosts: fixture.hosts,
+				providers: fixture.providers,
+				installed: fixture.installed,
+				installedDetected: fixture.installedDetected,
+				firstLocalChatNoticeKey: fixture.firstLocalChatNoticeKey,
+				activeSpaceId: "space-1",
+				conversations: { rows: [] },
+				lead: fixture.lead,
+				limited: fixture.limited,
+				offline: fixture.offline,
+				isRepo: fixture.isRepo,
+				show: vi.fn(),
+			};
+		},
 	};
 });
+vi.mock("./useWorkProviderInstall", () => ({
+	useWorkProviderInstall: () => fixture.runInstall,
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	detectDesktopPlatform: () => "macos",
+}));
 vi.mock("@/components/ssh/SshHostDialogs", () => ({
 	AddSshHostDialog: () => null,
 	AddRemoteProjectDialog: () => null,
@@ -95,6 +124,13 @@ beforeEach(() => {
 	fixture.limited = false;
 	fixture.offline = false;
 	fixture.isRepo = true;
+	fixture.projects = [];
+	fixture.hosts = [];
+	fixture.providers = ["claude", "codex", "kimi"];
+	fixture.installed = [];
+	fixture.installedDetected = false;
+	fixture.firstLocalChatNoticeKey = undefined;
+	fixture.runInstall.mockReset();
 	fixture.opened.mockClear();
 	useComposerDrafts.setState({ drafts: new Map() });
 	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
@@ -495,4 +531,200 @@ it("opens Work's past CLI session importer from the empty-list History shortcut 
 	expect(useWorkImportSessionStore.getState().open).toBe(false);
 	fireEvent.click(screen.getByRole("button", { name: t("work.new.history") }));
 	expect(useWorkImportSessionStore.getState().open).toBe(true);
+});
+
+describe("N1: launch progress feedback and send button tooltip", () => {
+	it("shows inline starting status, spinner button, and never shows Try again while actively launching", async () => {
+		let fail!: (error: Error) => void;
+		const launch = vi.fn<StartNewAgent>(
+			() =>
+				new Promise((_, reject) => {
+					fail = reject;
+				}),
+		);
+		render(<WorkNewComposer launch={launch} />);
+		write("Investigate flaky test");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status).not.toBeNull();
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.starting"),
+		);
+		expect(status?.querySelector(".dure-loader")).not.toBeNull();
+
+		const sendButton = screen.getByRole("button", {
+			name: t("agents.quickDispatch.progress.starting"),
+		});
+		expect(sendButton.getAttribute("aria-busy")).toBe("true");
+		expect(sendButton.getAttribute("title")).not.toBe(t("common.retry"));
+		expect(
+			screen.queryByRole("button", { name: t("common.retry") }),
+		).toBeNull();
+
+		await act(async () => fail(new Error("Offline")));
+		expect(document.querySelector('[data-slot="work-new-starting"]')).toBeNull();
+		const retryButton = screen.getByRole("button", {
+			name: t("common.retry"),
+		});
+		expect(retryButton.getAttribute("aria-busy")).toBeNull();
+	});
+
+	it("shows the first Claude chat download notice when useWorkNew reports one", () => {
+		fixture.firstLocalChatNoticeKey =
+			"agents.quickDispatch.progress.firstClaudeChat";
+		useWorkNewStore.getState().change({ provider: "claude", hostId: null });
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
+		write("Draft a design doc");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.firstClaudeChat"),
+		);
+	});
+
+	it("omits the first Claude chat notice when none applies", () => {
+		fixture.firstLocalChatNoticeKey = undefined;
+		useWorkNewStore.getState().change({ provider: "claude", hostId: null });
+		render(<WorkNewComposer launch={vi.fn<StartNewAgent>(() => new Promise(() => {}))} />);
+		write("Draft a design doc");
+		fireEvent.submit(box().closest("form")!);
+
+		const status = document.querySelector('[data-slot="work-new-starting"]');
+		expect(status?.textContent).toContain(
+			t("agents.quickDispatch.progress.starting"),
+		);
+		expect(status?.textContent).not.toContain(
+			t("agents.quickDispatch.progress.firstClaudeChat"),
+		);
+	});
+});
+
+describe("N4: pre-send missing-CLI setup banner", () => {
+	it("never flashes before local provider detection resolves", () => {
+		fixture.installedDetected = false;
+		fixture.installed = [];
+		render(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+	});
+
+	it("renders a calm inline banner with 1-click install and installed provider switch", () => {
+		fixture.installedDetected = true;
+		fixture.installed = ["claude"];
+		useWorkNewStore.getState().change({ provider: "codex", hostId: null });
+		render(<WorkNewComposer />);
+
+		const banner = document.querySelector(
+			'[data-slot="work-new-missing-provider"]',
+		);
+		expect(banner).not.toBeNull();
+		expect(banner?.textContent).toContain(
+			t("work.new.providerNotInstalled", { provider: PROVIDERS.codex.label }),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.install.action", { provider: PROVIDERS.codex.label }),
+			}),
+		);
+		expect(fixture.runInstall).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ provider: "codex" }),
+			expect.objectContaining({ onComplete: expect.any(Function) }),
+		);
+
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("work.new.useProvider", { provider: PROVIDERS.claude.label }),
+			}),
+		);
+		expect(useWorkNewStore.getState().choices?.provider).toBe("claude");
+	});
+
+	it("never fires for a remote SSH host or cloud destination", () => {
+		fixture.installedDetected = true;
+		fixture.installed = [];
+		fixture.hosts = [{ id: "host-1", name: "Build box" }];
+		useWorkNewStore.getState().change({ provider: "codex", hostId: "host-1" });
+		const view = render(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+
+		act(() =>
+			useWorkNewStore
+				.getState()
+				.change({ provider: "claude", hostId: null, cloud: { kind: "cloud" } }),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(
+			document.querySelector('[data-slot="work-new-missing-provider"]'),
+		).toBeNull();
+	});
+});
+
+describe("N12: pre-launch isolated worktree cue", () => {
+	it("shows a calm inline worktree cue when a Git repository uses the default new worktree mode", () => {
+		fixture.projects = [
+			{ id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo: true },
+		];
+		fixture.isRepo = true;
+		useWorkNewStore.getState().change({ projectId: "cedar" });
+		render(<WorkNewComposer />);
+		const cue = document.querySelector('[data-slot="work-new-worktree-cue"]');
+		expect(cue?.textContent).toContain(t("work.new.isolatedWorktreeCue"));
+		expect(chosenCheckout(useWorkNewStore.getState().choices!)).toEqual({ kind: "new" });
+		expect(
+			newAgentFolder(useWorkNewStore.getState().choices!, fixture.projects)?.path,
+		).toBe("/work/cedar");
+	});
+
+	it("hides the worktree cue for no project, non-repositories, own checkout, existing worktree, or cloud", () => {
+		fixture.projects = [
+			{ id: "cedar", name: "cedar", path: "/work/cedar", kind: "local", isRepo: true },
+		];
+		// No project selected
+		const view = render(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Non-repository folder
+		fixture.isRepo = false;
+		act(() => useWorkNewStore.getState().change({ folderPath: "/tmp/notes", folderIsRepo: false }));
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Project's own checkout
+		fixture.isRepo = true;
+		act(() =>
+			useWorkNewStore.getState().change({
+				projectId: "cedar",
+				folderPath: undefined,
+				checkouts: { cedar: { kind: "own" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Existing worktree
+		act(() =>
+			useWorkNewStore.getState().change({
+				checkouts: { cedar: { kind: "existing", path: "/work/cedar/.worktrees/a", branch: "agent/a" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+
+		// Cloud destination
+		act(() =>
+			useWorkNewStore.getState().change({
+				provider: "claude",
+				cloud: { kind: "cloud" },
+				checkouts: { cedar: { kind: "new" } },
+			}),
+		);
+		view.rerender(<WorkNewComposer />);
+		expect(document.querySelector('[data-slot="work-new-worktree-cue"]')).toBeNull();
+	});
 });

@@ -4,6 +4,11 @@ use dure_provider_adapter::{
     native_provider_session_launch_plan,
 };
 
+/// An absolute path on this system.
+fn new_project() -> std::path::PathBuf {
+    std::env::temp_dir().join("new project")
+}
+
 #[test]
 fn project_move_pins_codex_working_root_in_both_launch_and_recovery_without_forking() {
     let provider = ProviderIdV1::new("codex").unwrap();
@@ -18,7 +23,7 @@ fn project_move_pins_codex_working_root_in_both_launch_and_recovery_without_fork
     .unwrap()
     .unwrap();
     let original = plan.clone();
-    let directory = std::env::temp_dir().join("new project");
+    let directory = new_project();
     native_provider_project_move(&provider, &mut plan, &directory).unwrap();
     assert_eq!(
         &plan.launch.arguments[..2],
@@ -49,8 +54,7 @@ fn claude_project_move_keeps_exact_resume_identity_and_recovery_without_history_
     .unwrap()
     .unwrap();
     let original = plan.clone();
-    native_provider_project_move(&provider, &mut plan, std::path::Path::new("/workspace/new"))
-        .unwrap();
+    native_provider_project_move(&provider, &mut plan, &new_project()).unwrap();
     assert_eq!(plan, original);
     assert!(
         plan.launch
@@ -85,14 +89,7 @@ fn claude_project_move_refuses_names_or_missing_history_identity_without_changin
         .unwrap()
         .unwrap();
         let original = plan.clone();
-        assert!(
-            native_provider_project_move(
-                &provider,
-                &mut plan,
-                std::path::Path::new("/workspace/new")
-            )
-            .is_err()
-        );
+        assert!(native_provider_project_move(&provider, &mut plan, &new_project()).is_err());
         assert_eq!(plan, original);
     }
 }
@@ -121,14 +118,7 @@ fn claude_project_move_refuses_fork_or_truncation_flags_in_launch_and_recovery()
             } else {
                 plan.launch.arguments.push(flag.into());
             }
-            assert!(
-                native_provider_project_move(
-                    &provider,
-                    &mut plan,
-                    std::path::Path::new("/workspace/new")
-                )
-                .is_err()
-            );
+            assert!(native_provider_project_move(&provider, &mut plan, &new_project()).is_err());
         }
     }
 }

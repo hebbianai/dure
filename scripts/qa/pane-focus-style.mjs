@@ -24,7 +24,6 @@ for (const name of ["dockview-react", "dockview", "dockview-core"]) {
 const dockCss = readFileSync(dockRequire.resolve("../styles/dockview.css"), "utf8");
 const cases = [
   ["sessions/SessionListRow.tsx", "group/item", "opacity"],
-  ["ssh/SshPane.tsx", "group/ssh", "opacity"],
   ["spaces/LocationManagerDialog.tsx", "group", "opacity"],
   ["ui/disclosure-chevron.tsx", "group/label", "visibility"],
 ].flatMap(([file, group, property]) => {
