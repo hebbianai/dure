@@ -15,6 +15,7 @@ base64 = "0.23"
 chrono = { version = "0.4.42", default-features = false, features = ["std"] }
 dure-app = { path = ".." }
 dure-private-files = { path = "../private-files" }
+fs2 = "0.4"
 futures-util = "0.3"
 getrandom = "0.4"
 hmux-client = { path = "../../../hmux/crates/hmux-client" }

@@ -214,6 +214,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_credential_claim_reconcile",
     // Accounts, here and on an SSH Host.
     "create_account_dir",
+    "codex_sign_in_warning",
     "account_usage_profiles_sync",
     "ssh_copy_account",
     "ssh_prepare_account_overlay",

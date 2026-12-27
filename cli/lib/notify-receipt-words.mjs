@@ -150,7 +150,7 @@ function describeKeptReceipt(receipt, appHere) {
     : "a command";
   if (receipt.progress) {
     if (receipt.kept) {
-      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert; your final answer will still return automatically).`;
+      return `Kept quiet progress for the person from ${sender} (no desktop or phone alert). It is not your answer: the person still waits for that.`;
     }
     return notKept
       ? `Progress not kept from ${sender}: ${notKept}.`
