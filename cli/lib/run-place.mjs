@@ -5,6 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { startPlace } from "./agent-start-query.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
 import { hostName } from "./run-host-check.mjs";
+import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 
 export const CHOOSE_PLACE = "agent_spawn.choose_place.v1";
@@ -128,7 +129,9 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   const { result } = await requestBackend(backend.profile, {
     operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE],
     body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed: opts.account !== undefined || opts.noRecovery === true,
-      ...(parentClaim === undefined ? {} : { parentClaim }), place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
+      // A caller on another computer is no parent this backend can look up.
+      ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
+      place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
   }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).catch(() => ({}));
   if (result === undefined) return choice(here({ reason: "unchecked" }));
   const destination = result?.destination;

@@ -9,11 +9,11 @@ const work = { kind: "credential_reference", reference_id: "work", credential_ge
 const backendWith = (capabilities = [CHOOSE_PLACE], transport = { kind: "local" }) =>
   ({ profile: { id: "local", transport, expected: { capabilities } } });
 
-async function choose(flags, destination, { providerId = "codex", backend = backendWith() } = {}) {
+async function choose(flags, destination, { providerId = "codex", backend = backendWith(), parentClaim = { agentId: "lead" } } = {}) {
   const opts = parseOpts(["--project", "dure", "--cloud-if-possible", ...flags, "Do it"], { run: true });
   const requestBackend = vi.fn(async (_profile, { operation }) => ({ result: operation === "agent_spawn.choose_place"
     ? { schemaVersion: 1, destination } : { schemaVersion: 1, projects: [] } }));
-  const choice = await chooseRunPlace(opts, { backend, requestBackend, providerId, executionProfile: work, idempotencyKey: "key-1", parentClaim: { agentId: "lead" } });
+  const choice = await chooseRunPlace(opts, { backend, requestBackend, providerId, executionProfile: work, idempotencyKey: "key-1", parentClaim });
   const asked = requestBackend.mock.calls.map(([, request]) => request).filter(({ operation }) => operation === "agent_spawn.choose_place");
   return { opts, choice, asked };
 }
@@ -30,6 +30,11 @@ describe("dure run --cloud-if-possible", () => {
     expect(asked[0].body).toEqual({ schemaVersion: 1, idempotencyKey: "key-1", providerId: "codex", executionProfile: work,
       accountFixed: false, parentClaim: { agentId: "lead" }, place: { kind: "project", projectId: "dure" } });
     expect(line(choice)).toBe("Dure chose Codex Cloud, account “work”: 82% left this week, resets in 2 days.");
+  });
+
+  it("leaves out a caller on another computer, which the backend can't look up", async () => {
+    const { asked } = await choose([], { kind: "cloud" }, { parentClaim: { clientId: "client-1", agentId: "lead" } });
+    expect(asked[0].body).not.toHaveProperty("parentClaim");
   });
 
   it("keeps the default environment and leaves out a week nobody knows", async () => {

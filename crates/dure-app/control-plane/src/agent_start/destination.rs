@@ -176,6 +176,14 @@ async fn choose(
     let now = crate::now_ms().map_err(|_| invalid())?;
     let own = observe(state, provider, login, now).await;
     let mut why = (!has_room(own.as_ref())).then_some(Why::Room);
+    let profiles = &state.credential_profiles;
+    if why.is_none() && profiles.login_signed_out(provider, login, now).await {
+        let code = match provider.as_str() {
+            "claude" => "cloud_claude_login",
+            _ => "cloud_sign_in",
+        };
+        why = Some(Why::Setup { code: code.into() });
+    }
     if why.is_none() && provider.as_str() == "claude" {
         why = trust(state, provider, login, &root)
             .await?
