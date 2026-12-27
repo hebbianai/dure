@@ -209,7 +209,7 @@ export const work: Record<string, string> = {
 	"work.place.why.branch": "클라우드는 {branch}에서 시작하는데, 이 폴더는 그 브랜치의 최신 커밋이 아닙니다.",
 	"work.place.why.account": "“{account}” 계정이 전에 이 프로젝트를 클라우드에서 실행했지만 Dure가 알아서 고를 수는 없습니다. 쓰려면 시작할 때 이 계정과 {cloud}를 직접 고르세요.",
 	"work.place.why.room": "이 프로젝트를 {cloud}에서 실행할 수 있는 계정 중 사용량이 남은 계정이 없습니다.",
-	"work.place.why.unused": "Dure가 아는 한 이 프로젝트와 계정에는 아직 {cloud}가 설정되지 않았습니다. 직접 보낸 작업이 한 번 잘 되면 다음부터는 알아서 갈 수 있습니다.",
+	"work.place.why.unused": "이 프로젝트와 계정에는 아직 {cloud}가 설정되지 않은 것으로 보입니다. 직접 보낸 작업이 한 번 잘 되면 다음부터는 알아서 갈 수 있습니다.",
 	"work.place.why.setup": "이 프로젝트에는 아직 {cloud}가 설정되지 않았습니다.",
 	"work.place.why.backend": "백엔드가 클라우드에서 실행할 수 있는지 아직 알려 주지 못합니다. 백엔드를 업데이트하세요.",
 	"work.new.accountAlternative": "선택하신 {chosen} 계정을 유지했습니다. {alternative} 계정에는 여유가 있습니다.",

@@ -101,6 +101,11 @@ pub(crate) struct TranscriptFile {
 }
 
 impl TranscriptFile {
+    pub(crate) fn identity(&self) -> io::Result<String> {
+        let handle = same_file::Handle::from_file(self.file.try_clone()?)?;
+        Ok(crate::handle_identity(&handle))
+    }
+
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
         let file = fs::File::open(path)?;
         let metadata = file.metadata()?;
@@ -133,6 +138,16 @@ impl TranscriptFile {
             Some(len) => Ok(len),
             None => skip(&mut self.records_from(0)?, u64::MAX),
         }
+    }
+
+    /// A precise range of an appendable transcript, without reading ahead
+    /// into the next block or decoding an archived rollout from the start.
+    pub(crate) fn read_block(&mut self, offset: u64, block: &mut [u8]) -> io::Result<()> {
+        if self.seekable_len().is_none() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.read_exact(block)
     }
 
     /// The records from `offset` on: none when they end before it.

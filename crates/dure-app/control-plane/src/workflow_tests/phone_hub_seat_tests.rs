@@ -153,6 +153,7 @@ async fn a_terminal_agent_is_named_by_its_current_session_with_its_project_and_l
         provider_id: "claude".into(),
         name: None,
         rest: None,
+        ended: false,
     };
 
     let found = tokio::task::spawn_blocking(move || {
@@ -279,6 +280,7 @@ async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder(
             provider_id: "claude".into(),
             name: None,
             rest: None,
+            ended: false,
         });
     }
     let state = Arc::new(state);

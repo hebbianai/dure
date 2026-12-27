@@ -1,13 +1,11 @@
 import {
 	CHOOSE_PLACE,
-	chosenPlace,
 	type ChosenPlace,
 	type StartPlaceWhy,
 } from "../../../cli/lib/contracts/start-place.mjs";
 import { parseAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
-import { startCloud } from "./cloudPlace";
+import { chooseCloudPlace, startCloud } from "./cloudPlace";
 import type { PreparedNewAgent } from "./newAgentAttempt";
 import { chosenCheckout } from "./newAgentCheckout";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -29,25 +27,21 @@ function pickedForHere(request: StartNewAgentRequest): string[] {
  * fails is no reason not to start: the task runs here. */
 async function choosePlace(
 	request: StartNewAgentRequest,
-	{ route, body }: PreparedNewAgent,
+	{ body }: PreparedNewAgent,
 ): Promise<ChosenPlace> {
 	if (request.files.length) return here({ reason: "files" });
 	const picked = pickedForHere(request);
 	if (picked.length) return here({ reason: "picked", picked });
 	try {
-		const { result } = await createAgentStartClient().choosePlace(
-			{
-				schemaVersion: 1,
-				idempotencyKey: body.idempotencyKey,
-				providerId: body.providerId,
-				executionProfile: body.executionProfile,
-				accountFixed: request.accountChoice !== "app_selected",
-				...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
-				place: body.place,
-			},
-			route,
-		);
-		const place = chosenPlace(result);
+		const place = await chooseCloudPlace({
+			schemaVersion: 1,
+			idempotencyKey: body.idempotencyKey,
+			providerId: body.providerId,
+			executionProfile: body.executionProfile,
+			accountFixed: request.accountChoice !== "app_selected",
+			...(body.parentClaim ? { parentClaim: body.parentClaim } : {}),
+			place: body.place,
+		});
 		const unreadable =
 			place?.kind === "cloud" &&
 			place.executionProfile !== undefined &&

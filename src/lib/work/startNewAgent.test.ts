@@ -47,13 +47,15 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 vi.mock("@/lib/ipc/dureAgentManager", () => ({
 	setAgentName: fixture.rename,
 }));
+vi.mock("./cloudPlace", async (original) => ({
+	...(await original<typeof import("./cloudPlace")>()),
+	chooseCloudPlace: (body: unknown) => fixture.request("agent_spawn.choose_place", body),
+}));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
 		status: fixture.status,
 		start: (body: unknown, authority: unknown) =>
 			fixture.request("agent_spawn.start", body, { kind: "exact", authority }),
-		choosePlace: (body: unknown, authority: unknown) =>
-			fixture.request("agent_spawn.choose_place", body, { kind: "exact", authority }),
 		suggestName: async (note: string, authority: unknown) =>
 			(
 				await fixture.request(
@@ -177,14 +179,13 @@ describe("New's account preview", () => {
 		const cloud = { kind: "cloud", environmentId: "ws~asenvcfg_saved" } as const;
 		const asked = (patch: Partial<StartNewAgentRequest> = {}) =>
 			request({ accountChoice: "app_selected", accountId: "work", folderPath: "/repo", cloudIfPossible: true, ...patch });
-		const answers = (destination: unknown) => ({ ...response(), result: { schemaVersion: 1, destination } });
 		const operations = () => fixture.request.mock.calls.map(([operation]) => operation);
 		beforeEach(() => fixture.credential.mockResolvedValue(work));
 
 		it("starts once in the cloud with the login and environment that were checked", async () => {
 			const sent = asked();
 			fixture.request
-				.mockResolvedValueOnce(answers({ ...cloud, executionProfile: home, leftPercent: 82 }))
+				.mockResolvedValueOnce({ ...cloud, executionProfile: home, leftPercent: 82 })
 				.mockResolvedValueOnce(planned({ ...sent, cloud }, home));
 			const started = await startNewAgent(sent);
 			expect(operations()).toEqual(["agent_spawn.choose_place", "agent_spawn.start"]);
@@ -196,7 +197,7 @@ describe("New's account preview", () => {
 		it("keeps the place it chose when the first answer is lost", async () => {
 			const sent = asked();
 			fixture.request
-				.mockResolvedValueOnce(answers({ ...cloud, executionProfile: home }))
+				.mockResolvedValueOnce({ ...cloud, executionProfile: home })
 				.mockRejectedValueOnce(new Error("lost"));
 			await expect(startNewAgent(sent)).rejects.toThrow();
 			expect(readNewAgentAttempt()?.prepared).toMatchObject({ chosenPlace: cloud, body: { worktree: cloud } });

@@ -77,7 +77,7 @@ const processGroupRunner = path.join(
   scriptDirectory,
   "lib/owned-process-group.mjs",
 );
-const providerSourceRoot = path.join(repositoryRoot, "plugins/beads");
+const providerSourceRoot = process.env.DURE_QA_PROVIDER_SOURCE_ROOT ?? "";
 
 export class ProviderConformanceUnsupportedError extends Error {
   constructor(message) {

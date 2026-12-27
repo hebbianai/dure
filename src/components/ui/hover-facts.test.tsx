@@ -37,3 +37,22 @@ it("puts a group's name over its rows and marks a share that is used up", () => 
 	expect(groups[1].textContent).toBe("No reading");
 	expect(groups[1].querySelector("[data-slot='hover-fact-share']")).toBeNull();
 });
+
+it("lets a code wrap only between its parts and keeps its text whole", () => {
+	const { container } = render(
+		<HoverFacts
+			groups={[
+				{
+					facts: [
+						{ id: "code", label: "Details: first_part: a.b", code: true },
+						{ id: "words", label: "not_a_code" },
+					],
+				},
+			]}
+		/>,
+	);
+	const [code, words] = container.querySelectorAll("[data-slot='hover-fact']");
+	expect(code.textContent).toBe("Details: first_part: a.b");
+	expect(code.querySelectorAll("wbr")).toHaveLength(4);
+	expect(words.querySelector("wbr")).toBeNull();
+});

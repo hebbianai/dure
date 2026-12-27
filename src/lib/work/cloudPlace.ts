@@ -177,6 +177,25 @@ export function sameCloudPlace(value: unknown, place?: CloudPlace) {
 	);
 }
 
+const localRequester = () =>
+	createDureBackendRequester({
+		profileId: "local",
+		invalidResponseCode: "agent_run_response_invalid",
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_run_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_run_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+
+/** Asks this computer's backend whether the cloud can run a task; undefined
+ * when this build can't read its answer. */
+export async function chooseCloudPlace(
+	body: Record<string, unknown>,
+): Promise<ChosenPlace | undefined> {
+	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
 /** Local to this computer. An older backend still supplies recent choices. */
 export async function readCloudEnvironments(
 	provider: Provider,
@@ -185,15 +204,7 @@ export async function readCloudEnvironments(
 	path?: string,
 ): Promise<CloudChoices> {
 	try {
-		const request = createDureBackendRequester({
-			profileId: "local",
-			invalidResponseCode: "agent_run_response_invalid",
-			invalidResponseMessage: "ipc.dureRun.invalidResponse",
-			backendChangedCode: "agent_run_backend_changed",
-			backendChangedMessage: "ipc.dureBackend.generationChanged",
-			requestFailedCode: "agent_run_transport_failed",
-			requestFailedMessage: "ipc.dureRun.requestFailed",
-		});
+		const request = localRequester();
 		const body = {
 			schemaVersion: 1,
 			providerId: provider,

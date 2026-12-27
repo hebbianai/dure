@@ -3,7 +3,7 @@ import { runBoundedCommand } from "./bounded-command.mjs";
 import { readTurnModels } from "./agent-turn-model.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { readAgentNames } from "./listed-agent-names.mjs";
-import { readRecoveryWaits } from "./recovery-waits.mjs";
+import { readRecoveryWaits, sessionLimitStop } from "./recovery-waits.mjs";
 import { readRestingAgents, restingAgentOf } from "./resting-agents.mjs";
 import { asksBackendForAgents, listBackendProjections, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
@@ -74,13 +74,15 @@ async function mapReportSessions(report, map) {
  * limit resets, as the backend that owns the listing reports them: a backend
  * listing uses its own list, and a Hmux listing of this machine the managed
  * local backend's (`localBackend`). `recoveryWaits` is null when that backend
- * cannot say. The list is read alongside the listing, within its deadline. */
+ * cannot say. `limitStop` is the limit it is stopped at that nothing continues
+ * (sessionLimitStop). The answer is read alongside the listing, within its
+ * deadline. */
 export function withRecoveryWaits(collect, {
   localBackend = null,
   readWaits = readRecoveryWaits,
 } = {}) {
   return async (query) => {
-    const [report, waits] = await Promise.all([
+    const [report, answer] = await Promise.all([
       collect(query),
       readWaits(query.backend ?? localBackend, {
         requestBackend: query.requestBackend,
@@ -88,11 +90,12 @@ export function withRecoveryWaits(collect, {
         signal: query.signal,
       }),
     ]);
-    const attach = (session) => ({
-      ...session,
-      recoveryWaits: waits && waits.filter((wait) =>
-        namingProjection(session).agents.some((agent) => agent.id === wait.agentId)),
-    });
+    const attach = (session) => {
+      const recoveryWaits = answer && answer.waits.filter((wait) =>
+        namingProjection(session).agents.some((agent) => agent.id === wait.agentId));
+      return { ...session, recoveryWaits,
+        limitStop: recoveryWaits?.length ? null : sessionLimitStop(session, answer?.limits) };
+    };
     return mapReportSessions(report, (sessions) => sessions.map(attach));
   };
 }

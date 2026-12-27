@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use dure_app::{
     AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1,
     DomainStoreErrorV1, ProviderAccountRoomV1, ProviderAccountWeekV1, ProviderCredentialProfileV1,
-    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    ProviderIdV1, ProviderLaunchRoomV1, ProviderRecoveryAccountV1, ProviderRecoverySignedOutV1,
+    ProviderRecoveryUsageV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
@@ -323,13 +324,19 @@ impl UsableAccount<'_> {
     /// its reading doesn't show yet, one whose other model is used up, and
     /// then the most room lost per hour. Where the shared room is too small,
     /// only its size counts. Without weeks only the use counts.
-    fn rank(&self, shared: bool, arrivals: usize, now: i64) -> (bool, [bool; 4], f64) {
+    fn rank(
+        used: f64,
+        week: Option<ProviderAccountWeekV1>,
+        shared: bool,
+        arrivals: usize,
+        now: i64,
+    ) -> (bool, [bool; 4], f64) {
         const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
-        if self.used.is_infinite() {
+        if used.is_infinite() {
             return (true, [false, shared, false, true], 0.0);
         }
-        let room = 100.0 - self.used;
-        let Some((week, _)) = self.week else {
+        let room = 100.0 - used;
+        let Some(week) = week else {
             return (false, [false, shared, false, true], -room);
         };
         let share = room / (arrivals + 1) as f64;
@@ -420,7 +427,16 @@ impl UsableAccounts<'_> {
                 let arrived = entry.week.map_or(0, |(_, read_at)| {
                     arrivals.on(&entry.account.profile, read_at)
                 });
-                (entry.rank(shared, arrived, now), entry.account)
+                (
+                    UsableAccount::rank(
+                        entry.used,
+                        entry.week.map(|(week, _)| week),
+                        shared,
+                        arrived,
+                        now,
+                    ),
+                    entry.account,
+                )
             })
             .collect::<Vec<_>>();
         let best_rank = ranked
@@ -523,11 +539,14 @@ impl Arrivals {
             rows.into_iter()
                 .filter_map(|row| {
                     let agent = row.get::<Option<String>, _>("agent_id")?;
-                    let login = accounts.login(&AgentExecutionProfileV1::CredentialReference {
-                        // The provider's default login names no account.
-                        reference_id: row.get::<Option<String>, _>("reference_id")?,
-                        credential_generation: row.get("credential_generation"),
-                    });
+                    let profile = row.get::<Option<String>, _>("reference_id").map_or(
+                        AgentExecutionProfileV1::ProviderDefault,
+                        |reference_id| AgentExecutionProfileV1::CredentialReference {
+                            reference_id,
+                            credential_generation: row.get("credential_generation"),
+                        },
+                    );
+                    let login = accounts.login(&profile);
                     (except.map(AgentIdV1::as_str) != Some(agent.as_str()))
                         .then(|| (agent, login, row.get("at_ms")))
                 })
@@ -537,11 +556,13 @@ impl Arrivals {
 
     /// How many Agents came to `account`'s login after `read_at`.
     fn on(&self, account: &ProviderCredentialProfileV1, read_at: i64) -> usize {
+        self.count(read_at, |profile| account.is_login(profile))
+    }
+
+    fn count(&self, read_at: i64, matches: impl Fn(&AgentExecutionProfileV1) -> bool) -> usize {
         self.0
             .iter()
-            .filter(|(_, login, at)| {
-                at.is_none_or(|at| at > read_at) && account.is_login(login.profile())
-            })
+            .filter(|(_, login, at)| at.is_none_or(|at| at > read_at) && matches(login.profile()))
             .map(|(agent, ..)| agent)
             .collect::<BTreeSet<_>>()
             .len()
@@ -640,6 +661,89 @@ impl crate::SqliteDomainStore {
             return false;
         };
         Run::Agent(agent).shares_on(&mut connection, account).await
+    }
+
+    /// Rank every service with the same account order. The index keeps a
+    /// reading paired with its model and effort, even for two on one login.
+    /// The second value says whether the winning observation was recent.
+    pub async fn best_provider_for_launch(
+        &self,
+        request: &AgentSpawnPreviewIntentV1,
+        rooms: &[ProviderLaunchRoomV1],
+        now: i64,
+    ) -> Result<Option<(usize, bool)>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("select_launch_provider", error))?;
+        let mut best = None;
+        let mut unknown = None;
+        for provider in rooms
+            .iter()
+            .map(|room| &room.provider_id)
+            .collect::<BTreeSet<_>>()
+        {
+            let readings = rooms
+                .iter()
+                .enumerate()
+                .filter(|(_, room)| &room.provider_id == provider);
+            let accounts: Vec<_> = readings
+                .clone()
+                .filter_map(|(_, room)| room.account.clone())
+                .collect();
+            let open = open_accounts_on(&mut connection, &accounts, now).await?;
+            let since = readings
+                .clone()
+                .filter_map(|(_, room)| room.reading.map(|(_, at)| at))
+                .filter(|at| ProviderRecoveryUsageV1::is_recent(*at, now))
+                .min();
+            let arrivals = match since {
+                Some(at) => Arrivals::read_on(&mut connection, provider, at, None)
+                    .await
+                    .unwrap_or_default(),
+                None => Arrivals::default(),
+            };
+            let parent = Run::Launch(request)
+                .parent_login_on(&mut connection, provider)
+                .await;
+            for (index, room) in readings {
+                if room
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| !open.0.iter().any(|(a, _)| a == account))
+                {
+                    continue;
+                }
+                let Some((used, at)) = room
+                    .reading
+                    .filter(|(_, at)| ProviderRecoveryUsageV1::is_recent(*at, now))
+                else {
+                    unknown.get_or_insert(index);
+                    continue;
+                };
+                if !(0.0..100.0).contains(&used) {
+                    continue;
+                }
+                let matches = |profile: &AgentExecutionProfileV1| match &room.account {
+                    Some(account) => account.profile.is_login(profile),
+                    None => matches!(profile, AgentExecutionProfileV1::ProviderDefault),
+                };
+                let shared = parent.as_ref().is_some_and(|p| matches(p.profile()));
+                let week = room.week.unwrap_or(ProviderAccountWeekV1 {
+                    ends_at_ms: now + ProviderAccountWeekV1::LENGTH_MS,
+                    spares_other_model: false,
+                });
+                let rank =
+                    UsableAccount::rank(used, Some(week), shared, arrivals.count(at, matches), now);
+                if best.is_none_or(|(_, current)| rank < current) {
+                    best = Some((index, rank));
+                }
+            }
+        }
+        Ok(best
+            .map(|(index, _)| (index, true))
+            .or_else(|| unknown.map(|index| (index, false))))
     }
 
     /// The same exclusions and tie break as recovery, but a launch needs
