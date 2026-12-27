@@ -30,6 +30,7 @@ import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
+import { useToldToGoOn } from "@/components/work/WorkStoppedAgent";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type {
 	AgentChatLiveText,
@@ -164,7 +165,12 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
-	const canGoOn = boxesFailedTurn && canGoOnFromFailedTurn(session, composerClosed);
+	const toldInWork = useToldToGoOn(
+		session.draftIdentity.backendProfileId,
+		session.draftIdentity.agentId,
+		storePage?.latestFailure?.itemId,
+	);
+	const canGoOn = boxesFailedTurn && !toldInWork && canGoOnFromFailedTurn(session, composerClosed);
 	const goOn = useMemo(
 		() =>
 			canGoOn

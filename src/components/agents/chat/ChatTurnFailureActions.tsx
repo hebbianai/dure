@@ -14,7 +14,6 @@ import type {
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import {
 	type FailureLimit,
-	onlyGoesOn,
 	stoppedByLimit,
 	type TurnFailurePresentation,
 	type TurnFailureRecovery,
@@ -207,9 +206,7 @@ export function useBoxedTurnFailure(
 		...said,
 		// One time is enough: when it goes on, else when it stopped.
 		...(surface.recovery?.limit?.resetsAtMs === undefined && { failedAtMs }),
-		...(onlyGoesOn(said.recoveries, surface.resend !== undefined) && {
-			recoveries: [...said.recoveries, "go_on" as const],
-		}),
+		recoveries: [...said.recoveries, "go_on"],
 	};
 }
 
@@ -405,7 +402,10 @@ export function ChatTurnFailureActions({
 				},
 			]
 		: [];
-	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
+	const ways = (failure?.recoveries ?? []).filter((kind) => available[kind]);
+	const others = ways.filter((kind) => kind !== "go_on");
+	const otherWay = others.length > 0 || goOnWith !== undefined || recovery?.continuesAtMs !== undefined;
+	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
 		if (!action) return [];
 		const menu =

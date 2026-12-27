@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
@@ -10,6 +10,7 @@ import {
 	TurnFailureDetailLine,
 	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
+import { useGoOn } from "@/components/work/WorkStoppedAgent";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -25,7 +26,10 @@ import type { Agent } from "@/types";
 const mocks = vi.hoisted(() => ({
 	checkForAppUpdatesInSettings: vi.fn(),
 	openExternalUrl: vi.fn(async () => {}),
+	writeFirst: vi.fn(async () => ({ taken: true })),
 }));
+
+vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.writeFirst }));
 
 vi.mock("@/lib/platform/externalOpen", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/platform/externalOpen")>()),
@@ -630,6 +634,17 @@ describe("a failed turn's actions", () => {
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
 
+	it("offer no second Go on once the person pressed it in Work", () => {
+		const value = failedSession(failedTurns({ reason: "provider_error" }));
+		render(<AgentChatSurface session={value} />);
+		expect(button(t("agents.chat.recovery.goOn"))).toBeTruthy();
+		const agent = { id: value.draftIdentity.agentId } as Agent;
+		const work = renderHook(() => useGoOn(agent, value.page!.latestFailure!.itemId));
+		act(() => work.result.current!.run());
+		expect(mocks.writeFirst).toHaveBeenCalledOnce();
+		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
+	});
+
 	it("leave Go on out where the message can be sent again or an account switched", () => {
 		render(<AgentChatSurface session={failedSession(failedTurns({ reason: "provider_error", cause: overloaded }))} />);
 		expect(button(t("common.retry"))).toBeTruthy();
@@ -642,6 +657,16 @@ describe("a failed turn's actions", () => {
 			/>,
 		);
 		expect(document.querySelector("[data-slot=chat-failed-turn] [data-tone=attention]")).toBeTruthy();
+		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
+	});
+
+	it("offer Go on at a limit where the agent has no account to switch, unless it goes on by itself", () => {
+		const session = failedSession(failedTurns({ reason: "rate_limit" }));
+		const view = render(<AgentChatSurface session={session} />);
+		expect(button(t("agents.chat.recovery.goOn"))).toBeTruthy();
+		view.rerender(
+			<AgentChatSurface session={session} recovery={{ continuesAtMs: Date.now() + 3_600_000 }} />,
+		);
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
 

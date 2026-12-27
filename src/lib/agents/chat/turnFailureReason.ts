@@ -69,7 +69,8 @@ export type TurnFailureRecovery =
 	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
 	| "retry"
-	/** Tell the agent to go on from where it stopped (#4550). */
+	/** Tell the agent to go on from where it stopped (#4550), offered only
+	 * where nothing else can be pressed. */
 	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
@@ -206,12 +207,6 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 		recoveries: ["retry"],
 	},
 ];
-
-/** Whether a failed turn leaves nothing to press but Go on: no way on is
- * known, or only its message to send again, which can't be (`resends`). */
-export function onlyGoesOn(recoveries: readonly TurnFailureRecovery[], resends: boolean): boolean {
-	return recoveries.every((way) => way === "retry" && !resends);
-}
 
 function causeDetail(
 	cause: TurnFailureCause | undefined,
