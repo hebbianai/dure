@@ -1379,6 +1379,15 @@ async fn terminal_handover_keeps_earlier_wakes_ahead_and_later_ones_behind_after
             .await
             .unwrap()
     );
+    // A write with an unknown outcome stays claimed and will never be retried.
+    sqlx::query("UPDATE workflow_interaction_deliveries SET delivery_json=json_set(delivery_json,'$.receipt.wake.state','claimed') WHERE receipt_id=?1")
+        .bind(held.receipt_id.as_str()).execute(&store.pool).await.unwrap();
+    assert!(
+        !store
+            .context_has_earlier(&session, &earlier, &["workflow_prompt_provider_busy"], 0)
+            .await
+            .unwrap()
+    );
     store.finish_context_action(&id).await.unwrap();
     assert!(
         !store

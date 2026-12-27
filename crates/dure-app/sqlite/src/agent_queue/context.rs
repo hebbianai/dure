@@ -68,7 +68,8 @@ pub(crate) async fn held(
 }
 
 // Capture just receipt IDs from this terminal's outstanding inbox. Neither
-// message text nor a scan of acknowledged history is needed.
+// message text nor a scan of acknowledged history is needed. A claimed
+// write can remain uncertain forever and is never eligible for retry.
 async fn outstanding(
     connection: &mut SqliteConnection,
     session: &str,
@@ -84,7 +85,7 @@ async fn outstanding(
         JOIN workflow_interaction_events e ON e.authority_key=d.authority_key AND e.cursor=d.event_cursor
         WHERE l.state='active' AND l.session_id=?1 AND d.delivery_state <> 'acknowledged'
           AND d.delivery_state='queued' AND json_extract(e.event_json,'$.target.dispatchId')=l.dispatch_id
-          AND json_extract(d.delivery_json,'$.receipt.wake.state') IN ('pending','queued_until_next_turn','claimed')
+          AND json_extract(d.delivery_json,'$.receipt.wake.state') IN ('pending','queued_until_next_turn')
           AND (?2 OR json_extract(d.delivery_json,'$.receipt.wake.state') <> 'queued_until_next_turn'
             OR (json_extract(d.delivery_json,'$.receipt.wake.reasonCode') IN (SELECT value FROM json_each(?3))
              AND (MAX(json_extract(e.event_json,'$.recordedAtMs'),COALESCE(d.wake_held_at_ms,0)) >= ?4
