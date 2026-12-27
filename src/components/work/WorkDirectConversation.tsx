@@ -2,9 +2,7 @@ import { AgentLoadInMainConversation } from "@/components/agents/chat/AgentLoadL
 import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { undelivered } from "@/lib/work/failedStart";
 import { useFailedStart } from "@/lib/work/failedStartStore";
-import { WorkAccount } from "@/components/work/WorkAccount";
 import { useClockValue } from "@/components/spaces/useNowTick";
-import { UncutText } from "./UncutText";
 import { launchAccountNote, launchAccountReset } from "@/lib/work/launchAccountNotice";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -63,6 +61,7 @@ import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide, type WorkSideAttentionRequest } from "@/components/work/WorkSide";
 import type { WorkSideTab } from "@/lib/work/workSideState";
 import type { WorkSideTerminalShown } from "@/components/work/WorkSideWork";
+import { WorkStartedBanner } from "@/components/work/WorkStartedBanner";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkPersonalShell } from "@/components/work/useWorkSideTerminal";
@@ -846,20 +845,12 @@ function DirectTimeline({
 				onOpenTerminal={onOpenTerminal}
 			/>
 			{startedHere && (
-				<div className="px-4 pb-2 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-					{t("work.new.started", { name: name || started.name, place: started.place })}
-					{notice && (
-						<div className="mt-1">
-							<span role="status">
-								<UncutText text={notice.text} whole={notice.whole} />
-								{notice.warning && <span className="text-status-warn"> {notice.warning}</span>}
-							</span>{" "}
-							{notice.suggestion && row.agent?.app && (
-								<WorkAccount agent={row.agent.app} suggestion={notice.suggestion} />
-							)}
-						</div>
-					)}
-				</div>
+				<WorkStartedBanner
+					started={started}
+					name={name}
+					agent={row.agent?.app}
+					notice={notice || undefined}
+				/>
 			)}
 			{/* The box comes with the conversation: one that is not read has none,
 			    as one its workspace has yet to list. What was read stays while

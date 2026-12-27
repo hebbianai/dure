@@ -14,7 +14,7 @@ import {
 	useLayoutEffect,
 	useEffect,
 } from "react";
-import { ChevronDown, Folder, Paperclip } from "lucide-react";
+import { ChevronDown, Folder, GitBranch, Paperclip } from "lucide-react";
 import {
 	ChatComposerShell,
 	ChatComposerSendButton,
@@ -27,10 +27,12 @@ import {
 } from "@/components/files/FileDropArea";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
+import { Titled } from "@/components/ui/tooltip";
 import {
 	DropdownMenu,
 	DropdownMenuContent,
@@ -53,6 +55,7 @@ import {
 } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamDraftFile } from "@/lib/team/teamModel";
 import { NEW_AGENT_DRAFT, appendNewAgentDraft } from "@/lib/work/newAgentDraft";
+import { usesIsolatedWorktree } from "@/lib/work/newAgentCheckout";
 import {
 	NewAgentNotStarted,
 	startNewAgent,
@@ -198,6 +201,9 @@ function NewComposer({
 		Boolean(state.project || state.choices.folderPath),
 		state.choices.accountId,
 	);
+	const showWorktreeIsolationCue =
+		Boolean(state.folder) &&
+		usesIsolatedWorktree(state.isRepo, state.checkout, Boolean(cloud));
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
 	const [folderOpen, setFolderOpen] = useState(false);
@@ -566,6 +572,23 @@ function NewComposer({
 								</DropdownMenuItem>
 							</DropdownMenuContent>
 						</DropdownMenu>
+						{showWorktreeIsolationCue && (
+							<Titled
+								title={t("work.new.isolatedWorktreeHint")}
+								side="top"
+								size="sm"
+							>
+								<Badge
+									variant="secondary"
+									size="sm"
+									data-slot="work-new-worktree-cue"
+									className="font-normal text-muted-foreground"
+								>
+									<GitBranch aria-hidden="true" />
+									{t("work.new.isolatedWorktreeCue")}
+								</Badge>
+							</Titled>
+						)}
 						{editingName ? (
 							<Input
 								autoFocus

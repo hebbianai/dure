@@ -74,10 +74,77 @@ pub fn unix_managed_launch_prefix(channel: &str, command_directory: Option<&Path
     prefix
 }
 
+/// The command of Dure's own program that starts a provider on Windows, where
+/// no shell can stand in for the layers of [`unix_managed_launch_prefix`]: the
+/// arguments would be read as part of a command line of `cmd.exe`.
+pub const WINDOWS_LAUNCH_COMMAND: &str = "managed-launch";
+const WINDOWS_COMMAND_DIRECTORY: &str = "--commands";
+const WINDOWS_PROGRAM_FOLLOWS: &str = "--";
+
+/// What a launch on Windows puts before its provider program: `launcher`,
+/// which reads the rest with [`WindowsLaunch::parse`].
+pub fn windows_managed_launch_prefix(
+    launcher: &str,
+    channel: &str,
+    command_directory: Option<&str>,
+) -> Vec<String> {
+    let mut prefix = vec![
+        launcher.to_owned(),
+        WINDOWS_LAUNCH_COMMAND.into(),
+        channel.into(),
+    ];
+    if let Some(directory) = command_directory {
+        prefix.extend([WINDOWS_COMMAND_DIRECTORY.into(), directory.into()]);
+    }
+    prefix.push(WINDOWS_PROGRAM_FOLLOWS.into());
+    prefix
+}
+
+/// What [`windows_managed_launch_prefix`] asks its launcher to start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowsLaunch<'a> {
+    pub channel: &'a str,
+    /// Goes first on the provider's PATH.
+    pub command_directory: Option<&'a str>,
+    pub program: &'a str,
+    pub arguments: &'a [String],
+}
+
+impl<'a> WindowsLaunch<'a> {
+    /// Reads what follows [`WINDOWS_LAUNCH_COMMAND`]. `None` for anything the
+    /// prefix does not write.
+    pub fn parse(arguments: &'a [String]) -> Option<Self> {
+        let (channel, rest) = arguments.split_first()?;
+        let (command_directory, rest) = match rest {
+            [option, directory, rest @ ..] if option == WINDOWS_COMMAND_DIRECTORY => {
+                (Some(directory.as_str()), rest)
+            }
+            _ => (None, rest),
+        };
+        match rest {
+            [follows, program, arguments @ ..] if follows == WINDOWS_PROGRAM_FOLLOWS => {
+                Some(Self {
+                    channel,
+                    command_directory,
+                    program,
+                    arguments,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The program a recorded launch finally executes: argv[0] once the layers of
-/// [`unix_managed_launch_prefix`] are removed. A command without those layers
-/// executes its own argv[0].
-pub fn unix_managed_launch_program(command: &[String]) -> Option<&str> {
+/// [`unix_managed_launch_prefix`] or [`windows_managed_launch_prefix`] are
+/// removed. A command without those layers executes its own argv[0].
+pub fn managed_launch_program(command: &[String]) -> Option<&str> {
+    if let [_, name, launch @ ..] = command
+        && name == WINDOWS_LAUNCH_COMMAND
+        && let Some(launch) = WindowsLaunch::parse(launch)
+    {
+        return Some(launch.program);
+    }
     let mut command = command;
     if let Some((_, rest)) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT) {
         command = rest;
@@ -94,10 +161,23 @@ pub fn unix_managed_launch_program(command: &[String]) -> Option<&str> {
 /// `current` maps to another one, rebuilt with that directory and otherwise
 /// unchanged. `None` when the launch has no directory in that layer, or
 /// `current` keeps it.
-pub fn unix_managed_launch_with_command_directory(
+pub fn managed_launch_with_command_directory(
     command: &[String],
     current: impl FnOnce(&Path) -> Option<PathBuf>,
 ) -> Option<Vec<String>> {
+    if let [launcher, name, launch @ ..] = command
+        && name == WINDOWS_LAUNCH_COMMAND
+        && let Some(launch) = WindowsLaunch::parse(launch)
+    {
+        let recorded = launch.command_directory?;
+        let directory = current(Path::new(recorded))?;
+        let directory = directory.to_str().filter(|current| *current != recorded)?;
+        let mut refreshed =
+            windows_managed_launch_prefix(launcher, launch.channel, Some(directory));
+        refreshed.push(launch.program.to_owned());
+        refreshed.extend_from_slice(launch.arguments);
+        return Some(refreshed);
+    }
     let (recorded, rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT)
         .filter(|(directory, _)| !directory.is_empty())?;
     let directory = current(Path::new(recorded))?
@@ -146,19 +226,46 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_on_windows_says_what_its_launcher_starts() {
+        let provider = strings(&[r"C:\Program Files\claude.exe", "--", "a & b", ""]);
+        for directory in [None, Some(r"C:\Users\a b\bin")] {
+            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            command.extend(provider.clone());
+            assert_eq!(managed_launch_program(&command), Some(provider[0].as_str()));
+            assert_eq!(
+                WindowsLaunch::parse(&command[2..]),
+                Some(WindowsLaunch {
+                    channel: "stable",
+                    command_directory: directory,
+                    program: &provider[0],
+                    arguments: &provider[1..],
+                })
+            );
+        }
+        for broken in [
+            &["stable"][..],
+            &["stable", "--"],
+            &["stable", "claude.exe"],
+            &[],
+        ] {
+            assert_eq!(WindowsLaunch::parse(&strings(broken)), None, "{broken:?}");
+        }
+    }
+
+    #[test]
     fn a_wrapped_launch_names_the_provider_program_after_its_layers() {
         let mut command =
             unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
         command.extend(strings(&["/opt/homebrew/bin/claude", "--resume", "id"]));
         assert_eq!(
-            unix_managed_launch_program(&command),
+            managed_launch_program(&command),
             Some("/opt/homebrew/bin/claude")
         );
 
         let mut without_directory = unix_managed_launch_prefix("stable", None);
         without_directory.push("/usr/local/bin/codex".into());
         assert_eq!(
-            unix_managed_launch_program(&without_directory),
+            managed_launch_program(&without_directory),
             Some("/usr/local/bin/codex")
         );
     }
@@ -184,7 +291,7 @@ mod tests {
             "__HMUX_EXACT_CONVERSATION_ID__",
         ]);
         assert_eq!(
-            unix_managed_launch_program(&recorded),
+            managed_launch_program(&recorded),
             Some("/opt/homebrew/Caskroom/claude-code@latest/2.1.325/claude")
         );
     }
@@ -194,7 +301,7 @@ mod tests {
         let mut recorded =
             unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
         recorded.extend(strings(&["/opt/provider", "--resume", "id"]));
-        let refreshed = unix_managed_launch_with_command_directory(&recorded, |directory| {
+        let refreshed = managed_launch_with_command_directory(&recorded, |directory| {
             assert_eq!(directory, Path::new("/cli/versions/0.2.70/commands"));
             Some(PathBuf::from("/cli/bin"))
         })
@@ -202,10 +309,30 @@ mod tests {
         let mut expected = unix_managed_launch_prefix("stable", Some(Path::new("/cli/bin")));
         expected.extend(strings(&["/opt/provider", "--resume", "id"]));
         assert_eq!(refreshed, expected);
+        assert_eq!(managed_launch_program(&refreshed), Some("/opt/provider"));
+    }
+
+    #[test]
+    fn a_launch_recorded_on_windows_is_rebuilt_as_well() {
+        let launch = |directory| {
+            let mut command = windows_managed_launch_prefix("dure.exe", "stable", directory);
+            command.extend(strings(&["claude.exe", "--resume", "a & b"]));
+            command
+        };
+        let recorded = launch(Some("old"));
         assert_eq!(
-            unix_managed_launch_program(&refreshed),
-            Some("/opt/provider")
+            managed_launch_with_command_directory(&recorded, |directory| {
+                assert_eq!(directory, Path::new("old"));
+                Some("new".into())
+            }),
+            Some(launch(Some("new")))
         );
+        for (recorded, current) in [(&recorded, "old"), (&launch(None), "new")] {
+            assert_eq!(
+                managed_launch_with_command_directory(recorded, |_| Some(current.into())),
+                None
+            );
+        }
     }
 
     #[test]
@@ -215,11 +342,11 @@ mod tests {
         recorded.push("/opt/provider".into());
         let unchanged = |directory: &Path| Some(directory.to_path_buf());
         assert_eq!(
-            unix_managed_launch_with_command_directory(&recorded, unchanged),
+            managed_launch_with_command_directory(&recorded, unchanged),
             None
         );
         assert_eq!(
-            unix_managed_launch_with_command_directory(&recorded, |_| None),
+            managed_launch_with_command_directory(&recorded, |_| None),
             None
         );
         // No directory recorded, or no PATH layer at all: nothing to map.
@@ -229,7 +356,7 @@ mod tests {
         environment_only.push("/opt/provider".into());
         for command in [without_directory, environment_only] {
             assert_eq!(
-                unix_managed_launch_with_command_directory(&command, |_| {
+                managed_launch_with_command_directory(&command, |_| {
                     panic!("a launch without a recorded directory has nothing to map")
                 }),
                 None
@@ -240,7 +367,7 @@ mod tests {
     #[test]
     fn other_commands_execute_their_own_first_argument() {
         assert_eq!(
-            unix_managed_launch_program(&strings(&["/usr/local/bin/codex", "resume"])),
+            managed_launch_program(&strings(&["/usr/local/bin/codex", "resume"])),
             Some("/usr/local/bin/codex")
         );
         // A shell running some other script is not a Dure wrapper layer.
@@ -252,7 +379,7 @@ mod tests {
             "x",
             "/opt/provider",
         ]);
-        assert_eq!(unix_managed_launch_program(&foreign), Some("/bin/sh"));
-        assert_eq!(unix_managed_launch_program(&[]), None);
+        assert_eq!(managed_launch_program(&foreign), Some("/bin/sh"));
+        assert_eq!(managed_launch_program(&[]), None);
     }
 }

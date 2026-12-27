@@ -19,10 +19,11 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useChatCompaction } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
+import { ChatContextUsage } from "@/components/agents/chat/ChatContextUsage";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useChatComposerSend } from "@/components/agents/chat/useChatComposerSend";
@@ -89,6 +90,7 @@ export function ChatComposer({
 	runtimeRepair,
 	placeholder,
 	ariaLabel,
+	hint,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -115,7 +117,10 @@ export function ChatComposer({
 	/** Optional accessible name override so assistive technology distinguishes
 	 * this box from an adjacent conversation box even after text is typed. */
 	ariaLabel?: string;
+	/** Optional quiet helper line above the composer explaining where messages go. */
+	hint?: string;
 }) {
+	const hintId = useId();
 	const rows = session.page?.rows;
 	const actionError = session.actionError && presentActionError(session.actionError);
 	const actionInTranscript = actionError && shownInTranscript(actionError, rows);
@@ -316,6 +321,15 @@ export function ChatComposer({
 							)}
 						</ChatAlert>
 					)}
+					{hint && (
+						<p
+							id={hintId}
+							data-slot="composer-hint"
+							className="m-0 mb-1 px-1 text-[11px] leading-4 text-muted-foreground"
+						>
+							{hint}
+						</p>
+					)}
 				</>
 			}
 			header={
@@ -500,6 +514,7 @@ export function ChatComposer({
 				value: draft,
 				...(placeholder ? { placeholder } : {}),
 				...(ariaLabel ? { "aria-label": ariaLabel } : {}),
+				...(hint ? { "aria-describedby": hintId } : {}),
 				onValueChange: (value) => {
 					beginInputLatencySample();
 					setDraft(value);
@@ -541,6 +556,9 @@ export function ChatComposer({
 						</TextShimmer>
 					)}
 				</>
+			}
+			besideAction={
+				<ChatContextUsage session={session} selection={launchSelection?.presentation} />
 			}
 			action={
 				canInterrupt && session.activeTurn ? (

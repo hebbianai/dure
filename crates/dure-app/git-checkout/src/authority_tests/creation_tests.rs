@@ -149,7 +149,7 @@ fn creation_reservation_freezes_path_and_materialized_abort_requires_reconciliat
     );
     assert_eq!(
         reservation.canonical_path,
-        fs::canonicalize(&target).unwrap().to_string_lossy()
+        dunce::canonicalize(&target).unwrap().to_string_lossy()
     );
 
     let moved = fixture._temporary.path().join("moved-created-checkout");

@@ -136,7 +136,7 @@ export const common: Record<string, string> = {
 	"common.typeIntoPrompt": "프롬프트에 입력",
 	"common.typedIntoPromptPressEnter": "에이전트 프롬프트에 입력했습니다 — Enter로 보내세요",
 	"common.unavailable": "사용 불가",
-	"common.unifiedSearch": "통합 검색",
+	"common.unifiedSearch": "명령 팔레트",
 	"common.unknown": "알 수 없음",
 	"common.unverified": "확인 못 함",
 	"common.update": "업데이트",

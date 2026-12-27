@@ -193,6 +193,7 @@ vi.mock("@/components/work/WorkConversation", () => ({
 	WorkConversation: (props: {
 		agent: Agent;
 		composerPlaceholder?: string;
+		composerHint?: string;
 		forceTerminal?: boolean;
 		hideRequestCards?: boolean;
 		focusTerminalToken?: number;
@@ -203,6 +204,7 @@ vi.mock("@/components/work/WorkConversation", () => ({
 			<div
 				data-testid="work-session"
 				data-placeholder={props.composerPlaceholder ?? ""}
+				data-hint={props.composerHint ?? ""}
 				data-force-terminal={String(!!props.forceTerminal)}
 				data-hide-request-cards={String(!!props.hideRequestCards)}
 				data-focus-terminal-token={String(props.focusTerminalToken ?? "")}
@@ -418,12 +420,16 @@ describe("WorkSide right panel", () => {
 		expect(tabs.map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		]);
 		expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 
 		const session = within(aside).getByTestId("work-session");
 		expect(session.getAttribute("data-placeholder")).toBe(
 			t("work.side.work.composerPlaceholder"),
+		);
+		expect(session.getAttribute("data-hint")).toBe(
+			t("work.side.work.composerHint"),
 		);
 		expect(session.getAttribute("data-force-terminal")).toBe("false");
 		expect(session.textContent).toContain("session:agent-a");
@@ -1066,16 +1072,16 @@ describe("WorkSide right panel", () => {
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		const workTab = within(aside).getByRole("tab", { name: t("work.side.tab.work") });
 		const filesTab = within(aside).getByRole("tab", { name: t("work.side.tab.files") });
-		const about = t("work.side.tab.about");
+		const aboutTab = within(aside).getByRole("tab", { name: t("work.side.tab.about") });
 
 		fireEvent.keyDown(workTab, { key: "ArrowRight" });
 		expect(filesTab.getAttribute("aria-selected")).toBe("true");
 		expect(document.activeElement).toBe(filesTab);
-		// About stands behind the row's last button, which then says so.
-		chooseFromSideMore(aside, about);
-		expect(sideMore(aside).textContent).toBe(about);
-		expect(within(aside).getByRole("tabpanel", { name: `${t("work.side.more")}: ${about}` })).toBeTruthy();
-		expect(within(aside).getAllByRole("tab").map((tab) => tab.getAttribute("aria-selected"))).toEqual(["false", "false"]);
+		// Details (about) is promoted directly into the visible tab strip.
+		fireEvent.keyDown(filesTab, { key: "ArrowRight" });
+		expect(aboutTab.getAttribute("aria-selected")).toBe("true");
+		expect(document.activeElement).toBe(aboutTab);
+		expect(within(aside).getByRole("tabpanel", { name: t("work.side.tab.about") })).toBeTruthy();
 		expect(within(aside).getByTestId("account-switcher").textContent).toBe("account:agent-a");
 
 		show(agentB);
@@ -1087,8 +1093,10 @@ describe("WorkSide right panel", () => {
 		show(agentB);
 		expect(screen.getByTestId("work-session").textContent).toBe("session:agent-b");
 		const asideB = screen.getByRole("complementary", { name: t("work.side.label") });
-		chooseFromSideMore(asideB, about);
-		expect(sideMore(asideB).textContent).toBe(about);
+		fireEvent.click(within(asideB).getByRole("tab", { name: t("work.side.tab.about") }));
+		expect(
+			within(asideB).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
+		).toBe("true");
 		expect(within(asideB).getByTestId("account-switcher").textContent).toBe("account:agent-b");
 		expect(within(asideB).getByText("agent/release-notes")).toBeTruthy();
 
@@ -1166,8 +1174,8 @@ describe("WorkSide right panel", () => {
 		expect(screen.queryByRole("menu")).toBeNull();
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(
-			sideMore(aside).textContent,
-		).toBe(t("work.side.tab.about"));
+			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
+		).toBe("true");
 		expect(within(aside).getByTestId("account-switcher").getAttribute("data-variant")).toBe("value");
 	});
 
@@ -1980,6 +1988,7 @@ describe("WorkSide right panel", () => {
 		expect(within(aside).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
+			t("work.side.tab.about"),
 		]);
 
 		rerender(
@@ -2052,6 +2061,7 @@ describe("WorkSide right panel", () => {
 				.map((tab) => tab.textContent),
 		).toEqual([
 			`${t("work.side.tab.team")}1`,
+			t("work.side.tab.about"),
 		]);
 		expect(
 			within(aside).queryByRole("tab", { name: t("work.side.tab.work") }),
@@ -2066,5 +2076,30 @@ describe("WorkSide right panel", () => {
 			aside.querySelector('[data-slot="work-side-team"]'),
 		).toBeTruthy();
 		expect(mocks.conversationProps).toHaveBeenCalledTimes(1);
+	});
+
+	it("hides the More overflow button when no shell or large-window action applies", () => {
+		const unbound: Agent = {
+			...agentA,
+			runtimeBinding: undefined,
+			interactionProfile: undefined,
+		};
+		render(
+			<TooltipProvider>
+				<WorkSide
+					agent={unbound}
+					tab="work"
+					onSelectTab={vi.fn()}
+					onClose={vi.fn()}
+				/>
+			</TooltipProvider>,
+		);
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(aside.querySelector('[data-slot="work-side-more"]')).toBeNull();
+		expect(within(aside).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.files"),
+			t("work.side.tab.about"),
+		]);
 	});
 });

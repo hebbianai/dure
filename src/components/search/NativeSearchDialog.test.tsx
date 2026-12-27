@@ -372,18 +372,18 @@ describe("NativeSearchDialog", () => {
 			if (sidebar.open) sidebar.toggle();
 			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
 			const input = await screen.findByRole("combobox");
-			fireEvent.change(input, { target: { value: `> ${t("common.session")}` } });
+			fireEvent.change(input, { target: { value: `> ${t("common.file")}` } });
 			await screen.findByRole("option", {
 				selected: true,
 				name: containing(
-					t("search.appCommand.showView", { name: t("common.session") }),
+					t("search.appCommand.showView", { name: t("common.file") }),
 				),
 			});
 			fireEvent.keyDown(input, { key: "Enter" });
 
 			await waitFor(() =>
 				expect(useWindowSidebarStore.getState()).toMatchObject({
-					tab: "recovery",
+					tab: "files",
 					open: true,
 				}),
 			);

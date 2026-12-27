@@ -8,6 +8,7 @@ import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWork
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
+import { RowMenuButton } from "@/components/ui/icon-button";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { useWorkRowAccount } from "@/components/work/useWorkRowAccount";
 import { type WorkRow, useRowName } from "@/components/work/useWorkConversations";
@@ -22,6 +23,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { newestIsReaders, readerMessageUnanswered, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
+import { openContextMenuFromElement } from "@/lib/ui/keyboardContextMenu";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
@@ -259,7 +261,17 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span className="flex min-w-0 items-center gap-1.5">
+							<span
+								className={cn(
+									"flex min-w-0 items-center gap-1.5",
+									goOn && row.atMs === undefined &&
+										"group-hover/work-row:pr-12 group-focus-within/work-row:pr-12 group-data-[state=open]/work-row-menu:pr-12",
+									goOn && row.atMs !== undefined &&
+										"group-hover/work-row:pr-5 group-focus-within/work-row:pr-5 group-data-[state=open]/work-row-menu:pr-5",
+									!goOn && row.atMs === undefined &&
+										"group-hover/work-row:pr-6 group-focus-within/work-row:pr-6 group-data-[state=open]/work-row-menu:pr-6",
+								)}
+							>
 								{/* Beside an account the name keeps its own width, and
 								    the account takes what is left (#3901). */}
 								<span
@@ -304,18 +316,10 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								{compact && unread > 0 && <UnreadMark count={unread} />}
 								{row.atMs !== undefined && (
 									<time
-										className={cn(
-											"shrink-0 text-meta text-muted-foreground tabular-nums",
-											goOn &&
-												"group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0",
-										)}
+										className="shrink-0 text-meta text-muted-foreground tabular-nums transition-opacity group-focus-within/work-row:opacity-0 group-hover/work-row:opacity-0 group-data-[state=open]/work-row-menu:opacity-0"
 									>
 										{rowTime(row.atMs, Date.now())}
 									</time>
-								)}
-								{/* Room for Resume where no time stands. */}
-								{goOn && row.atMs === undefined && (
-									<span aria-hidden="true" className="w-3.5 shrink-0" />
 								)}
 							</span>
 							{!compact && (words || unread > 0) && (
@@ -335,22 +339,35 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							)}
 						</span>
 					</button>
-					{goOn && (
-						<Button
-							type="button"
-							variant="ghost"
-							size="icon-xs"
-							title={t(resume ? "common.resumeContinue" : "common.retry")}
-							aria-busy={resuming || retrying || undefined}
-							className={cn(
-								"invisible absolute right-1 text-muted-foreground group-focus-within/work-row:visible group-hover/work-row:visible",
-								compact ? "top-0" : "top-0.5",
-							)}
-							onClick={goOn}
-						>
-							{resume ? <Play className="fill-current" /> : <RotateCw />}
-						</Button>
-					)}
+					<div
+						className={cn(
+							"pointer-events-none absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within/work-row:pointer-events-auto group-focus-within/work-row:opacity-100 group-hover/work-row:pointer-events-auto group-hover/work-row:opacity-100 group-data-[state=open]/work-row-menu:pointer-events-auto group-data-[state=open]/work-row-menu:opacity-100",
+							compact ? "top-0.5" : "top-1",
+						)}
+					>
+						{goOn && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="icon-xs"
+								title={t(resume ? "common.resumeContinue" : "common.retry")}
+								aria-busy={resuming || retrying || undefined}
+								className="size-[22px] text-muted-foreground"
+								onClick={goOn}
+							>
+								{resume ? <Play className="fill-current" /> : <RotateCw />}
+							</Button>
+						)}
+						<RowMenuButton
+							title={t("work.row.actions")}
+							aria-haspopup="menu"
+							className="text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground group-data-[state=open]/work-row-menu:bg-glass-tint-selected group-data-[state=open]/work-row-menu:text-foreground"
+							onClick={(event) => {
+								event.stopPropagation();
+								openContextMenuFromElement(event.currentTarget);
+							}}
+						/>
+					</div>
 				</div>
 			</WorkRowHoverCard>
 		</WorkRowMenu>

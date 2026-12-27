@@ -135,7 +135,7 @@ export const common: Record<string, string> = {
 	"common.typeIntoPrompt": "プロンプトに入力",
 	"common.typedIntoPromptPressEnter": "エージェントのプロンプトに入力しました — Enter で送信",
 	"common.unavailable": "利用不可",
-	"common.unifiedSearch": "ネイティブ検索",
+	"common.unifiedSearch": "コマンドパレット",
 	"common.unknown": "不明",
 	"common.unverified": "確認できず",
 	"common.update": "アップデート",
