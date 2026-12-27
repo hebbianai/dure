@@ -57,6 +57,10 @@ const runningPrograms = () =>
     .split(/\r?\n/)
     .filter(Boolean);
 const terminalHostRuns = () => runningPrograms().some((program) => program.startsWith(HOST_PROGRAM));
+const processRuns = (entry) => {
+  const id = /\((\d+)\)$/.exec(entry)[1];
+  return powershell(`(Get-Process -Id ${id} -ErrorAction SilentlyContinue).Id`) === id;
+};
 /** The files below `folder`, or none when it doesn't exist. */
 const filesIn = (folder) =>
   fs.existsSync(folder)
@@ -128,6 +132,20 @@ async function start() {
   };
 }
 
+/** Installs as an update does, over a Dure that is there and its open terminal. */
+function installAgain() {
+  const before = runningPrograms();
+  expect(terminalHostRuns(), "No terminal is open to install over");
+  const program = path.join(installFolder, HOST_PROGRAM);
+  // Tells whether the installer wrote the file, whose content is the same.
+  const written = () => fs.statSync(program, { bigint: true }).ino;
+  const old = written();
+  run(installer, ["/S"]);
+  expect(written() !== old, `The installer did not replace ${HOST_PROGRAM}`);
+  const ended = before.filter((entry) => !processRuns(entry));
+  expect(ended.length === 0, `Installing ended ${ended.join(", ")}`);
+}
+
 function install() {
   expect(!fs.existsSync(installFolder), `Dure is already installed: ${installFolder}`);
   run(installer, ["/S"]);
@@ -147,14 +165,23 @@ function install() {
   );
 }
 
-async function openTerminal({ page, terminal, screen, type }) {
+async function newTerminal({ page, screen }) {
   await page.getByRole("button").first().waitFor();
+  expect(!terminalHostRuns(), "Another terminal is still open");
   await page.keyboard.press("Control+P");
   await page.keyboard.type("Open new terminal");
   // The command itself: Enter runs whatever is on top while results load.
   await page.getByRole("option", { name: "Open new terminal" }).click();
-  await eventually("a terminal shows its prompt", async () => (await screen()).includes(">"));
+  // The pane of an ended terminal stays, with what it showed.
+  await eventually("a new terminal shows its prompt", async () => {
+    const shown = await screen();
+    return terminalHostRuns() && shown.includes(">") && !shown.includes("still-on");
+  });
+}
 
+async function openTerminal(app) {
+  await newTerminal(app);
+  const { page, terminal, screen, type } = app;
   // The typed line differs from what it prints, so an echo of it does not pass.
   await type("echo ran-on-%OS%");
   await page.keyboard.press("Enter");
@@ -233,10 +260,13 @@ try {
   await step("Opened a terminal, ran a command and opened a dropped file", () => openTerminal(app));
   await step("Closed", app.close);
   expect(terminalHostRuns(), "Closing the app ended the terminal");
+  await step("Installed again over the open terminal", installAgain);
   app = await step("Started again", start);
   await step("Found the terminal running, used it and ended it", () => findTerminalAgain(app));
+  await step("Opened another terminal", () => newTerminal(app));
   await step("Closed again", app.close);
-  await step("Uninstalled, with nothing left behind and the person's data kept", uninstall);
+  expect(terminalHostRuns(), "Closing the app ended the second terminal");
+  await step("Uninstalled with a terminal open, with nothing left behind and the person's data kept", uninstall);
 } catch (error) {
   console.error(`Running from the install folder: ${runningPrograms().join(", ") || "nothing"}`);
   // A window that is gone can't be asked.

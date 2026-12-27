@@ -100,10 +100,11 @@ Var DureOpenTerminals
     !insertmacro DureProcessesOfEach count "hmux-runtime*.exe"
     ${If} $DureOpenTerminals > 0
     ${AndIf} $PassiveMode <> 1
-      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 \
-        "Terminals still open in Dure: $DureOpenTerminals$\r$\n$\r$\nUninstalling Dure ends them and everything running in them." \
-        /SD IDOK IDOK +2
-      Abort
+    ${AndIf} ${Cmd} `MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 \
+      "Terminals still open in Dure: $DureOpenTerminals$\r$\n$\r$\nUninstalling Dure ends them and everything running in them." \
+      /SD IDOK IDCANCEL`
+      SetErrorLevel 1
+      Quit
     ${EndIf}
   ${EndIf}
 !macroend
