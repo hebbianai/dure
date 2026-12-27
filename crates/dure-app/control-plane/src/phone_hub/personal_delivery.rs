@@ -27,6 +27,7 @@ use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttent
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
+use crate::agent_spawn_apply::AskHost;
 use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::interaction_wake::work;
@@ -363,13 +364,20 @@ async fn has(
                 .await
                 .map_err(unreadable)?
                 .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None));
-        // A terminal's Host says that of its own start, and the list asks none.
-        let unconfirmed = !taken
-            && matches!(
-                start_prompt(state, agent, delivery).await,
-                Some((_, Some(AgentTurnEffectStateV1::Uncertain)))
-            );
-        return Ok(Has::or_unconfirmed(taken, unconfirmed));
+        if taken {
+            return Ok(Has::Yes);
+        }
+        return Ok(match start_prompt(state, agent, delivery).await {
+            Some((_, Some(AgentTurnEffectStateV1::Uncertain))) => Has::Unconfirmed,
+            Some((start, None)) if held_by_host(delivery, &start) => {
+                match first_prompt_heard(state, &start).await {
+                    FirstPrompt::Written => Has::Yes,
+                    known if never_got(known) == Some(UNCONFIRMED) => Has::Unconfirmed,
+                    _ => Has::No,
+                }
+            }
+            _ => Has::No,
+        });
     }
     // What the route hasn't handed on yet waits there.
     if delivery.state != DeliveryState::Taken {
@@ -586,6 +594,32 @@ async fn chat_wait(
     }))
 }
 
+/// Whether `delivery` is the first prompt of a terminal start whose journal
+/// can't say that its agent took it. Its Host says what became of it.
+fn held_by_host(delivery: &Delivery, start: &AgentSpawnJournalReceiptV1) -> bool {
+    delivery.state == DeliveryState::Held
+        && agent_spawn_apply::structured_binding(start).is_err()
+        && !agent_spawn_apply::terminal_prompt_taken(start, None)
+}
+
+/// What became of such a prompt, as [`waiting`] reads it under the message,
+/// for the list, which asks no Host: what this backend heard of the start's
+/// Host while it ran, and what the agent's own conversation proves.
+async fn first_prompt_heard(
+    state: &ServiceState,
+    start: &AgentSpawnJournalReceiptV1,
+) -> FirstPrompt {
+    match child_runtime(state, &start.plan.agent_id).await {
+        Ok(ChildRuntime::Terminal(selection, authority)) => {
+            agent_spawn_apply::first_prompt_on(state, start, &selection, &authority, None).await
+        }
+        Ok(ChildRuntime::Stopped { .. }) => {
+            agent_spawn_apply::first_prompt_of_stopped(state, start, AskHost::No).await
+        }
+        _ => FirstPrompt::NotSaid,
+    }
+}
+
 /// The journal of the start whose first prompt `delivery` is, with what a
 /// Chat start says of that prompt's hand-over. None where the journal owns
 /// no such delivery.
@@ -697,10 +731,7 @@ pub(crate) async fn waiting<'a>(
                 }
                 Some(AgentTurnEffectStateV1::Uncertain) => waits.push((delivery, UNCONFIRMED)),
                 None => {
-                    if delivery.state == DeliveryState::Held
-                        && agent_spawn_apply::structured_binding(&receipt).is_err()
-                        && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
-                    {
+                    if held_by_host(delivery, &receipt) {
                         note = Some((delivery, receipt));
                     }
                 }
@@ -730,7 +761,8 @@ pub(crate) async fn waiting<'a>(
             if matches!(status, ChildRuntime::Stopped { .. })
                 && let Some((delivery, receipt)) = &note
             {
-                let known = agent_spawn_apply::first_prompt_of_stopped(state, receipt).await;
+                let known =
+                    agent_spawn_apply::first_prompt_of_stopped(state, receipt, AskHost::Yes).await;
                 if let Some(reason) = never_got(known) {
                     waits.push((*delivery, reason));
                 }
@@ -806,10 +838,10 @@ pub(crate) async fn waiting<'a>(
             }
         }
     }
-    let Some(host) = host else {
-        return;
-    };
-    if let Some(runtime) = host.agent_runtime_state.as_ref() {
+    if let Some(runtime) = host
+        .as_ref()
+        .and_then(|host| host.agent_runtime_state.as_ref())
+    {
         let reason = terminal_wait_reason(runtime);
         for (_, why) in &mut waits[terminal_from..] {
             if *why != UNCONFIRMED {
@@ -821,9 +853,10 @@ pub(crate) async fn waiting<'a>(
         return;
     };
     // The prompt can be visible while its first turn is still running.
-    // Only the reply route settles the delivery.
+    // Only the reply route settles the delivery. Where the Host can't be
+    // asked, what this backend heard of it stands.
     let known =
-        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, Some(&host))
+        agent_spawn_apply::first_prompt_on(state, &receipt, &selection, &authority, host.as_ref())
             .await;
     if known == FirstPrompt::Written {
         waits.retain(|(item, _)| item.id != delivery.id);

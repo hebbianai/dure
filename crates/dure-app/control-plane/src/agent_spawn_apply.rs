@@ -1858,9 +1858,20 @@ pub(crate) async fn first_prompt(
             let host = host.ok().flatten();
             first_prompt_on(state, receipt, &selection, &authority, host.as_ref()).await
         }
-        Ok(ChildRuntime::Stopped { .. }) => first_prompt_of_stopped(state, receipt).await,
+        Ok(ChildRuntime::Stopped { .. }) => {
+            first_prompt_of_stopped(state, receipt, AskHost::Yes).await
+        }
         _ => FirstPrompt::NotSaid,
     }
+}
+
+/// Whether a reading of a first prompt asks the start's Host, which starts a
+/// process each time. A page asks. A list of many rows doesn't: it reads what
+/// this backend heard of that Host while it ran, and what the records prove.
+#[derive(Clone, Copy)]
+pub(crate) enum AskHost {
+    Yes,
+    No,
 }
 
 /// [`first_prompt`] of an agent that was stopped, and its Host with it: what
@@ -1869,6 +1880,7 @@ pub(crate) async fn first_prompt(
 pub(crate) async fn first_prompt_of_stopped(
     state: &ServiceState,
     receipt: &AgentSpawnJournalReceiptV1,
+    ask: AskHost,
 ) -> FirstPrompt {
     let Some(session) = session_holding_prompt(receipt) else {
         return FirstPrompt::NotSaid;
@@ -1883,7 +1895,10 @@ pub(crate) async fn first_prompt_of_stopped(
             source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
             ..
         }) => {
-            let host = inspect_terminal(state, &source, &authority).await;
+            let host = match ask {
+                AskHost::Yes => inspect_terminal(state, &source, &authority).await,
+                AskHost::No => Ok(None),
+            };
             let host = host.ok().flatten();
             first_prompt_on(state, receipt, &source, &authority, host.as_ref()).await
         }

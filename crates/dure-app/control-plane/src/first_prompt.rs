@@ -228,7 +228,9 @@ async fn settle(state: &ServiceState, held: HeldPrompt, answer: FirstPrompt) {
         .first_prompts
         .answered(&held.session.terminal_epoch, answer);
     match held.sender {
-        HeldFor::Start => {}
+        // Its first note in Work is read with the answer: open lists and
+        // pages read again.
+        HeldFor::Start => state.phone_hub.personal_progress.invalidate(),
         HeldFor::Note(note) => note.settle(state, held.session, answer).await,
         HeldFor::Message(message) => message.settle(state, held.session, answer).await,
         HeldFor::Notice(notice) => notice.settle(state, &held.session, answer).await,
