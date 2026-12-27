@@ -217,7 +217,7 @@ describe("the conversations with the person's agents", () => {
 		old.unread = 0;
 		await local.tell(true);
 		expect(made.getState().unread).toBe(0);
-		expect(made.getState().rows.at(-1)?.conversation).toBe("later");
+		expect(made.getState().rows.find((row) => row.conversation === "later")).toMatchObject({ unread: 0 });
 		stop();
 	});
 
