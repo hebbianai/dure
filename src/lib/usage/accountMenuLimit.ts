@@ -127,10 +127,10 @@ export function accountMenuLimit(
 
 	const time = fullUntilTime(language, full.resetsAtMs, nowSec * 1000);
 	const period = usageWindowLabel(full.window === "5h" ? "5h" : "weekly");
-	// A quota-only account has just the summary line. Beside a general
-	// reading, replace the matching model or group in its own period.
+	// An account summed up by one line has only that to replace. Otherwise
+	// replace the matching model or group in its own period.
 	const scoped =
-		full.scope && meter.pct != null
+		full.scope && !separateLimitSummary(meter)
 			? meter.separate.find(
 					(limit) =>
 						limit.limitName === full.scope && limit.window === full.window,

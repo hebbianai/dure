@@ -10,6 +10,7 @@ import {
 	supportsProviderAccountMeter,
 	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
+import { accountMenuLimit } from "@/lib/usage/accountMenuLimit";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
@@ -501,6 +502,51 @@ describe("account usage meters", () => {
 			};
 			expect(summary(100)).toBeNull();
 			expect(summary(60)).toMatchObject({ pct: 60 });
+		});
+
+		it("names a full group once in the account menu, also without a summary", () => {
+			const meter = providerAccountMeter(
+				"antigravity",
+				report([
+					servedLogin("acc-g", {
+						capturedAt: nowSec - 7_200,
+						groupWindows: [
+							quota("Gemini Models", "5h", 40, nowSec - 60),
+							quota("Claude and GPT models", "weekly", 100, nowSec + 86_400),
+						],
+					}),
+				]),
+				"acc-g",
+				undefined,
+				nowSec,
+				"claude-opus-5-6",
+			);
+			expect(meter?.full).toBeDefined();
+			const lines = accountMenuLimit(meter, nowSec)?.lines ?? [];
+			expect(lines).toHaveLength(1);
+			expect(lines[0].warning).toBeDefined();
+		});
+
+		it("holds a group by the full window that resets last", () => {
+			const meter = providerAccountMeter(
+				"antigravity",
+				report([
+					servedLogin("acc-g", {
+						capturedAt: nowSec,
+						groupWindows: [
+							quota("Gemini Models", "5h", 100, nowSec + 3_600),
+							quota("Gemini Models", "weekly", 100, nowSec + 3 * 86_400),
+						],
+					}),
+				]),
+				"acc-g",
+				undefined,
+				nowSec,
+			);
+			expect(meter && separateLimitSummary(meter)).toMatchObject({
+				window: "weekly",
+				pct: 100,
+			});
 		});
 
 		it("has no meter for an account it never checked, nor the person's own login", () => {

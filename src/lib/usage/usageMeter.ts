@@ -171,6 +171,8 @@ export interface NamedLimitMeter extends CodexMeter {
   /** The group of models the limit covers, when the provider counts groups
    *  apart: the other groups run on when this one is used up. */
   group?: string;
+  /** When a group's window resets, to tell which of two full ones holds it. */
+  resetsAtMs?: number | null;
   weeklyPct: number | null;
   weeklyResetLabel: string | null;
 }

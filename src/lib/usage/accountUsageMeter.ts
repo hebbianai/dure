@@ -308,6 +308,7 @@ export function registeredLoginMeter(
 				nowSec,
 			),
 			group: window.group,
+			resetsAtMs: window.resetsAtMs,
 		}));
 	const unreadGroup = [...groups, ...usage.quotaGroups].some(
 		(name) => !quotas.some(({ group }) => group === name),
@@ -327,14 +328,23 @@ export function registeredLoginMeter(
 const fuller = (a: NamedLimitMeter, b: NamedLimitMeter) =>
 	(b.pct ?? -1) > (a.pct ?? -1) ? b : a;
 
-/** An account's separate limits, each group of models by its fullest window
- * alone: that one decides whether the group runs. */
+/** Which of a group's windows holds it: the fullest, or of two full ones the
+ * one that resets last, as fullGroupWindow has it. */
+const holding = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	limitReached(a.pct) && limitReached(b.pct)
+		? (b.resetsAtMs ?? 0) > (a.resetsAtMs ?? 0)
+			? b
+			: a
+		: fuller(a, b);
+
+/** An account's separate limits, each group of models by the one window that
+ * decides whether the group runs. */
 export function limitsByGroup(meter: AccountUsageMeter): NamedLimitMeter[] {
 	const limits = new Map<string, NamedLimitMeter>();
 	for (const limit of meter.separate) {
 		const key = limit.group ?? limit.limitId;
 		const fullest = limits.get(key);
-		limits.set(key, fullest ? fuller(fullest, limit) : limit);
+		limits.set(key, fullest ? holding(fullest, limit) : limit);
 	}
 	return [...limits.values()];
 }
