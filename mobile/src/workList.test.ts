@@ -160,12 +160,13 @@ describe("failed starts in Work", () => {
 		expect(names(searchWork(list, { query: "atlas" }))).toEqual(["Notes"]);
 		expect(list.top[0].failedStart?.computer).toBe("Alpha Mac");
 	});
-	it("excludes a hidden declined start from the list and its waiting count", () => {
+	it("lists a declined start without counting it, until it is hidden", () => {
 		const declined = said("a", "Alpha Mac", [{ ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" } }]);
 		const context = model([laptop], [declined]);
 		const list = listOf(context);
-		expect(list.waiting).toBe(1);
-		const hidden = list.top[0].failedStart?.hideOnRemove;
+		expect(list.waiting).toBe(0);
+		expect(list.top).toEqual([]);
+		const hidden = workItems(list)[0].failedStart?.hideOnRemove;
 		expect(hidden).toBeDefined();
 		const after = listOf({ ...context, choices: { ...noChoices, hidden: hidden! } });
 		expect(after.waiting).toBe(0);
@@ -175,7 +176,7 @@ describe("failed starts in Work", () => {
 		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
 		const declined = said("a", "Alpha Mac", [row]);
 		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined.id, row.conversation)]) };
-		const hidden = listOf(context).top[0].failedStart?.hideOnRemove;
+		const hidden = workItems(listOf(context))[0].failedStart?.hideOnRemove;
 		expect(hidden).toBeDefined();
 		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
 	});

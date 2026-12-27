@@ -187,9 +187,11 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 	// A failed child is listed only while it needs a sign-in.
 	const startWords = row.child
 		? "agents.row.signInExit"
-		: row.startWaits
-			? "work.conversations.notStartedMessageWaits"
-			: "work.conversations.notStarted";
+		: failedStart?.folderDeclined
+			? "agents.startFailure.folderNotTrusted"
+			: row.startWaits
+				? "work.conversations.notStartedMessageWaits"
+				: "work.conversations.notStarted";
 	const words = failedStart
 		? t(startWords)
 		: folderWaits
@@ -310,9 +312,9 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 									<span
 										className={cn(
 											"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
-											waits
-												? "line-clamp-2 text-foreground/90"
-												: "truncate text-muted-foreground",
+											waits ? "text-foreground/90" : "text-muted-foreground",
+											// Why it didn't start is read whole, though nothing waits.
+											waits || failedStart?.folderDeclined ? "line-clamp-2" : "truncate",
 										)}
 									>
 										{words}

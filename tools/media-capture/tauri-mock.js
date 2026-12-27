@@ -408,7 +408,7 @@
       `\u001b[1;32mdure\u001b[0m \u001b[2m· ${worktreeContract ? "dedicated worktree launch" : "headless orchestration"}\u001b[0m`,
       "",
       "$ curl -sS -X POST $DURE_URL/spawn/v2 \\",
-      `    -d '{"project":"dure","provider":"codex","useWorktree":${Boolean(worktreeContract)}}'`,
+      `    -d '{"project":"dure","provider":"codex","useWorktree":${worktreeContract ? 'true,"worktreePlan":{…}' : false}}'`,
       "\u001b[2mHTTP/1.1\u001b[0m \u001b[1;32m202 Accepted\u001b[0m",
       `{ \"ok\": true, \"receiptId\": \"${receipt.receiptId}\" }`,
       "",

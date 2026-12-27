@@ -579,8 +579,9 @@ const PROMPT_WAITS = {
   runtimeUnavailable: "its runtime is changing or does not answer",
 };
 
-/** Why a prompt for an agent that exists was not sent. */
-const PROMPT_NOT_SENT = {
+/** Why a prompt for an agent that exists did not have a confirmed delivery. */
+const PROMPT_FAILURES = {
+  agent_conversation_turn_unconfirmed: (agent) => `Message to ${agent}: delivery is uncertain`,
   schedule_prompt_merged: (agent) => `Merged into an earlier prompt of this schedule that still waited for ${agent}`,
   schedule_prompt_withdrawn: (agent) => `Not sent: it was withdrawn from the queue of ${agent} before a turn took it`,
   schedule_prompt_outdated: (agent) => `Not sent: while it waited for ${agent}, its schedule was turned off or deleted, or came to send something else`,
@@ -593,7 +594,7 @@ function promptStatus(occurrence) {
   const agent = `agent ${occurrence.agentId}`;
   if (occurrence.launchState === "started") return `Sent to ${agent}`;
   if (occurrence.launchState === "failed") {
-    return PROMPT_NOT_SENT[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
+    return PROMPT_FAILURES[occurrence.errorCode]?.(agent) ?? `Not sent to ${agent}: ${occurrence.errorCode}`;
   }
   const waits = PROMPT_WAITS[schedulePromptWait(occurrence.runtime)];
   const why = typeof waits === "function" ? waits(occurrence.agentId) : waits;

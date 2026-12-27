@@ -571,8 +571,21 @@ async fn may_start(
             if selection.revision != record.source_selection_revision {
                 return Ok(MayStartV1::Superseded);
             }
-            let may_start =
+            let mut may_start =
                 native_may_start(&inspection, &record.provider_id, &record.native_failure);
+            if may_start == MayStartV1::Undecided
+                && stands_at_claude_limit(
+                    state,
+                    &selection,
+                    &authority,
+                    &inspection,
+                    &record.provider_id,
+                    &record.native_failure,
+                )
+                .await
+            {
+                may_start = MayStartV1::Yes;
+            }
             if may_start == MayStartV1::Superseded
                 && record.target.is_none()
                 && record.resume_at_ms.is_some()
@@ -702,6 +715,43 @@ fn native_may_start(
     } else {
         MayStartV1::Superseded
     }
+}
+
+/// Whether Claude still stands at the limit an attempt moves it from
+/// (#2662), where the Host can't say so: in the failure's terminal it waits
+/// on another dialog, or reads the turn as working once the dialog was
+/// closed, Claude's limit message is still the conversation's latest word,
+/// and the login's reading still keeps the conversation's model waiting, as
+/// the switch's admission reads it. A person's prompt, or a turn, since ends
+/// the message.
+async fn stands_at_claude_limit(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    if !moves_from_claude_limit(provider_id, failure)
+        || inspection.terminal_epoch != failure.terminal_epoch
+        || (inspection.terminal_dialog().is_none() && inspection.working_turn().is_none())
+    {
+        return false;
+    }
+    let Some(conversation) =
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection)
+    else {
+        return false;
+    };
+    agent_runtime_transition_apply::limit_message(state, selection, &conversation)
+        .await
+        .is_some()
+        && agent_runtime_transition_apply::native::login_reading_keeps_waiting(
+            state,
+            selection,
+            Some(&conversation),
+        )
+        .await
 }
 
 /// Whether the failure's own terminal rests, with nothing asked and nothing
@@ -1297,7 +1347,18 @@ async fn observe_native_failure(
     let Some((source, authority, Ok(inspection))) = stable_native(state, agent_id).await? else {
         return Ok(NativeObservationV1::Nothing);
     };
-    let Some(attention_id) = inspection.attention_id() else {
+    // The episode is the Host's attention, or, once Claude's dialog was
+    // closed, the dialog's: the Host reads the turn it stood over as
+    // working with none.
+    let after_dialog = inspection
+        .working_turn()
+        .filter(|_| reads_limit_dialog && inspection.attention_id().is_none())
+        .and_then(|turn| {
+            state
+                .native_limits
+                .dialog_of(agent_id, &inspection.terminal_epoch, turn)
+        });
+    let Some(attention_id) = inspection.attention_id().or(after_dialog.as_deref()) else {
         return Ok(NativeObservationV1::Nothing);
     };
     let (reason, group, at_dialog) = match inspection.settled_turn_failure() {
@@ -1317,7 +1378,9 @@ async fn observe_native_failure(
                 }
             }
         }
-        None if reads_limit_dialog && inspection.terminal_dialog() == Some(attention_id) => {
+        None if reads_limit_dialog
+            && (inspection.terminal_dialog() == Some(attention_id) || after_dialog.is_some()) =>
+        {
             let unread_since = state.native_limits.unread_since(
                 agent_id,
                 &inspection.terminal_epoch,
@@ -1380,7 +1443,8 @@ async fn observe_native_failure(
     // stored shape. A signed-out login has no reset to wait for. A group's
     // limit always keeps the reset that made it one.
     // Claude's limit dialog holds its terminal's keys, so nothing is typed
-    // there: with no account to move to, the person answers it.
+    // there, nor into the turn it stood over: with no account to move to,
+    // the person answers it.
     let continues_after_reset = !at_dialog
         && policy.continue_after_reset
         && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit);
@@ -1444,7 +1508,8 @@ async fn observe_native_failure(
 const LIMIT_MESSAGE_WAIT_MS: i64 = 10_000;
 
 /// Whether the dialog Claude shows, which the Host knows only as a dialog,
-/// is its limit's (#2662): Claude's limit message is the conversation's
+/// or the turn it stood over, is its limit's (#2662): Claude's limit
+/// message is the conversation's
 /// latest word since its latest turn, and the account's latest reading says
 /// a window that keeps the model it runs waiting is used up, as the switch
 /// that moves it reads it. Claude writes its message apart from the dialog,
@@ -1580,10 +1645,15 @@ fn shows_limit_dialog(
     provider_id: &ProviderIdV1,
     failure: &AgentNativeTurnFailureV1,
 ) -> bool {
+    moves_from_claude_limit(provider_id, failure) && inspection.terminal_dialog().is_some()
+}
+
+/// An attempt that moves Claude from the limit its limit message names,
+/// with no reset to wait for.
+fn moves_from_claude_limit(provider_id: &ProviderIdV1, failure: &AgentNativeTurnFailureV1) -> bool {
     failure.reason == AgentTurnFailureReasonV1::UsageLimit
         && failure.limit_resets_at_ms.is_none()
         && dure_provider_profile::transcript::writes_limit_messages(provider_id.as_str())
-        && inspection.terminal_dialog().is_some()
 }
 
 /// The Host shows the error with no reason a group's limit ends a turn on,
