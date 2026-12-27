@@ -1,8 +1,13 @@
-import type {
-	AgentChatProjectedRow,
-	AgentChatTranscriptBlock,
-} from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationTypes";
+
+/** What the join reads of a projected row (`AgentChatProjectedRow`). */
+interface Row {
+	timeline: AgentTimelineRowV1;
+	deliveryUnconfirmed?: true;
+}
+
+/** What it reads of a transcript block (`AgentChatTranscriptBlock`). */
+type Block = { kind: "turn"; rows: Row[] } | { kind: "row"; row: Row };
 
 /** The code of the row in which Dure says that a message's delivery could
  * not be confirmed (`AGENT_INPUT_UNCONFIRMED_ERROR_CODE` in the backend). */
@@ -27,9 +32,7 @@ function isPersonMessageRow({ item }: AgentTimelineRowV1): boolean {
  * that message: the row leaves its place, wherever in the page the missing
  * answer became known, and the message carries the mark. Where the page does
  * not hold the message, the row stays and says so by itself. */
-export function joinUnconfirmedDeliveries(
-	blocks: AgentChatTranscriptBlock[],
-): AgentChatTranscriptBlock[] {
+export function joinUnconfirmedDeliveries<B extends Block>(blocks: B[]): B[] {
 	const named = new Set<string>();
 	const shown = new Set<string>();
 	for (const block of blocks) {
@@ -42,18 +45,18 @@ export function joinUnconfirmedDeliveries(
 	}
 	const joined = new Set([...named].filter((id) => shown.has(id)));
 	if (joined.size === 0) return blocks;
-	const of = ({ timeline }: AgentChatProjectedRow) =>
+	const of = ({ timeline }: Row) =>
 		timeline.item.clientMessageId !== null &&
 		joined.has(timeline.item.clientMessageId);
-	const join = (rows: readonly AgentChatProjectedRow[]) =>
-		rows.flatMap((row): AgentChatProjectedRow[] => {
+	const join = (rows: readonly Row[]) =>
+		rows.flatMap((row): Row[] => {
 			if (!of(row)) return [row];
 			if (isDeliveryUnconfirmedRow(row.timeline)) return [];
 			return isPersonMessageRow(row.timeline)
 				? [{ ...row, deliveryUnconfirmed: true }]
 				: [row];
 		});
-	return blocks.flatMap((block): AgentChatTranscriptBlock[] => {
+	return blocks.flatMap((block): B[] => {
 		if (block.kind === "row") {
 			return of(block.row) ? join([block.row]).map((row) => ({ ...block, row })) : [block];
 		}
