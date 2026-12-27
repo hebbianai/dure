@@ -207,7 +207,7 @@ describe("a terminal agent's questions on one card", () => {
 					[
 						t("agents.chat.questionOpenOrWrite"),
 						t("agents.chat.answerPlaceholder"),
-					].some((words) => element.textContent === ` · ${words}`),
+					].some((words) => element.textContent === words),
 			).length;
 		expect(open()).toBe(0);
 		fireEvent.click(option("SQLite"));

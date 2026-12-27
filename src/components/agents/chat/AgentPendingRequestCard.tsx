@@ -176,8 +176,7 @@ function PendingQuestionForm({
 						<legend className="text-[13px] leading-5 font-medium text-foreground">
 							<PendingQuestionHeading question={question} />
 							{marksOpen && !answered[questionIndex] && (
-								<span className="text-[11px] font-normal text-muted-foreground">
-									{" · "}
+								<span className="block text-[11px] font-normal text-muted-foreground">
 									{question.options.length === 0
 										? t("agents.chat.answerPlaceholder")
 										: question.allowOther
