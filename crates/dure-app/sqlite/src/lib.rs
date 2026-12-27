@@ -867,6 +867,13 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn agent_runs_in_cloud<'a>(
+        &'a self,
+        agent_id: &'a dure_app::AgentIdV1,
+    ) -> DomainStoreFuture<'a, bool> {
+        Box::pin(SqliteDomainStore::agent_runs_in_cloud(self, agent_id))
+    }
+
     fn record_agent_turn_stop_asked<'a>(
         &'a self,
         request: &'a dure_app::AgentInterruptTurnRequestV1,

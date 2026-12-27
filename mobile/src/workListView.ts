@@ -104,7 +104,7 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 	mark.append(
 		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
-	const state = item.failedStart ? "error" : view && !item.waits ? workRowState(view) : undefined;
+	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
 	if (state && AGENT_STATUS_MARK[state].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
 		const badge = agentDot(state, { decorative: namesState });
@@ -299,6 +299,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	body.append(head);
 	if (item.failedStart) {
 		item$.classList.add("work-row--failed-start");
+		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
 		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
 	}
 	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };

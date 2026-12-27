@@ -177,9 +177,8 @@ trust prompt yourself: only the person does. Instead:
    `dure runs open` command that shows it to them in the app; pass it on. With
    the app open, Dure usually asks about the next folder itself.
 3. Once trusted, Dure types the held brief into the parked worker by itself:
-   watch for `activity: working` and continue. A Host that cannot hold the
-   brief (a Windows Host, or a remote Host older than the hold) writes
-   nothing instead: the receipt ends `retry_required` with the same error,
+   watch for `activity: working` and continue. A Host older than the hold
+   writes nothing instead: the receipt ends `retry_required` with the same error,
    and you retry the Run once the folder is trusted.
 A Codex Run whose account has no usable login, missing or expired, parks the
 same way at Codex's sign-in screen: the error is

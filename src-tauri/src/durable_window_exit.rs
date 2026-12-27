@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use tauri::{Emitter, Manager};
 
 #[cfg(any(target_os = "macos", test))]
@@ -20,6 +22,12 @@ pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
 /// back, then closes all the same (`useDurableWindowClose.ts`): a window
 /// never holds up quitting.
 const APP_QUITTING_EVENT: &str = "dure://app/quitting";
+
+/// How long after a quit asked windows to close it still asks the ones that
+/// opened meanwhile. That is far longer than a window takes to save and
+/// close. Past it a window that could not save holds the quit up, and the
+/// person may be working again: the windows opened since are theirs to close.
+const LATE_WINDOW_LIMIT: Duration = Duration::from_secs(60);
 
 /// Why the app process is ending.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -151,6 +159,10 @@ enum ExitPhase {
 pub(crate) struct DurableWindowExitCoordinator {
     phase: ExitPhase,
     allowed: Option<ExitCause>,
+    /// The open windows that the quit has asked to close, and when it last
+    /// asked one.
+    asked: std::collections::BTreeSet<String>,
+    asked_at: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -208,6 +220,101 @@ impl DurableWindowExitCoordinator {
         }
     }
 
+    /// Remembers that the quit asked the window `label` to close at `now`.
+    fn remember_asked(&mut self, label: String, now: Instant) {
+        self.asked.insert(label);
+        self.asked_at = Some(now);
+    }
+
+    /// Which of the windows `open` the quit asks to close at `now`, when an
+    /// event of a window came; `gone` names that window if it was destroyed,
+    /// and is forgotten. A quit asks the windows open when it begins, and the
+    /// app ends when the last window is gone. One that opened after that was
+    /// not asked, and nothing else would end the app (#3635): it is asked
+    /// once no window that the quit asked is open any more. While one of
+    /// those is open it may be holding the quit up, because it could not
+    /// save, and then the windows opened since stay with it. No window is
+    /// asked a second time: asked again, one that could not save closes all
+    /// the same.
+    fn late_windows<'a>(
+        &mut self,
+        gone: Option<&str>,
+        open: impl IntoIterator<Item = &'a str>,
+        now: Instant,
+    ) -> Vec<String> {
+        if let Some(gone) = gone {
+            // A window opened later under this label was not asked.
+            self.asked.remove(gone);
+        }
+        if !self.asks_at(now) {
+            return Vec::new();
+        }
+        let mut late = Vec::new();
+        for label in open {
+            // The quick message box hides when it is asked, and goes by
+            // itself with the last other window.
+            if label == QUICK_MESSAGE_LABEL {
+                continue;
+            }
+            if self.asked.contains(label) {
+                return Vec::new();
+            }
+            late.push(label.to_owned());
+        }
+        late
+    }
+
+    /// Whether a quit asked a window to close no longer than
+    /// `LATE_WINDOW_LIMIT` before `now`.
+    fn asks_at(&self, now: Instant) -> bool {
+        self.asked_at
+            .is_some_and(|asked_at| now.duration_since(asked_at) <= LATE_WINDOW_LIMIT)
+    }
+
+    /// Asks the windows that `late_windows` names to close. It is called at
+    /// every event of a window: the app may not list a new window yet when
+    /// the last one that the quit asked goes.
+    fn ask_late_windows<R: tauri::Runtime>(
+        &mut self,
+        app: &tauri::AppHandle<R>,
+        gone: Option<&str>,
+        now: Instant,
+    ) {
+        // Window events are many, and outside a quit no window is asked.
+        let mut windows = if self.asks_at(now) {
+            app.webview_windows()
+        } else {
+            Default::default()
+        };
+        let late = self.late_windows(gone, windows.keys().map(String::as_str), now);
+        if late.is_empty() {
+            return;
+        }
+        let late = late.into_iter().filter_map(|label| {
+            let window = windows.remove(&label)?;
+            Some((label, window))
+        });
+        self.ask_to_close(app, late);
+    }
+
+    /// Asks `windows` to close for the quit, and remembers which it asked.
+    fn ask_to_close<R: tauri::Runtime>(
+        &mut self,
+        app: &tauri::AppHandle<R>,
+        windows: impl IntoIterator<Item = (String, tauri::WebviewWindow<R>)>,
+    ) {
+        tell_windows_of_quit(app);
+        let now = Instant::now();
+        for (label, window) in windows {
+            if let Err(error) = window.close() {
+                eprintln!(
+                    "[durable-window-exit] close request failed: label={label} error={error}"
+                );
+            }
+            self.remember_asked(label, now);
+        }
+    }
+
     /// Why the process is ending, once `RunEvent::Exit` arrives, for the
     /// record of the app's runs. The Windows shell keeps no such record.
     #[cfg_attr(windows, allow(dead_code))]
@@ -231,6 +338,16 @@ impl DurableWindowExitCoordinator {
             self.handle_reopen(app, *has_visible_windows);
             return;
         }
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: window_event,
+            ..
+        } = &event
+        {
+            let gone = matches!(window_event, tauri::WindowEvent::Destroyed);
+            self.ask_late_windows(app, gone.then_some(label.as_str()), Instant::now());
+            return;
+        }
         let tauri::RunEvent::ExitRequested { code, api, .. } = event else {
             return;
         };
@@ -240,15 +357,7 @@ impl DurableWindowExitCoordinator {
             ExitDecision::Allow => {}
             ExitDecision::CloseWindows => {
                 api.prevent_exit();
-                tell_windows_of_quit(app);
-                for window in windows.into_values() {
-                    if let Err(error) = window.close() {
-                        eprintln!(
-                            "[durable-window-exit] close request failed: label={} error={error}",
-                            window.label()
-                        );
-                    }
-                }
+                self.ask_to_close(app, windows);
             }
             ExitDecision::Reissue(code) => {
                 api.prevent_exit();
@@ -425,6 +534,189 @@ mod tests {
         assert_eq!(coordinator.decide(Some(42), 2), ExitDecision::CloseWindows);
         assert_eq!(coordinator.decide(None, 1), ExitDecision::CloseWindows);
         assert_eq!(coordinator.decide(None, 0), ExitDecision::Reissue(42));
+    }
+
+    /// A quit that asked the windows `labels` to close at `at`.
+    fn quit_that_asked(labels: &[&str], at: Instant) -> DurableWindowExitCoordinator {
+        let mut coordinator = DurableWindowExitCoordinator::default();
+        assert_eq!(
+            coordinator.decide(Some(0), labels.len()),
+            ExitDecision::CloseWindows
+        );
+        for label in labels {
+            coordinator.remember_asked((*label).into(), at);
+        }
+        coordinator
+    }
+
+    #[test]
+    fn a_window_that_opens_during_a_quit_is_asked_once_the_asked_ones_are_gone() {
+        let began = Instant::now();
+        let mut coordinator = quit_that_asked(&["main", "win-2"], began);
+
+        // It opened while the two were still closing. Wherever it comes in
+        // the list, one of them still open keeps it from being asked.
+        assert!(coordinator
+            .late_windows(Some("win-2"), ["win-popout-a", "main"], began)
+            .is_empty());
+        assert!(coordinator
+            .late_windows(None, ["main", "win-popout-a"], began)
+            .is_empty());
+        assert_eq!(
+            coordinator.late_windows(Some("main"), ["win-popout-a"], began),
+            ["win-popout-a"]
+        );
+    }
+
+    #[test]
+    fn a_window_not_listed_yet_when_the_last_asked_one_went_is_asked_at_its_own_event() {
+        let began = Instant::now();
+        let mut coordinator = quit_that_asked(&["main"], began);
+
+        assert!(coordinator
+            .late_windows(Some("main"), std::iter::empty(), began)
+            .is_empty());
+        assert_eq!(
+            coordinator.late_windows(None, ["win-popout-a"], began),
+            ["win-popout-a"]
+        );
+    }
+
+    #[test]
+    fn a_window_asked_already_is_not_asked_again_by_itself() {
+        let began = Instant::now();
+        let mut coordinator = quit_that_asked(&["main", "win-2", "win-popout-a"], began);
+
+        // Asked twice, a window that could not save would close all the same.
+        assert!(coordinator
+            .late_windows(Some("main"), ["win-popout-a", "win-2"], began)
+            .is_empty());
+        assert!(coordinator
+            .late_windows(Some("win-2"), ["win-popout-a"], began)
+            .is_empty());
+        assert!(coordinator
+            .late_windows(None, ["win-popout-a"], began)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_window_opened_again_under_an_asked_label_is_late() {
+        let began = Instant::now();
+        let mut coordinator = quit_that_asked(&["main", "win-popout-a"], began);
+
+        // The pane window closed, and was opened again while main still closes.
+        assert!(coordinator
+            .late_windows(Some("win-popout-a"), ["main"], began)
+            .is_empty());
+        assert_eq!(
+            coordinator.late_windows(Some("main"), ["win-popout-a"], began),
+            ["win-popout-a"]
+        );
+    }
+
+    #[test]
+    fn the_quick_message_box_neither_keeps_a_late_window_open_nor_is_one() {
+        let began = Instant::now();
+
+        // The box hid when the quit asked it, and goes with the last other window.
+        let mut coordinator = quit_that_asked(&["main", QUICK_MESSAGE_LABEL], began);
+        assert_eq!(
+            coordinator.late_windows(Some("main"), [QUICK_MESSAGE_LABEL, "win-popout-a"], began),
+            ["win-popout-a"]
+        );
+
+        // A box built after the quit began goes the same way.
+        let mut coordinator = quit_that_asked(&["main"], began);
+        assert!(coordinator
+            .late_windows(Some("main"), [QUICK_MESSAGE_LABEL], began)
+            .is_empty());
+    }
+
+    #[test]
+    fn a_quit_held_up_for_long_leaves_the_windows_opened_after_it_alone() {
+        let began = Instant::now();
+
+        // One window could not save and stays. The person works on, opens
+        // another, and closes the first one much later.
+        let mut coordinator = quit_that_asked(&["main", "win-2"], began);
+        assert!(coordinator
+            .late_windows(Some("main"), ["win-3", "win-2"], began)
+            .is_empty());
+        let much_later = began + LATE_WINDOW_LIMIT + Duration::from_secs(1);
+        assert!(coordinator
+            .late_windows(Some("win-2"), ["win-3"], much_later)
+            .is_empty());
+        // The window that went is forgotten all the same.
+        assert!(coordinator.asked.is_empty());
+
+        // The limit itself is still in time.
+        let mut coordinator = quit_that_asked(&["win-2"], began);
+        assert_eq!(
+            coordinator.late_windows(Some("win-2"), ["win-3"], began + LATE_WINDOW_LIMIT),
+            ["win-3"]
+        );
+    }
+
+    #[test]
+    fn the_limit_runs_from_the_last_window_asked() {
+        let began = Instant::now();
+        let mut coordinator = quit_that_asked(&["main"], began);
+
+        // A late window was asked shortly before the limit, and another
+        // opened while that one closed.
+        let asked_late = began + LATE_WINDOW_LIMIT - Duration::from_secs(1);
+        coordinator.remember_asked("win-popout-a".into(), asked_late);
+        assert_eq!(
+            coordinator.late_windows(
+                Some("win-popout-a"),
+                ["win-popout-b"],
+                asked_late + Duration::from_secs(2)
+            ),
+            ["win-popout-b"]
+        );
+    }
+
+    #[test]
+    fn windows_are_left_alone_outside_a_quit() {
+        let now = Instant::now();
+        let mut coordinator = DurableWindowExitCoordinator::default();
+        assert!(coordinator
+            .late_windows(Some("win-2"), ["main"], now)
+            .is_empty());
+        assert!(coordinator.late_windows(None, ["main"], now).is_empty());
+    }
+
+    #[test]
+    fn a_late_window_is_told_of_the_quit_and_asked_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        for label in ["win-popout-a", QUICK_MESSAGE_LABEL] {
+            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+        }
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&told);
+        app.listen(APP_QUITTING_EVENT, move |_| {
+            heard.fetch_add(1, Ordering::SeqCst);
+        });
+        // The quit asked main, which is gone now.
+        let mut coordinator = quit_that_asked(&["main"], Instant::now());
+
+        coordinator.ask_late_windows(app.handle(), Some("main"), Instant::now());
+        assert_eq!(told.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            coordinator.asked.iter().collect::<Vec<_>>(),
+            ["win-popout-a"]
+        );
+
+        // Its later events do not ask it again.
+        assert!(app.get_webview_window("win-popout-a").is_some());
+        coordinator.ask_late_windows(app.handle(), None, Instant::now());
+        assert_eq!(told.load(Ordering::SeqCst), 1);
     }
 
     #[test]

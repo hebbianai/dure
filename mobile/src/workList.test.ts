@@ -160,6 +160,26 @@ describe("failed starts in Work", () => {
 		expect(names(searchWork(list, { query: "atlas" }))).toEqual(["Notes"]);
 		expect(list.top[0].failedStart?.computer).toBe("Alpha Mac");
 	});
+	it("lists a declined start without counting it, until it is hidden", () => {
+		const declined = said("a", "Alpha Mac", [{ ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" } }]);
+		const context = model([laptop], [declined]);
+		const list = listOf(context);
+		expect(list.waiting).toBe(0);
+		expect(list.top).toEqual([]);
+		const hidden = workItems(list)[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		const after = listOf({ ...context, choices: { ...noChoices, hidden: hidden! } });
+		expect(after.waiting).toBe(0);
+		expect(workItems(after)).toEqual([]);
+	});
+	it("can hide a declined start whose first message was never confirmed", () => {
+		const row = { ...direct, failedStart: { ...failedStart, stage: "folder_not_trusted" as const } };
+		const declined = said("a", "Alpha Mac", [row]);
+		const context = { ...model([laptop], [declined]), notSent: new Set([recentKey(declined.id, row.conversation)]) };
+		const hidden = workItems(listOf(context))[0].failedStart?.hideOnRemove;
+		expect(hidden).toBeDefined();
+		expect(workItems(listOf({ ...context, choices: { ...noChoices, hidden: hidden! } }))).toEqual([]);
+	});
 	it("ignores a catalog of unrelated failed starts without a direct conversation", () => {
 		const old = { ...laptop, agentSpawn: { version: 1 as const, capabilities: [], failed_starts:
 			["dure-run", "child", "schedule"].map((agentId) => ({ agentId, name: agentId, ...failedStart })) } };

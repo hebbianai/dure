@@ -149,7 +149,7 @@ pub(crate) async fn serve(
     }
     if operation == crate::agent_conversation_api::READ_OPERATION
         && let Ok(read) = &mut result
-        && let Err(error) = crate::agent_conversation_api::project_place(state, read).await
+        && let Err(error) = crate::agent_conversation_api::project_hints(state, read).await
     {
         return Some(Err(error));
     }
