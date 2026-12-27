@@ -1089,8 +1089,8 @@ mod tests {
 
     fn bundled_package() -> &'static RegisteredPluginPackageV2 {
         bundled_plugin_registry()
-            .package(&PluginIdV2::new("dure.beads").unwrap())
-            .expect("bundled package")
+            .package(&PluginIdV2::new("dure.core").unwrap())
+            .expect("bundled core package")
     }
 
     #[test]
@@ -1121,8 +1121,8 @@ mod tests {
         let authority = bundled_package().embedded_authority().unwrap();
 
         assert_eq!(materialized.receipt().schema_version(), 1);
-        assert_eq!(materialized.receipt().plugin_id().as_str(), "dure.beads");
-        assert_eq!(materialized.receipt().plugin_version().as_str(), "0.2.1");
+        assert_eq!(materialized.receipt().plugin_id().as_str(), "dure.core");
+        assert_eq!(materialized.receipt().plugin_version().as_str(), "0.1.0");
         assert_eq!(
             materialized.receipt().embedded_authority_sha256(),
             authority.sha256()

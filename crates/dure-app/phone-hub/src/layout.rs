@@ -118,6 +118,11 @@ pub struct ChatAgent {
     /// the agent's seat instead.
     #[serde(default, skip)]
     pub rest: Option<crate::watched_rows::Rest>,
+    /// That somebody stopped it, by its backend's records, while nobody knows
+    /// how its last turn in a cloud ended (#4607): a phone reads its
+    /// conversation, and nothing is sent to it.
+    #[serde(default, skip)]
+    pub ended: bool,
     /// The remote box the agent runs on, by its id in `remote_hosts`, as the
     /// screen places it: where its project is (#2247). None on this
     /// computer, from a backend's own records, and from an older screen.
@@ -330,6 +335,9 @@ impl SidebarLayout {
                 let mut presentation = seat.and_then(|seat| seat.presentation.clone());
                 if let Some(rest) = agent.rest {
                     rest.present(presentation.get_or_insert_with(SessionPresentation::default));
+                }
+                if agent.ended {
+                    present_ended(presentation.get_or_insert_with(SessionPresentation::default));
                 }
                 HubChatSession {
                     display_title: seat.map(|seat| seat.title.clone()).or(agent.name),
@@ -549,6 +557,31 @@ impl LayoutState {
     }
 }
 
+/// What the row of a [`ChatAgent::ended`] agent says: that it ended, with its
+/// turn unconfirmed. Its backend's records are newer than a screen that has
+/// not heard yet, so nothing that screen says of a running agent, or asks the
+/// person for one, stands beside it.
+fn present_ended(shown: &mut SessionPresentation) {
+    shown.display_state = Some("exited".to_owned());
+    shown.cloud_turn_unconfirmed = Some(true);
+    shown.approval = None;
+    shown.question = None;
+    shown.continues_at_ms = None;
+    shown.limit_resets_at_ms = None;
+    shown.resting_since_ms = None;
+    shown.working_since_ms = None;
+    shown.compacting_since_ms = None;
+    shown.progress_unconfirmed = None;
+    shown.program_report = None;
+    shown.waits_for_lead = None;
+    shown.held_reason = None;
+    shown.held_account = None;
+    shown.signed_out = None;
+    shown.switching_account = None;
+    shown.terminal_dialog = None;
+    shown.held_prompts = None;
+}
+
 /// The part of a row's presentation that holds with no screen to observe it:
 /// what the row is, where it sits and who manages it. The time a confirmed
 /// turn was quiet from stays true without a screen: the phone checks it against
@@ -588,8 +621,10 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
+        compacting_since_ms: _,
         progress_unconfirmed: _,
         program_report: _,
+        cloud_turn_unconfirmed: _,
         waits_for_lead: _,
         held_reason: _,
         held_account: _,
@@ -735,7 +770,8 @@ mod tests {
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
-                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
+                "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
+                "cloudTurnUnconfirmed": true,
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
@@ -743,6 +779,7 @@ mod tests {
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();
         assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["compactingSinceMs"], 84);
         assert_eq!(shown["progressUnconfirmed"], true);
         assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
@@ -773,6 +810,7 @@ mod tests {
                 provider_id: "codex".into(),
                 name: None,
                 rest: None,
+                ended: false,
             }],
             servers: vec![server("box-1", "build")],
             box_accounts: vec![HubBox::checked("box-1".into(), machine("me")).unwrap()],
@@ -959,6 +997,7 @@ mod tests {
             provider_id: "claude".to_string(),
             name: None,
             rest: None,
+            ended: false,
         };
         let mut seat = placement("Workspace", "dure", 0);
         seat.presentation = Some(SessionPresentation {

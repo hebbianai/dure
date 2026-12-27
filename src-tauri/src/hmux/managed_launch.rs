@@ -355,13 +355,10 @@ pub(super) fn validate_managed_provider_launch(
 
 #[cfg(test)]
 mod tests {
-    use super::{prepare_managed_create_request, validate_managed_provider_launch};
-    use crate::hmux::ManagedCreateLaunch;
-    use hmux_client::{
-        PermissionMode, ProviderStateEnvironment, TerminalDefaultColors, TerminalEnvironment,
-    };
+    use super::validate_managed_provider_launch;
+    use crate::test_environment::absolute;
+    use hmux_client::ProviderStateEnvironment;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::process::Command;
 
     #[test]
     fn managed_launch_accepts_structured_codex_state_and_rejects_command_mutation() {
@@ -369,11 +366,11 @@ mod tests {
             BTreeMap::from([
                 (
                     "CODEX_HOME".to_string(),
-                    "/tmp/hebbian/accounts/codex-crispy".to_string(),
+                    absolute("/tmp/hebbian/accounts/codex-crispy"),
                 ),
                 (
                     "CODEX_SQLITE_HOME".to_string(),
-                    "/tmp/canonical-codex".to_string(),
+                    absolute("/tmp/canonical-codex"),
                 ),
             ]),
             BTreeSet::from([
@@ -417,14 +414,21 @@ mod tests {
         assert!(error.starts_with("credential_generation_without_reference:"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn exact_resume_uses_the_repository_when_its_recorded_worktree_was_removed() {
         crate::disposable_launch_home::run("hmux::managed_launch::tests::exact_resume_child");
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "child entry point for the isolated managed resume fixture"]
     fn exact_resume_child() {
+        use super::prepare_managed_create_request;
+        use crate::hmux::ManagedCreateLaunch;
+        use hmux_client::{PermissionMode, TerminalDefaultColors, TerminalEnvironment};
+        use std::process::Command;
+
         let home = crate::disposable_launch_home::home();
         let repository = home.join("repo");
         assert!(Command::new("git")

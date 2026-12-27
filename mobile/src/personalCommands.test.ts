@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readHostAnswer, readHostReply } from "@/lib/team/client/contract";
+import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import vector from "../../crates/dure-hub-protocol/testdata/personal-v1.json";
 import { type PersonalCommand, type PersonalQuery, personalCommands, readPersonal } from "./personalCommands";
 
@@ -20,6 +21,10 @@ describe("personalCommands", () => {
 			id: "hub-1",
 			input: { boxId: vector.requests[0].box_id, query },
 		});
+
+		const naming: PersonalQuery = { read: "timeline", conversation: "cnv-0b", range: "latest", limit: 50, ...messageFeatures([MESSAGES_REPLACE]) };
+		expect(naming.reads).toHaveLength(1);
+		expect(vector.queries).toContainEqual(naming);
 
 		const command: PersonalCommand = {
 			do: "post",
@@ -49,7 +54,7 @@ describe("personalCommands", () => {
 			},
 		];
 		for (const command of answers) expect(vector.commands).toContainEqual(command);
-		expect(vector.catalog.personal).toEqual({ version: 1, answers: true });
+		expect(vector.catalog.personal).toEqual({ version: 1, answers: true, messagesReplaceV1: true });
 	});
 
 	it("reads the computer's document, its refusal, and why there is none", () => {

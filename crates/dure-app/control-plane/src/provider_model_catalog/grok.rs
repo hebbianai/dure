@@ -152,15 +152,19 @@ async fn probe_version(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
     apply_provider_environment(&mut command, environment);
     apply_environment(&mut command, home, path);
     command.arg("--version");
     person_launch::restore(command.as_std_mut());
 
-    let mut process = CatalogProcess(command.spawn().map_err(|_| VersionProbeFailure::Failed)?);
-    let stdout = process.0.stdout.take().ok_or(VersionProbeFailure::Failed)?;
+    let mut process =
+        CatalogProcess::spawn(&mut command).map_err(|_| VersionProbeFailure::Failed)?;
+    let stdout = process
+        .child
+        .stdout
+        .take()
+        .ok_or(VersionProbeFailure::Failed)?;
     let outcome = tokio::time::timeout(timeout, async {
         let mut bytes = Vec::new();
         stdout
@@ -172,7 +176,7 @@ async fn probe_version(
             return Err(VersionProbeFailure::Failed);
         }
         let status = process
-            .0
+            .child
             .wait()
             .await
             .map_err(|_| VersionProbeFailure::Failed)?;
@@ -218,7 +222,9 @@ pub(super) fn apply_environment(
         }
     }
     let (disable_key, disable_value) = grok_reader::DISABLE_AUTOUPDATER_ENV;
-    command.env("HOME", home).env(disable_key, disable_value);
+    command
+        .env(crate::person_home::VARIABLE, home)
+        .env(disable_key, disable_value);
     if let Some(path) = path {
         command.env("PATH", path);
     }

@@ -147,6 +147,8 @@ export const commonEnglishTranslations = {
 	"common.user": "User",
 	"common.waiting": "Waiting",
 	"common.windowOpenFailed": "Could not open the window: {error}",
+	"common.compacting": "Compacting",
+	"common.compactingConversation": "Compacting its conversation",
 	"common.working": "Working",
 	"common.workingFolder": "Working folder",
 	"common.worktree": "Worktree",

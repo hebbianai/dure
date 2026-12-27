@@ -20,10 +20,10 @@ use dure_app::{
     AgentTimelineStore,
 };
 use dure_app_sqlite::SqliteDomainStore;
+use dure_backend_client::local_stream::LocalStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, broadcast};
 use tokio::time::{Duration, Instant};
 
@@ -34,9 +34,10 @@ use crate::agent_conversation_api::{
     AgentConversationRuntimeRegistry, serve_subscription, write_subscription_event,
 };
 use crate::agent_conversation_outcome::{
-    ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
-    read_tail,
+    CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime,
+    cloud_turn_unconfirmed, latest_turn_completed, read_tail,
 };
+use crate::chat_limits::stopped_at_limit;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
@@ -45,12 +46,16 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
 /// waits on (`wait`), which a subscriber asks for among its required
 /// capabilities (#3475). Other subscribers get today's records.
 pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
+const COMPACTION_CAPABILITY: &str = "agent_conversation.activity.compaction.v1";
 /// The wait form whose records also say when the open request began, or the
 /// turn failed (`attentionSinceUnixMs`, #4149), asked for the same way.
 pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
 const WAIT_CODE_BYTES: usize = 128;
+/// How many of a conversation's newest rows say what it is doing: a cloud
+/// turn's loss is two, committed together.
+const ACTIVITY_ROWS: usize = 2;
 const TOPIC: &str = "agent_conversation.activity";
 const SNAPSHOT_PAGE: usize = 256;
 /// Bounds the snapshot frame. An Agent past it still appears with its next
@@ -95,6 +100,11 @@ pub(crate) struct AgentActivityV1 {
     /// since form, as it does `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
+    /// Start on the computer running the agent. The backend omits it after
+    /// 45 minutes even if compaction continues. Readers clamp elapsed time
+    /// at zero and never order by this observation.
+    #[serde(skip)]
+    pub(crate) compacting_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
@@ -124,6 +134,13 @@ pub(crate) struct AgentActivityV1 {
     /// changes nothing else announces nothing.
     #[serde(skip)]
     pub(crate) wait_kind: Option<&'static str>,
+    /// Whether Dure doesn't know how the Agent's last turn in a cloud ended
+    /// (`cloud_turn_unconfirmed`, #4607), where the reader asked for it
+    /// ([`ActivityFeed::open_with_cloud_turns`]), also once the Agent ended.
+    /// Only the phone hub's feed does: the app reads the same from the
+    /// conversation itself.
+    #[serde(skip)]
+    pub(crate) cloud_turn_unconfirmed: bool,
 }
 
 impl AgentActivityV1 {
@@ -188,6 +205,9 @@ pub(crate) struct ActivityFeed {
     /// The conversations that could not be read as they changed.
     unread: BTreeSet<AgentInteractionSessionIdV1>,
     coalesce: Duration,
+    /// Whether it reads the Agents' cloud turns
+    /// ([`AgentActivityV1::cloud_turn_unconfirmed`]).
+    cloud_turns: bool,
 }
 
 impl ActivityFeed {
@@ -209,6 +229,27 @@ impl ActivityFeed {
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
         coalesce: Duration,
     ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, false).await
+    }
+
+    /// [`Self::open_with`], also reading whether each Agent's last turn in a
+    /// cloud is unconfirmed.
+    pub(crate) async fn open_with_cloud_turns(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
+        Self::opened(store, runtimes, notifications, coalesce, true).await
+    }
+
+    async fn opened(
+        store: &SqliteDomainStore,
+        runtimes: Arc<AgentConversationRuntimeRegistry>,
+        notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        coalesce: Duration,
+        cloud_turns: bool,
+    ) -> Result<(Self, Vec<AgentActivityV1>), BackendDispatchError> {
         let mut feed = Self {
             notifications,
             runtimes,
@@ -217,6 +258,7 @@ impl ActivityFeed {
             complete: false,
             unread: BTreeSet::new(),
             coalesce,
+            cloud_turns,
         };
         let snapshot = feed.snapshot(store).await?;
         Ok((feed, snapshot))
@@ -253,7 +295,7 @@ impl ActivityFeed {
                 );
                 // An Agent that cannot be read now is left out, as if
                 // unobserved, and read again soon.
-                match observe(store, &self.runtimes, &binding.agent_id).await {
+                match self.observe(store, &binding.agent_id).await {
                     Ok(Some(activity)) => {
                         self.sent.insert(binding.agent_id.clone(), activity);
                     }
@@ -283,11 +325,33 @@ impl ActivityFeed {
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
-            let announced = if self.unread.is_empty() {
-                Some(self.notifications.recv().await)
+            // Only a visible compaction needs a deadline. Expire lost
+            // ends once, without asking any provider for a status update.
+            let now = unix_ms();
+            let expiry = compaction_delay(self.sent.values(), now);
+            if expiry == Some(Duration::ZERO) {
+                let mut changes = Vec::new();
+                for agent in self.sent.values_mut() {
+                    if agent
+                        .compacting_since_ms
+                        .is_some_and(|since| now.saturating_sub(since) >= MAX_COMPACTION_MS)
+                    {
+                        agent.compacting_since_ms = None;
+                        changes.push(agent.clone());
+                    }
+                }
+                return Ok(ActivityEvent::Changes {
+                    changes,
+                    removed: vec![],
+                });
+            }
+            let retry = (!self.unread.is_empty()).then_some(READ_AGAIN);
+            let announced = if let Some(delay) = expiry.into_iter().chain(retry).min() {
+                tokio::time::timeout(delay, self.notifications.recv())
+                    .await
+                    .ok()
             } else {
-                let announced = self.notifications.recv();
-                tokio::time::timeout(READ_AGAIN, announced).await.ok()
+                Some(self.notifications.recv().await)
             };
             match announced {
                 Some(Ok(notification)) => absorb(&mut changed, notification),
@@ -321,7 +385,7 @@ impl ActivityFeed {
                         continue;
                     }
                 };
-                match observe(store, &self.runtimes, &agent_id).await {
+                match self.observe(store, &agent_id).await {
                     Ok(Some(activity)) => {
                         if self.sent.get(&agent_id) != Some(&activity) {
                             self.sent.insert(agent_id, activity.clone());
@@ -342,6 +406,14 @@ impl ActivityFeed {
                 return Ok(ActivityEvent::Changes { changes, removed });
             }
         }
+    }
+
+    async fn observe(
+        &self,
+        store: &SqliteDomainStore,
+        agent_id: &AgentIdV1,
+    ) -> Result<Option<AgentActivityV1>, String> {
+        observe_with(store, &self.runtimes, agent_id, self.cloud_turns).await
     }
 
     async fn agent_of(
@@ -397,7 +469,23 @@ pub(crate) async fn observe(
     runtimes: &AgentConversationRuntimeRegistry,
     agent_id: &AgentIdV1,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
+    observe_with(store, runtimes, agent_id, false).await
+}
+
+/// [`observe`], reading with `cloud_turns` whether the last turn of an Agent
+/// in a cloud is unconfirmed too.
+async fn observe_with(
+    store: &SqliteDomainStore,
+    runtimes: &AgentConversationRuntimeRegistry,
+    agent_id: &AgentIdV1,
+    cloud_turns: bool,
+) -> Result<Option<AgentActivityV1>, String> {
+    let runtime = chat_runtime(store, agent_id).await?;
+    if !matches!(runtime, Some(ChatRuntime::Running(_))) {
+        let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
+        runtimes.note_limit_stop(agent_id, rests);
+    }
+    let (lifecycle, binding) = match runtime {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(
@@ -407,9 +495,28 @@ pub(crate) async fn observe(
         ) => (ActivityLifecycle::Exited, binding),
         None => return Ok(None),
     };
-    activity(store, runtimes, lifecycle, binding)
+    activity(store, runtimes, lifecycle, binding, cloud_turns)
         .await
         .map(Some)
+}
+
+const MAX_COMPACTION_MS: u64 = 45 * 60_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn compaction_delay<'a>(
+    agents: impl Iterator<Item = &'a AgentActivityV1>,
+    now: u64,
+) -> Option<Duration> {
+    let since = agents.filter_map(|a| a.compacting_since_ms).min()?;
+    Some(Duration::from_millis(
+        MAX_COMPACTION_MS.saturating_sub(now.saturating_sub(since)),
+    ))
 }
 
 async fn activity(
@@ -417,15 +524,35 @@ async fn activity(
     runtimes: &AgentConversationRuntimeRegistry,
     lifecycle: ActivityLifecycle,
     binding: AgentInteractionBindingV1,
+    cloud_turns: bool,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
+    // The one reading a conversation in a cloud needs more rows for. A start
+    // that can't be read now is no word that it runs here: as with any other
+    // read, what was told before stands, and it is read again soon.
+    let in_cloud = cloud_turns
+        && store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(unavailable)?;
+    let mut unconfirmed = false;
     let mut attention_since_ms = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
-        // A cloud turn's loss is two rows, committed together.
-        let page = read_tail(store, &binding, 2)
+        let limit = if in_cloud {
+            CLOUD_TURN_ROWS
+        } else {
+            ACTIVITY_ROWS
+        };
+        let mut page = read_tail(store, &binding, limit)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        runtimes.note_limit_stop(&binding.agent_id, stopped_at_limit(&page));
+        if in_cloud {
+            unconfirmed = cloud_turn_unconfirmed(&page, true);
+            let older = page.rows.len().saturating_sub(ACTIVITY_ROWS);
+            page.rows.drain(..older);
+        }
         let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
@@ -454,6 +581,11 @@ async fn activity(
             outcome.activity.person_wait,
         )
     } else {
+        if in_cloud {
+            unconfirmed = ended_cloud_turn_unconfirmed(store, &binding)
+                .await
+                .map_err(unavailable)?;
+        }
         (false, ConversationAttention::None, None, None)
     };
     let reason_check = wait.as_ref().and_then(|wait| wait.check);
@@ -463,6 +595,15 @@ async fn activity(
         .await
         .map_err(unavailable)?
         .unwrap_or(0);
+    let compacting_since_ms = if working && attention == ConversationAttention::None {
+        runtimes
+            .for_stop(&binding)
+            .ok()
+            .and_then(|commands| commands.compacting_since_ms())
+            .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS)
+    } else {
+        None
+    };
     Ok(AgentActivityV1 {
         agent_id: binding.agent_id,
         interaction_session_id: binding.interaction_session_id,
@@ -475,6 +616,7 @@ async fn activity(
         },
         attention: attention.as_str(),
         attention_id,
+        compacting_since_ms,
         attention_since_ms,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
@@ -482,7 +624,26 @@ async fn activity(
         reason_code: wait.map(|wait| wait.reason_code),
         reason_check,
         wait_kind,
+        cloud_turn_unconfirmed: unconfirmed,
     })
+}
+
+/// Whether the last cloud turn of an Agent that no runtime runs is
+/// unconfirmed. Read from the conversation as it is bound now, as the desktop
+/// reads it: what ended the Agent may have moved it to another runtime.
+pub(crate) async fn ended_cloud_turn_unconfirmed(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+) -> Result<bool, dure_app::DomainStoreErrorV1> {
+    let Some(bound) = store
+        .agent_interaction(&binding.interaction_session_id)
+        .await?
+    else {
+        return Ok(false);
+    };
+    Ok(read_tail(store, &bound, CLOUD_TURN_ROWS)
+        .await?
+        .is_some_and(|page| cloud_turn_unconfirmed(&page, true)))
 }
 
 #[derive(Deserialize)]
@@ -498,12 +659,15 @@ enum Form {
     Plain,
     Wait,
     Since,
+    Compaction,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(SINCE_CAPABILITY) {
+        if asks(COMPACTION_CAPABILITY) {
+            Self::Compaction
+        } else if asks(SINCE_CAPABILITY) {
             Self::Since
         } else if asks(WAIT_CAPABILITY) {
             Self::Wait
@@ -515,7 +679,7 @@ impl Form {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     let form = Form::asked(&request.expected.required_capabilities);
@@ -547,7 +711,7 @@ pub(super) async fn handle_subscription(
 
 async fn stream(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     mut feed: ActivityFeed,
     form: Form,
@@ -599,6 +763,11 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// open request began (#4149), or the turn failed (#4550).
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
+    if form >= Form::Compaction
+        && let Some(since) = agent.compacting_since_ms
+    {
+        record["compactingSinceUnixMs"] = json!(since);
+    }
     if form >= Form::Since
         && let Some(since) = agent.attention_since_ms
     {
@@ -640,12 +809,14 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: None,
             reason_check: None,
             wait_kind: None,
+            cloud_turn_unconfirmed: false,
         };
         assert_eq!(
             event_body(
@@ -697,12 +868,14 @@ mod tests {
             attention: "error",
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some("managed_provider_credential_stale".into()),
             reason_check: None,
             wait_kind: Some("login"),
+            cloud_turn_unconfirmed: false,
         };
         let body = event_body(
             "request-1",
@@ -744,12 +917,14 @@ mod tests {
             attention: "error",
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
             reason_code: Some(code.into()),
             reason_check: check,
             wait_kind,
+            cloud_turn_unconfirmed: false,
         };
         let sent = |agent: AgentActivityV1| {
             event_body(
@@ -846,12 +1021,15 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
             reason_code: Some("managed_provider_stop_failed".into()),
             reason_check: None,
             wait_kind: Some("resume"),
+            // The app reads this from the conversation: no form sends it.
+            cloud_turn_unconfirmed: true,
         };
         let form = |capabilities: &[&str]| {
             Form::asked(&capabilities.iter().map(|&it| it.into()).collect::<Vec<_>>())
@@ -862,12 +1040,43 @@ mod tests {
         );
         assert_eq!(asked["attentionSinceUnixMs"], json!(1_700_000_000_000_u64));
         assert_eq!(asked["wait"]["kind"], "resume");
+        assert!(!asked.to_string().contains("nconfirmed"), "{asked}");
         for less in [form(&[WAIT_CAPABILITY]), form(&[])] {
             let told = record(&asking, less);
             assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
         }
+        let working = AgentActivityV1 {
+            activity: "working",
+            attention: "none",
+            attention_id: None,
+            attention_since_ms: None,
+            compacting_since_ms: Some(1234),
+            ..asking.clone()
+        };
+        assert_eq!(
+            record(
+                &working,
+                form(&["agent_conversation.activity.compaction.v1"])
+            )["compactingSinceUnixMs"],
+            1234
+        );
+        assert!(
+            record(&working, Form::Since)
+                .get("compactingSinceUnixMs")
+                .is_none()
+        );
+        assert_eq!(
+            compaction_delay([&working].into_iter(), 1234),
+            Some(Duration::from_secs(45 * 60))
+        );
+        let ordinary = AgentActivityV1 {
+            compacting_since_ms: None,
+            ..working.clone()
+        };
+        assert_eq!(compaction_delay([&ordinary].into_iter(), 1234), None);
         let settled = AgentActivityV1 {
             attention_since_ms: None,
+            compacting_since_ms: None,
             ..asking
         };
         let told = record(&settled, Form::Since);

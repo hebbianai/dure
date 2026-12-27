@@ -3,20 +3,19 @@ mod deliver_input;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
     AgentInteractionSessionIdV1, AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1,
     AgentProviderRuntimeFenceV1, AgentQueuedInputRouteV1, AgentStartTurnIntentV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, AgentTurnEffectReceiptV1,
-    DomainStoreErrorV1, OperationIdV1,
+    AgentTimelineFailureV1, AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore,
+    AgentTurnEffectReceiptV1, DomainStoreErrorV1, OperationIdV1,
 };
+use dure_backend_client::local_stream::{LocalStream, LocalWriteHalf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Notify, OwnedSemaphorePermit, broadcast};
 use tokio::time::timeout;
 
@@ -256,6 +255,9 @@ pub struct AgentConversationRuntimeRegistry {
     /// reattach on its own login, or that only a person can start again,
     /// until a runtime registers for it (#2662).
     reattach_failures: ReattachFailures,
+    /// The Agents a usage limit stopped, as the activity feed last read each,
+    /// so that only their conversations are read for when it resets (#4588).
+    stopped_at_limit: Mutex<BTreeSet<AgentIdV1>>,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -373,6 +375,27 @@ impl AgentConversationRuntimeRegistry {
         binding: &AgentInteractionBindingV1,
     ) -> Option<ReattachFailure> {
         self.reattach_failures.of(binding)
+    }
+
+    /// What a reading of the Agent's conversation found: whether it stands
+    /// still on a turn a usage limit stopped (`chat_limits`).
+    pub(crate) fn note_limit_stop(&self, agent_id: &AgentIdV1, stopped: bool) {
+        let mut agents = self
+            .stopped_at_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !stopped {
+            agents.remove(agent_id);
+        } else if !agents.contains(agent_id) {
+            agents.insert(agent_id.clone());
+        }
+    }
+
+    /// The Agents whose last reading stood still on such a turn.
+    pub(crate) fn stopped_at_limit(&self) -> Vec<AgentIdV1> {
+        let agents = self.stopped_at_limit.lock();
+        let agents = agents.unwrap_or_else(PoisonError::into_inner);
+        agents.iter().cloned().collect()
     }
 
     /// The Agents whose login failure or park a registration cleared since the last
@@ -1153,7 +1176,7 @@ where
     }
 
     /// The turn the conversation runs now on `intent`'s runtime, if any.
-    async fn running_turn(
+    pub(crate) async fn running_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
     ) -> Result<Option<dure_app::AgentTurnIdV1>, AgentConversationApiErrorV1> {
@@ -1391,7 +1414,7 @@ where
     }
 }
 
-async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
+async fn write_persistent_frame(stream: &mut LocalStream, value: &Value) -> io::Result<()> {
     let mut source = serde_json::to_vec(value)?;
     if source.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(io::Error::new(
@@ -1410,7 +1433,7 @@ async fn write_persistent_frame(stream: &mut UnixStream, value: &Value) -> io::R
 
 /// Writes one subscription event in the backend's event envelope.
 pub(crate) async fn write_subscription_event(
-    writer: &mut OwnedWriteHalf,
+    writer: &mut LocalWriteHalf,
     state: &ServiceState,
     event: Value,
 ) -> io::Result<()> {
@@ -1439,7 +1462,7 @@ pub(crate) async fn write_subscription_event(
 
 async fn stream_subscription(
     state: Arc<ServiceState>,
-    stream: UnixStream,
+    stream: LocalStream,
     request_id: String,
     mut subscription: AgentConversationSubscriptionV1,
     _subscription_permit: OwnedSemaphorePermit,
@@ -1474,8 +1497,10 @@ async fn stream_subscription(
 
 // The page and binding have strict schemas shared by older clients. Keep
 // these optional hints beside the read, outside both contracts: where the
-// conversation runs, and that its turn can't be stopped
-// ([`AgentConversationApi::stops`]). A client offers Stop without the hint.
+// conversation runs, that its turn can't be stopped
+// ([`AgentConversationApi::stops`]), and the login the latest failure is
+// about when moving to another account answers it. A client offers Stop
+// without the hint, and takes a failure for the login it first saw it on.
 pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
@@ -1497,12 +1522,35 @@ pub(crate) async fn project_hints(
     if !state.agent_conversations.stops(&binding, in_cloud) {
         result["stops"] = json!(false);
     }
+    let failure = result
+        .pointer("/read/page/latestFailure")
+        .and_then(|failure| AgentTimelineFailureV1::deserialize(failure).ok())
+        .filter(|failure| failure.reason.account_recovery_cause().is_some());
+    if let Some(failure) = failure {
+        match state
+            .store
+            .agent_login_at(&binding.agent_id, failure.created_at_ms)
+            .await
+        {
+            Ok(Some((provider_id, login))) => {
+                result["failedOn"] = json!({
+                    "providerId": provider_id,
+                    "credentialReferenceId": login.reference_id(),
+                });
+            }
+            Ok(None) => {}
+            // The conversation reads without it.
+            Err(error) => {
+                tracing::warn!(%error, "Could not read the login a failed turn ran on");
+            }
+        }
+    }
     Ok(())
 }
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     let form = ReadForm::of(&request.expected.required_capabilities);
@@ -1534,7 +1582,7 @@ pub(super) async fn handle_subscription(
 /// its result and the state `stream` serves events from.
 pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
     state: Arc<ServiceState>,
-    mut reader: BufReader<UnixStream>,
+    mut reader: BufReader<LocalStream>,
     request: BackendRequest,
     open: Open,
     stream: Stream,
@@ -1542,7 +1590,7 @@ pub(super) async fn serve_subscription<T, Open, Opened, Stream, Streamed>(
 where
     Open: FnOnce(Arc<ServiceState>, Value) -> Opened,
     Opened: Future<Output = Result<(Value, T), BackendDispatchError>>,
-    Stream: FnOnce(Arc<ServiceState>, UnixStream, String, T, OwnedSemaphorePermit) -> Streamed,
+    Stream: FnOnce(Arc<ServiceState>, LocalStream, String, T, OwnedSemaphorePermit) -> Streamed,
     Streamed: Future<Output = io::Result<()>>,
 {
     let request_id = request.request_id.clone();
@@ -1638,7 +1686,7 @@ mod tests {
 
     #[tokio::test]
     async fn subscription_initial_snapshot_can_exceed_the_request_frame_limit() {
-        let (writer, reader) = UnixStream::pair().unwrap();
+        let (writer, reader) = LocalStream::pair().unwrap();
         let response = json!({
             "schemaVersion": 1,
             "kind": BACKEND_RESPONSE_KIND,

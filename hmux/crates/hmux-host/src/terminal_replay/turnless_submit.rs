@@ -282,6 +282,9 @@ impl TerminalReplay {
     /// empty, or one that answered a dialog once a turn it began had to be
     /// reported.
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
+        if self.compacting_since().is_some() {
+            return;
+        }
         if let Some(SubmitNote {
             standing: Standing::InDialog {
                 left_at: Some(left_at),

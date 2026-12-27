@@ -74,7 +74,10 @@ impl AppInstance {
         }
         match FileExt::try_lock_exclusive(&lock) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            // What a lock another process holds answers differs by system.
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                return Ok(None)
+            }
             Err(error) => return Err(error),
         }
         // During rollout a pre-lock app may already own server.json. A live or

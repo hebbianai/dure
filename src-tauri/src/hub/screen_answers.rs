@@ -13,10 +13,10 @@ use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
 use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::{chats, folder_questions, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +54,7 @@ impl Answers for ScreenAnswers {
             wire::CHAT_WATCH,
             wire::SERVER_MESSAGES,
             wire::SERVER_MESSAGES_WATCH,
+            wire::SERVER_MESSAGES_READS,
             wire::SSH_KEY_ANSWER,
             wire::FOLDER_ANSWER,
         ]
@@ -61,7 +62,7 @@ impl Answers for ScreenAnswers {
         .into()
     }
 
-    fn answer(&self, serves: &str, stream: UnixStream) {
+    fn answer(&self, serves: &str, stream: LinkStream) {
         match serves {
             wire::REMOTE_ATTACH => {
                 remote_boxes::answer_attach(stream, |host_id, writable, within, permission| {
@@ -115,13 +116,14 @@ impl Answers for ScreenAnswers {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
     use dure_phone_hub::layout::SidebarLayout;
     use serde_json::{json, Value};
     use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
     use std::process::Command;
     use std::time::Instant;
 

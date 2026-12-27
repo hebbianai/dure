@@ -1,16 +1,11 @@
 use super::*;
 use std::cell::Cell;
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
 use tempfile::TempDir;
 
 fn fixture() -> (TempDir, PathBuf) {
     let temporary = tempfile::tempdir().expect("tempdir");
     let control_root = temporary.path().join("channel");
-    DirBuilder::new()
-        .mode(0o700)
-        .create(&control_root)
-        .expect("control root");
+    create_private_directory(&control_root).expect("control root");
     (temporary, control_root)
 }
 
@@ -24,7 +19,7 @@ fn target_and_plan(
 ) -> (ResolvedPluginPermissionTarget, PluginPermissionPlanV2) {
     let plugin_id = PluginIdV2::new("dure.beads").unwrap();
     let target = state.resolve_target(workspace, &plugin_id).unwrap();
-    let plan = crate::plugin_catalog::bundled_permission_plan(
+    let plan = crate::plugin_catalog::fixture_bundled_permission_plan(
         &plugin_id,
         target.workspace().identity().clone(),
     )
@@ -61,12 +56,8 @@ fn encode_compact_values(
 
 fn overwrite_canonical_journal(state: &DurePluginPermissionState, bytes: &[u8]) {
     let path = state.store.directory.join(JOURNAL_FILE);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&path)
-        .unwrap();
+    let mut file =
+        open_without_following(&path, OpenOptions::new().write(true).truncate(true)).unwrap();
     file.write_all(bytes).unwrap();
     file.sync_all().unwrap();
     sync_directory(&state.store.directory).unwrap();

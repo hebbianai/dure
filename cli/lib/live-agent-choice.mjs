@@ -4,19 +4,12 @@ import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentMayRunOn, matchingAgents, severalMeanings } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import {
   ambiguousSelectionText, calledNow, goesBy, isGone, listRunRecords, listedAgentsAmbiguity, placeRuns, runtimeReader, runtimeStateLabel, severalAgents,
   uncheckedName,
 } from "./run-agent-selection.mjs";
 import { runsNow, withSessions } from "./running-agents.mjs";
-
-/** The word an Agent of the app's list goes by in `selector`: the selector, or
- * what follows its project; null when the list selected it by an ID or pane. */
-function listedWord(agent, selector) {
-  const listed = { name: agent.name, givenName: agentDisplayName(agent) };
-  const inProject = selector.startsWith(`${agent.project}/`) ? selector.slice(agent.project.length + 1) : null;
-  return [selector, inProject].find((word) => word && goesBy(listed, word)) ?? null;
-}
 
 /** The listed `agents` of one backend and the other Agents its Run records
  * have by `word`, placed, with `listed` on the first. Without a word that can
@@ -59,11 +52,22 @@ async function liveCandidates(agents, word, scope, alone) {
 export async function chooseLiveAgent({ selector, registry, callerSessionId, retry, strict = false, listedOnly = false,
   reaches = (backend) => backend.profile.transport?.kind !== "ssh",
   backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
-  const agents = matchingAgents(registry, selector, { callerSessionId });
+  const now = await listedNow({ registry, selector, backendOf, requestBackend });
+  const agents = matchingAgents(now, selector, { callerSessionId });
   if (agents.length === 0) return {};
-  const word = listedOnly || [agents[0].id, agents[0].sessionId].includes(selector) ? null : listedWord(agents[0], selector);
+  const matchedWord = listedWord(agents[0], selector);
+  const word = listedOnly ? null : matchedWord;
   const alone = agents.length === 1;
-  if (alone && !word) return { agent: agents[0] };
+  const confirmName = (chosen) => {
+    const byName = strict ? listedWord(chosen, selector) : null;
+    if (!byName) return null;
+    const unconfirmed = unconfirmedNameBackend(now, { agent: chosen });
+    return unconfirmed ? uncheckedName(chosen, byName, retry, unconfirmed.backend) : null;
+  };
+  if (alone && !word) {
+    const refused = confirmName(agents[0]);
+    return refused ? { error: refused } : { agent: agents[0] };
+  }
   const groups = new Map();
   const unplaced = [];
   let unread = false;
@@ -102,8 +106,11 @@ export async function chooseLiveAgent({ selector, registry, callerSessionId, ret
   }
   const left = listed.length ? agents.filter((agent) => listed.some(({ entry }) => entry.listed === agent)) : agents;
   if (strict && unseen && placed.length > 1 && left.length === 1) return { error: uncheckedName(left[0], word ?? selector, retry) };
-  if (left.length === 1) return { agent: left[0] };
-  return { error: await listedAgentsAmbiguity({ selector, registry, agents: left, placed, retry, backendOf, requestBackend }) };
+  if (left.length === 1) {
+    const refused = confirmName(left[0]);
+    return refused ? { error: refused } : { agent: left[0] };
+  }
+  return { error: await listedAgentsAmbiguity({ selector, registry: now, agents: left, placed, retry, backendOf, requestBackend }) };
 }
 
 /** The registered Agent that a word this process gives to `dure <command>`

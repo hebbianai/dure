@@ -13,6 +13,9 @@ const {
 	hubConnectionOn,
 	hubPushService,
 	hubRemovals,
+	mobilePairingAccess,
+	mobilePairingSetAccess,
+	onMobilePairingAccess,
 	mobilePairingSupportsHostIds,
 	mobilePairingNetworks,
 	mobilePairingQr,
@@ -32,6 +35,9 @@ const {
 				redeemable_for_ms: null as number | null,
 			}),
 		),
+		mobilePairingAccess: vi.fn(async () => [] as PhoneAccess[]),
+		mobilePairingSetAccess: vi.fn<() => Promise<string>>(),
+		onMobilePairingAccess: vi.fn(async (_read: () => void) => () => {}),
 		mobilePairingSupportsHostIds: vi.fn(async () => true),
 		mobilePairingNetworks: vi.fn(async () => [
 			{ address: "100.64.1.2", interface: "utun3", tailnet: true },
@@ -57,6 +63,9 @@ vi.mock("@/lib/ipc", () => ({
 	hubConnectionOn,
 	hubPushService,
 	hubRemovals,
+	mobilePairingAccess,
+	mobilePairingSetAccess,
+	onMobilePairingAccess,
 	mobilePairingSupportsHostIds,
 	mobilePairingNetworks,
 	mobilePairingQr,
@@ -72,7 +81,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import type { HubHostState } from "@/lib/hub/hostState";
-import type { PairedDevice, PushServiceInUse } from "@/lib/ipc";
+import type { PhoneAccess, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { t } from "@/lib/i18n";
 import { settingsEnglishTranslations as english } from "@/locales/en/settings";
 import { useStore } from "@/store";
@@ -87,6 +96,9 @@ afterEach(() => {
 	hubPairingOffer.mockReset();
 	mobilePairingQr.mockReset();
 	mobilePairingSupportsHostIds.mockReset();
+	mobilePairingAccess.mockReset();
+	mobilePairingSetAccess.mockReset();
+	onMobilePairingAccess.mockReset();
 	hubDevices.mockReset();
 	hubDevices.mockResolvedValue([]);
 	hubHostAct.mockReset();
@@ -96,6 +108,225 @@ afterEach(() => {
 	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
 	hubPushService.mockResolvedValue({ kind: "official" });
+});
+
+describe("Direct server access for a paired phone", () => {
+	const hosts = ["build", "studio", "archive"].map((id) => ({
+		id, name: id === "archive" ? "Archive" : "Lab", host: `${id}.example`,
+		user: "dev", port: 22, auth: "auto" as const,
+	}));
+	const listed = (enabled: string[]) => [{
+		deviceId: "one",
+		hosts: hosts.map(({ id }) => ({
+			id, installed: enabled.includes(id), unconfirmed: false, unmanaged: false,
+		})),
+	}];
+	const open = (servers = hosts) => {
+		useStore.setState({ sshHosts: servers });
+		hubDevices.mockResolvedValue([{ device_id: "one", label: "Pixel" }]);
+		render(<MobileConnectivityPage />);
+	};
+	const reply = () => {
+		let resolve!: (value: string) => void;
+		const promise = new Promise<string>((finish) => { resolve = finish; });
+		return { promise, resolve };
+	};
+	const build = () => screen.findByRole("switch", { name: "Lab dev@build.example" });
+
+	it("reads once, keeps the old switch while removing and retries only that server", async () => {
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		const pending = reply();
+		mobilePairingSetAccess.mockReturnValueOnce(pending.promise);
+		open();
+		const toggle = await build();
+		expect(screen.getByText(t("settings.mobile.pair.servers"))).toBeTruthy();
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		expect(screen.getByRole("switch", { name: "Archive" }).getAttribute("aria-checked")).toBe("false");
+		expect(mobilePairingAccess).toHaveBeenCalledTimes(1);
+		expect(mobilePairingSetAccess).not.toHaveBeenCalled();
+		fireEvent.click(toggle);
+		expect(screen.getByText(t("settings.mobile.access.removing"))).toBeTruthy();
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		expect(toggle.getAttribute("aria-disabled")).toBe("true");
+		expect((toggle as HTMLButtonElement).disabled).toBe(false);
+		fireEvent.click(toggle);
+		expect(mobilePairingSetAccess).toHaveBeenCalledTimes(1);
+		await act(async () => pending.resolve("unreachable"));
+		expect(screen.getByText(t("settings.mobile.access.unreachable"))).toBeTruthy();
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		mobilePairingSetAccess.mockResolvedValueOnce("removed");
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+		expect(mobilePairingSetAccess.mock.calls).toEqual([["one", "build", false], ["one", "build", false]]);
+		expect(screen.queryByText(t("settings.mobile.access.unreachable"))).toBeNull();
+		expect(hubPairingOffer).not.toHaveBeenCalled();
+	});
+
+	it("does not show a grant until confirmed and follows another window", async () => {
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		const pending = reply();
+		mobilePairingSetAccess.mockReturnValueOnce(pending.promise);
+		open();
+		const toggle = await build();
+		fireEvent.click(toggle);
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+		expect(screen.getByText(t("settings.mobile.access.adding"))).toBeTruthy();
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		await act(async () => pending.resolve("added"));
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		expect(mobilePairingSetAccess).toHaveBeenCalledWith("one", "build", true);
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		await act(async () => onMobilePairingAccess.mock.calls[0][0]());
+		expect(toggle.getAttribute("aria-checked")).toBe("false");
+	});
+
+	it.each([
+		["updateRequired", "settings.mobile.access.updateServer"],
+		["unmanaged", "settings.mobile.access.unmanaged"],
+	] as const)("keeps access visible after %s", async (result, message) => {
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		mobilePairingSetAccess.mockResolvedValue(result);
+		open();
+		fireEvent.click(await build());
+		await screen.findByText(t(message));
+		const toggle = await build();
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		expect(toggle.getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(toggle);
+		expect(mobilePairingSetAccess).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		expect(mobilePairingSetAccess).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		[true, "settings.mobile.access.earlierRights"],
+		[false, "settings.mobile.access.connections"],
+	] as const)("says what an open connection keeps after switching to %s", async (enabled, message) => {
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? [] : ["build"]));
+		mobilePairingSetAccess.mockResolvedValue("connectionsPending");
+		open();
+		const toggle = await build();
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? ["build"] : []));
+		fireEvent.click(toggle);
+		await screen.findByText(t(message));
+		expect(toggle.getAttribute("aria-checked")).toBe(String(enabled));
+		// Another window switches it back: the sentence was about this change.
+		mobilePairingAccess.mockResolvedValue(listed(enabled ? [] : ["build"]));
+		await act(async () => onMobilePairingAccess.mock.calls[0][0]());
+		await waitFor(() => expect(screen.queryByText(t(message))).toBeNull());
+		expect(screen.queryByText(t("settings.mobile.access.connections"))).toBeNull();
+	});
+
+	it("says both that a key was added by hand and what the open connection keeps", async () => {
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		mobilePairingSetAccess.mockResolvedValue("connectionsPending");
+		open();
+		const toggle = await build();
+		const records = listed(["build"]);
+		records[0].hosts[0].unmanaged = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		fireEvent.click(toggle);
+		const said = await screen.findByText(new RegExp(t("settings.mobile.access.earlierRights")));
+		expect(said.textContent).toContain(t("settings.mobile.access.unmanaged"));
+	});
+
+	it("names a local runtime that needs updating without guessing any switch", async () => {
+		mobilePairingAccess.mockRejectedValue("hmux_pairing_update_required");
+		open();
+		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(screen.queryByRole("switch")).toBeNull();
+	});
+
+	it("drops a failed retry once another window has made that change", async () => {
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		mobilePairingSetAccess.mockResolvedValue("unreachable");
+		open();
+		fireEvent.click(await build());
+		await screen.findByRole("button", { name: t("common.retry") });
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		await act(async () => onMobilePairingAccess.mock.calls[0][0]());
+		expect((await build()).getAttribute("aria-checked")).toBe("false");
+		expect(screen.queryByRole("button", { name: t("common.retry") })).toBeNull();
+	});
+
+	it.each([false, true])("offers removal of an uncertain key on reload with last state %s", async (installed) => {
+		const records = listed(installed ? ["build"] : []);
+		records[0].hosts[0].unconfirmed = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		open();
+		const toggle = await build();
+		const row = within(toggle.closest("li")!);
+		expect(toggle.getAttribute("aria-checked")).toBe("true");
+		expect(row.getByText(t("settings.mobile.access.mayRemain"))).toBeTruthy();
+		// Remove already tries a removal again; only an unfinished On needs both.
+		expect(row.queryByRole("button", { name: t("common.retry") }) === null).toBe(installed);
+		const remove = row.getByRole("button", { name: t("settings.mobile.access.remove") });
+		mobilePairingSetAccess.mockResolvedValue("removed");
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		fireEvent.click(remove);
+		await waitFor(() => expect(row.queryByRole("button", { name: t("settings.mobile.access.remove") })).toBeNull());
+		expect(mobilePairingSetAccess.mock.calls).toEqual([["one", "build", false]]);
+	});
+
+	it("keeps focus on the switch and returns retry focus to it when the retry succeeds", async () => {
+		mobilePairingAccess.mockResolvedValue(listed(["build"]));
+		const first = reply();
+		const second = reply();
+		mobilePairingSetAccess.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+		open();
+		const toggle = await build();
+		toggle.focus();
+		fireEvent.click(toggle);
+		expect(document.activeElement).toBe(toggle);
+		await act(async () => first.resolve("unreachable"));
+		expect(document.activeElement).toBe(toggle);
+		const retry = screen.getByRole("button", { name: t("common.retry") });
+		retry.focus();
+		fireEvent.click(retry);
+		expect([toggle, retry]).toContain(document.activeElement);
+		mobilePairingAccess.mockResolvedValue(listed([]));
+		await act(async () => second.resolve("removed"));
+		expect(document.activeElement).toBe(toggle);
+	});
+
+	it("shows a personal key notice from the pairing record without moving the switch", async () => {
+		const records = listed(["build"]);
+		records[0].hosts[0].unmanaged = true;
+		mobilePairingAccess.mockResolvedValue(records);
+		open();
+		expect((await build()).getAttribute("aria-checked")).toBe("true");
+		expect(screen.getByText(t("settings.mobile.access.unmanaged"))).toBeTruthy();
+	});
+
+	it.each([
+		["identityChanged", "settings.mobile.access.identityChanged", true, true, false],
+		["notSent", "settings.mobile.access.notSent", false, false, true],
+		// The key may be there, so the phone may get in.
+		["unreachable", "settings.mobile.access.unconfirmed", false, true, true],
+	] as const)("explains %s and shows On whenever the key may be there", async (outcome, message, installed, on, retry) => {
+		mobilePairingAccess.mockResolvedValue(listed(installed ? ["build"] : []));
+		mobilePairingSetAccess.mockResolvedValue(outcome);
+		open();
+		const toggle = await build();
+		fireEvent.click(toggle);
+		await screen.findByText(t(message));
+		expect(toggle.getAttribute("aria-checked")).toBe(String(on));
+		expect(screen.queryAllByRole("button", { name: t("common.retry") })).toHaveLength(retry ? 1 : 0);
+	});
+
+	it("directs the owner of a reinstalled server to pair again", () => {
+		expect(english["settings.mobile.access.identityChanged"]).toBe(
+			"This server's identity changed. If you reinstalled it, pair this phone again.",
+		);
+	});
+
+	it("does not ask for keys without servers", async () => {
+		open([]);
+		await screen.findByText("Pixel");
+		expect(mobilePairingAccess).not.toHaveBeenCalled();
+		expect(screen.queryByRole("switch")).toBeNull();
+	});
 });
 
 describe("SSH servers for the next phone", () => {
@@ -168,6 +399,7 @@ describe("SSH servers for the next phone", () => {
 			expect((input as HTMLInputElement).checked).toBe(false);
 		}
 		expect(all.indeterminate).toBe(false);
+		expect(screen.getByText(t("settings.mobile.pair.noneSelected"))).toBeTruthy();
 		fireEvent.click(button);
 		await code();
 		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
@@ -513,7 +745,7 @@ describe("SSH servers for the next phone", () => {
 			"This works even when this computer is off. Your phone gets its own SSH key on each one.",
 		);
 		expect(english["settings.mobile.pair.desc"]).toBe(
-			"Once paired, everything from this computer's local sessions to its SSH sessions opens on the phone.",
+			"Once paired, your local and SSH sessions open on the phone.",
 		);
 		expect(english["settings.mobile.pair.updateRuntime"]).toContain(english["settings.nav.storage"]);
 	});
@@ -556,6 +788,8 @@ describe("SSH servers for the next phone", () => {
 		fireEvent.click(box("Full Host"));
 		fireEvent.click(button);
 		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(screen.getByText("3/3")).toBeTruthy();
+		expect(screen.getByRole("heading", { name: t("settings.mobile.pair.heading") })).toBeTruthy();
 		expect(screen.queryByRole("button", { name: t("settings.mobile.pair.regenerate") })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: t("settings.nav.storage") }));
 		expect(onShowUpdates).toHaveBeenCalledTimes(1);
