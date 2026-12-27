@@ -12,6 +12,12 @@ const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 });
 
 describe("agentNow", () => {
+	it("dates a manual compaction without inventing a turn", () => {
+		const runtime = { ...running(undefined), activity: "waiting" as const, compactingSinceUnixMs: 123 };
+		expect(agentNow("waiting", { runtime })).toEqual({ kind: "responding", display: "working", compactingSinceMs: 123 });
+		expect(agentNow("waiting", { runtime, observed: false })).toBeUndefined();
+	});
+
 	it("says an agent works or connects, as its mark names it, since the person's message waits for its answer", () => {
 		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
 		expect(agentNow("connecting")).toEqual({ kind: "responding", display: "connecting" });

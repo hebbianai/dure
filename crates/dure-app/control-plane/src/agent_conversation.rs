@@ -142,6 +142,31 @@ pub enum ReservedInput {
     Queued,
 }
 
+/// An in-memory clock for providers that announce only the edges. A
+/// repeated start (or another read of Pi's busy state) keeps the same age.
+#[derive(Default)]
+pub(crate) struct CompactionClock(std::sync::atomic::AtomicU64);
+
+impl CompactionClock {
+    pub(crate) fn observe(&self, compacting: bool) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !compacting {
+            return self.0.swap(0, Relaxed) != 0;
+        }
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return false;
+        };
+        self.0
+            .compare_exchange(0, now.as_millis() as u64, Relaxed, Relaxed)
+            .is_ok()
+    }
+
+    pub(crate) fn since(&self) -> Option<u64> {
+        let since = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        (since != 0).then_some(since)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum TurnCommand {
     Start(ReservedInput),
@@ -184,6 +209,11 @@ impl TurnReplies {
 /// direction through `commit_provider_event`; the common service never branches
 /// on provider identity.
 pub trait AgentProviderCommands: Send + Sync {
+    /// Live activity only. Never creates or completes a timeline turn.
+    fn compacting_since_ms(&self) -> Option<u64> {
+        None
+    }
+
     fn turn_replies(&self) -> Option<(&TurnReplies, std::time::Duration)> {
         None
     }

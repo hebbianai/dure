@@ -315,7 +315,7 @@ fn without_spaces(text: &str) -> String {
     text.split(' ').collect()
 }
 
-fn text_of(cells: &[RowCell]) -> String {
+pub(super) fn text_of(cells: &[RowCell]) -> String {
     cells
         .iter()
         .map(|cell| match cell {

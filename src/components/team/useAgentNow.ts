@@ -2,9 +2,11 @@
 // holds it: the one place the line under its last message reads the store.
 import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useAgentRecovery } from "@/components/agents/useAgentRowFacts";
-import { agentIndexOf } from "@/components/agents/useAgentIndex";
+import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -15,9 +17,36 @@ import type { TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
-import { type AgentNow, agentNow, type AgentStop, reportedError, workedFor } from "@/lib/work/agentNow";
+import { type AgentNow, agentNow, type AgentStop, hostCompactingSince, reportedError, workedFor } from "@/lib/work/agentNow";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+/** A Chat's line and its waiting messages read the same live session. */
+export function useChatCompaction(binding: { agentId: string; interactionSessionId: string }) {
+	const agent = useIndexedAgent(binding.agentId);
+	const sinceMs = useAgentCompactingSince(agent, binding.interactionSessionId);
+	const title = useAgentTitle(sinceMs === undefined ? undefined : agent);
+	return sinceMs === undefined ? undefined : {
+		sinceMs,
+		caption: t("team.notDelivered.compacting", { agent: title || t("common.agent") }),
+	};
+}
+
+/** The transcript and pane badge can show a compaction even between turns. */
+export function useAgentCompactingSince(agent: Agent | undefined, interactionSessionId?: string) {
+	return useStore((state) => {
+		if (!agent) return undefined;
+		const profile = agent.interactionProfile;
+		if (profile?.kind === "structured_protocol") {
+			if (interactionSessionId && profile.interactionSessionId !== interactionSessionId) return undefined;
+			return structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs;
+		}
+		const runtime = state.sessionAgentRuntimeState[agent.sessionId];
+		const observers = state.sessionAgentRuntimeObservers[agent.sessionId];
+		return hostCompactingSince(runtime, hasSessionAgentRuntimeObservation(runtime, observers));
+	});
+}
 
 /** Whether an ended session of one of this app's agents may only rest. This
  * computer's backend ends the sessions of agents it puts to rest (#3928), and
@@ -59,9 +88,9 @@ export function useAppAgentNow(
 	id: string | undefined,
 	askedAtMs: number | undefined,
 ): AgentNow | undefined | null {
-	const sessionId = useStore((state) =>
-		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
-	);
+	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
+	const sessionId = agent?.sessionId;
+	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
@@ -90,6 +119,7 @@ export function useAppAgentNow(
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,
+		chatCompactingSinceMs: chatSince,
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,

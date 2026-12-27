@@ -143,6 +143,8 @@ export const common: Record<string, string> = {
 	"common.user": "ユーザー",
 	"common.waiting": "待機中",
 	"common.windowOpenFailed": "ウィンドウを開けませんでした: {error}",
+	"common.compacting": "圧縮中",
+	"common.compactingConversation": "会話を圧縮中",
 	"common.working": "作業中",
 	"common.workingFolder": "Working folder",
 	"common.worktree": "ワークツリー",

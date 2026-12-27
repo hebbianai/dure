@@ -1472,6 +1472,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compaction: None,
         };
         assert!(matches!(
             host.apply_agent_state_report(&current, report.clone())

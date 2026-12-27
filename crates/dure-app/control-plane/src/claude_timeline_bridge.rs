@@ -99,10 +99,18 @@ pub type ClaudeDch1TransportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, ClaudeTimelineBridgeError>> + Send + 'a>>;
 
 pub trait ClaudeDch1Transport: Send + Sync {
+    fn compacting_since(&self, _identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        None
+    }
+
     fn call<'a>(&'a self, action: &'a str, payload: Value) -> ClaudeDch1TransportFuture<'a>;
 }
 
 impl ClaudeDch1Transport for ClaudeDch1Client {
+    fn compacting_since(&self, identity: &ClaudeDch1QueryIdentity) -> Option<u64> {
+        ClaudeDch1Client::compacting_since(self, identity)
+    }
+
     fn call<'a>(&'a self, action: &'a str, payload: Value) -> ClaudeDch1TransportFuture<'a> {
         Box::pin(async move {
             self.request(action, payload)
@@ -821,6 +829,10 @@ where
     S: AgentTimelineStore + 'static,
     T: ClaudeDch1Transport,
 {
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.transport.compacting_since(&self.identity)
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
