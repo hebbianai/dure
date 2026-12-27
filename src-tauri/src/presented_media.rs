@@ -340,7 +340,7 @@ pub(crate) fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek as _, SeekFrom, Write as _};
 
     fn fixture(name: &str, bytes: &[u8]) -> (tempfile::TempDir, String) {
         let directory = tempfile::tempdir().unwrap();
@@ -492,7 +492,8 @@ mod tests {
         // A sparse file larger than the old 25 MB inline cap and the whole-response ceiling.
         let len = WHOLE_RESPONSE_MAX_BYTES + 64 * 1024 * 1024;
         file.set_len(len).unwrap();
-        file.write_all_at(b"tail", len - 4).unwrap();
+        (&file).seek(SeekFrom::Start(len - 4)).unwrap();
+        (&file).write_all(b"tail").unwrap();
         let state = PresentedMedia::default();
         state.replace(Some(Grant {
             token: "t".repeat(32),

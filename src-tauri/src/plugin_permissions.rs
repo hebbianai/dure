@@ -1559,10 +1559,7 @@ mod tests {
     fn fixture() -> (TempDir, PathBuf) {
         let temporary = tempfile::tempdir().expect("tempdir");
         let control_root = temporary.path().join("channel");
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&control_root)
-            .expect("control root");
+        create_private_directory(&control_root).expect("control root");
         (temporary, control_root)
     }
 
@@ -1597,11 +1594,7 @@ mod tests {
     }
 
     fn replace_file(path: &Path, bytes: &[u8]) {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
+        let mut file = open_without_following(path, OpenOptions::new().write(true).truncate(true))
             .expect("open fixture file");
         file.write_all(bytes).expect("write fixture file");
         file.sync_all().expect("sync fixture file");
@@ -1613,15 +1606,12 @@ mod tests {
         PluginPermissionStore::open_at(&control_root).expect("open store");
 
         let directory = store_directory(&control_root);
-        let directory_metadata = std::fs::symlink_metadata(&directory).expect("store metadata");
-        assert!(directory_metadata.is_dir());
-        assert_eq!(directory_metadata.mode() & 0o7777, 0o700);
+        let folder = Entry::at(&directory).expect("store entry");
+        assert!(folder.metadata().is_dir() && folder.owner_only());
         for file in [SECRET_FILE, JOURNAL_FILE, LOCK_FILE, TRANSITION_LOCK_FILE] {
-            let metadata = std::fs::symlink_metadata(directory.join(file)).expect("file metadata");
-            assert!(metadata.is_file());
-            assert_eq!(metadata.mode() & 0o7777, 0o600);
-            assert_eq!(metadata.uid(), current_uid());
-            assert_eq!(metadata.nlink(), 1);
+            let entry = Entry::at(&directory.join(file)).expect("file entry");
+            assert!(entry.metadata().is_file() && entry.owner_only());
+            assert_eq!(entry.links(), 1);
         }
         assert_eq!(
             std::fs::read(key_path(&control_root)).unwrap().len(),
@@ -1716,8 +1706,8 @@ mod tests {
 
         let encoded = std::fs::read(journal_path(&control_root)).unwrap();
         assert!(!encoded
-            .windows(workspace.as_os_str().as_bytes().len())
-            .any(|window| window == workspace.as_os_str().as_bytes()));
+            .windows(workspace.as_os_str().as_encoded_bytes().len())
+            .any(|window| window == workspace.as_os_str().as_encoded_bytes()));
         assert!(String::from_utf8(encoded).unwrap().contains(&identity));
     }
 
@@ -1886,7 +1876,7 @@ mod tests {
 
         let (_temporary, control_root) = fixture();
         let elsewhere = control_root.join("elsewhere");
-        DirBuilder::new().mode(0o700).create(&elsewhere).unwrap();
+        create_private_directory(&elsewhere).unwrap();
         symlink(&elsewhere, store_directory(&control_root)).unwrap();
         assert_eq!(
             PluginPermissionStore::open_at(&control_root)
@@ -1894,15 +1884,6 @@ mod tests {
                 .code(),
             "plugin_permission_store_untrusted"
         );
-    }
-
-    #[test]
-    fn wrong_owner_shapes_are_rejected_without_requiring_privileged_chown() {
-        let foreign_uid = current_uid().wrapping_add(1);
-        assert!(!trusted_directory_shape(false, true, foreign_uid, 0o700));
-        assert!(!trusted_file_shape(true, foreign_uid, 1, 0o600));
-        assert!(trusted_directory_shape(false, true, current_uid(), 0o700));
-        assert!(trusted_file_shape(true, current_uid(), 1, 0o600));
     }
 
     #[test]

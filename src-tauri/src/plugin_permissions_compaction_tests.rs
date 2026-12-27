@@ -61,12 +61,8 @@ fn encode_compact_values(
 
 fn overwrite_canonical_journal(state: &DurePluginPermissionState, bytes: &[u8]) {
     let path = state.store.directory.join(JOURNAL_FILE);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&path)
-        .unwrap();
+    let mut file =
+        open_without_following(&path, OpenOptions::new().write(true).truncate(true)).unwrap();
     file.write_all(bytes).unwrap();
     file.sync_all().unwrap();
     sync_directory(&state.store.directory).unwrap();
