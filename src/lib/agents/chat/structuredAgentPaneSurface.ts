@@ -27,6 +27,7 @@ import {
 	nonNegativeInteger,
 	asRecord as record,
 } from "@/lib/payloadGuards";
+import type { ModelGroups } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
 import { preparationCheck } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 
@@ -232,13 +233,25 @@ function identifier(value: unknown): value is string {
 	return boundedText(value, ID_LIMIT) && value.length > 0;
 }
 
+function modelGroups(value: unknown): value is ModelGroups {
+	const groups = record(value);
+	return (
+		groups !== null &&
+		groups !== undefined &&
+		hasOnlyKeys(groups, ["own", "names", "withRoom"]) &&
+		identifier(groups.own) &&
+		[groups.names, groups.withRoom].every((names) => Array.isArray(names) && names.every(identifier))
+	);
+}
+
 function failureLimit(value: unknown): value is FailureLimit {
 	const limit = record(value);
 	return (
 		limit !== null &&
 		limit !== undefined &&
-		hasOnlyKeys(limit, ["model", "resetsAtMs"]) &&
+		hasOnlyKeys(limit, ["model", "groups", "resetsAtMs"]) &&
 		(limit.model === undefined || identifier(limit.model)) &&
+		(limit.groups === undefined || modelGroups(limit.groups)) &&
 		(limit.resetsAtMs === undefined || nonNegativeInteger(limit.resetsAtMs))
 	);
 }

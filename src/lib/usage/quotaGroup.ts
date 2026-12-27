@@ -1,4 +1,4 @@
-import { fullGroupWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import { fullGroupWindow, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 export { quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import { accountLoginUsage } from "@/lib/usage/accountUsageSnapshots";
@@ -41,4 +41,51 @@ export function exhaustedQuotaGroup(
 ): { group: string; resetsAt: number } | null {
 	const full = fullGroupWindow(usage, model, nowSec * 1000);
 	return full ? { group: full.group, resetsAt: full.resetsAtMs / 1000 } : null;
+}
+
+/** The groups a login's limits cover, for an agent that runs a model of
+ * `own`: every group the latest reading names, and those it shows room in,
+ * where another model goes on with the same login (#4621). */
+export interface ModelGroups {
+	readonly own: string;
+	readonly names: readonly string[];
+	readonly withRoom: readonly string[];
+}
+
+/** The groups of `usage` around `model`; none for a login without limits per
+ * group, or a model of no known group. A group with no reading, or a full
+ * window that doesn't say when it resets, shows no room. */
+export function modelGroups(
+	usage: RegisteredLoginUsage,
+	model: string | null | undefined,
+	nowMs: number,
+): ModelGroups | undefined {
+	const names = [
+		...new Set([...(usage.quotaGroups ?? []), ...(usage.groupWindows ?? []).map(({ group }) => group)]),
+	];
+	const own = quotaGroupForModel(model, names);
+	if (own === null) return undefined;
+	const withRoom = names.filter((name) => {
+		const windows = usage.groupWindows.filter(({ group }) => group === name);
+		return (
+			name !== own &&
+			windows.length > 0 &&
+			windows.every(
+				({ usedPercent, resetsAtMs }) => usedPercent < 100 || (resetsAtMs !== null && resetsAtMs <= nowMs),
+			)
+		);
+	});
+	return { own, names, withRoom };
+}
+
+/** The first of `models`, in the provider's own order, that a group with room
+ * covers. */
+export function modelWithRoom<M extends { readonly value: string }>(
+	groups: ModelGroups,
+	models: readonly M[],
+): M | undefined {
+	return models.find(({ value }) => {
+		const group = quotaGroupForModel(value, groups.names);
+		return group !== null && groups.withRoom.includes(group);
+	});
 }

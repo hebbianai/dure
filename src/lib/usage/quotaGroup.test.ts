@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import table from "../../../crates/dure-app/testdata/provider-quota-group-v1.json";
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import { servedLogin } from "@/test/loginUsageFixture";
-import { exhaustedQuotaGroup, quotaGroupForModel } from "./quotaGroup";
+import { exhaustedQuotaGroup, modelGroups, modelWithRoom, quotaGroupForModel } from "./quotaGroup";
 
 describe("quotaGroupForModel", () => {
 	it.each(table.cases)("reads $model's group as the shared table does", (row) => {
@@ -77,5 +77,50 @@ describe("exhaustedQuotaGroup", () => {
 			"Gemini Pro Models",
 		]);
 		expect(exhaustedQuotaGroup(read, "gemini-4-neon", 1_000)).toBeNull();
+	});
+});
+
+describe("a model that goes on with the same login (#4621)", () => {
+	const claude = "Claude and GPT models";
+	const gemini = "Gemini Models";
+	const read = (windows: [group: string, usedPercent: number, resetsAt: number | null][], quotaGroups: string[] = []) => {
+		const usage = parseLoginUsage(
+			servedLogin("acc", {
+				capturedAt: 100,
+				groupWindows: windows.map(([group, usedPercent, resetsAt]) => ({ group, window: "5h", usedPercent, resetsAt })),
+				quotaGroups,
+			}).usage,
+		);
+		if (!usage) throw new Error("the fixture is a reading");
+		return usage;
+	};
+	const models = ["claude-opus-5.5", "o3", "gemini-4-neon", "gemini-4-hydrogen"].map((value) => ({ value }));
+
+	it("is the first one the provider lists in a group with room", () => {
+		const groups = modelGroups(read([[claude, 100, 2_000], [gemini, 2, 2_000]]), "claude-opus-5.5", 1_000_000);
+		expect(groups).toEqual({ own: claude, names: [claude, gemini], withRoom: [gemini] });
+		expect(groups && modelWithRoom(groups, models)?.value).toBe("gemini-4-neon");
+		// The other way round, too.
+		const other = modelGroups(read([[claude, 2, 2_000], [gemini, 100, 2_000]]), "gemini-4-neon", 1_000_000);
+		expect(other && modelWithRoom(other, models)?.value).toBe("claude-opus-5.5");
+	});
+
+	it("is none where the other group is used up, unread, or full with no reset", () => {
+		for (const usage of [
+			read([[claude, 100, 2_000], [gemini, 100, 2_000]]),
+			read([[claude, 100, 2_000], [gemini, 100, null]]),
+			read([[claude, 100, 2_000]], [claude, gemini]),
+		]) {
+			const groups = modelGroups(usage, "claude-opus-5.5", 1_000_000);
+			expect(groups?.withRoom).toEqual([]);
+			expect(groups && modelWithRoom(groups, models)).toBeUndefined();
+		}
+		// A full window that has reset since stops nothing.
+		expect(modelGroups(read([[claude, 100, 2_000], [gemini, 100, 900]]), "claude-opus-5.5", 1_000_000)?.withRoom).toEqual([gemini]);
+	});
+
+	it("knows no groups for a login without such limits, or a model of none", () => {
+		expect(modelGroups(read([]), "claude-opus-5.5", 1_000_000)).toBeUndefined();
+		expect(modelGroups(read([[claude, 100, 2_000], [gemini, 2, 2_000]]), null, 1_000_000)).toBeUndefined();
 	});
 });

@@ -35,7 +35,7 @@ const calls = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
 vi.mock("@/components/work/useWorkLaunchSelection", () => ({
-	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false }),
+	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false, catalogSource: { key: "models", load: async () => ({ models }) } }),
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
@@ -46,7 +46,7 @@ vi.mock("@/lib/agents/agentCredentialPort", () => ({
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
-	usageRecent: vi.fn(async () => ({ claudeLogins: usage, codexLogins: [], codexAccounts: [], claude: {}, codex: {} })),
+	usageRecent: vi.fn(async () => ({ claudeLogins: usage, antigravityLogins: usage, codexLogins: [], codexAccounts: [], claude: {}, codex: {} })),
 }));
 vi.mock("@/components/agents/chat/useAgentChatSession", () => ({ useAgentChatSession: () => calls.session() }));
 vi.mock("@/components/work/useWorkSignInBesideSide", () => ({ useWorkSignInBesideSide: () => ({ open: calls.place }) }));
@@ -56,7 +56,13 @@ type AccountMove = ReturnType<typeof import("@/lib/agents/agentCredentialPort").
 
 const unread = { registry: undefined, loading: false, failed: false, observing: false, retry: () => {} };
 
-/** What this computer read of its Claude accounts. */
+/** The models the login reports, in the provider's order. */
+const models = [
+	{ value: "claude-opus-5.5", displayName: "Claude Opus 5.5", supportsEffort: true, supportedEffortLevels: ["high"] },
+	{ value: "gemini-4-neon", displayName: "Gemini 4 Neon", supportsEffort: true, supportedEffortLevels: ["high"] },
+];
+
+/** What this computer read of its accounts. */
 let usage: unknown[] = [];
 const read = (credentialId: string, usedPercent: number) => ({
 	credentialId,
@@ -87,7 +93,7 @@ const resend = vi.fn(async () => {});
 
 /** The conversation of a live Chat agent whose last turn failed, for
  * `reason` where its session holds one. */
-function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown = agent, workBeside = false, createdAtMs = 5) {
+function failed(reason?: TurnFailureReason, session: Partial<AgentChatSessionView> = {}, shown: Agent = agent, workBeside = false, createdAtMs = 5) {
 	const fixture = chatComposerSessionFixture("claude");
 	const latestFailure = reason
 		? { itemId: "failed-1", createdAtMs, reason, userInput: "Review the login" }
@@ -718,4 +724,71 @@ it("takes the colour of what waits for the person at a limit, and red for a real
 	cleanup();
 	failed("provider_error");
 	expect(tone()).toBe("danger");
+});
+
+/** An agent on a login with limits per group of models, in its terminal and
+ * as a Chat. */
+const grouped = { ...terminal, provider: "antigravity" as const };
+const groupedChat = { ...agent, provider: "antigravity" as const };
+const claudeGroup = "Claude and GPT models";
+const withNeon = t("agents.chat.recovery.goOnWithModel", { model: "Gemini 4 Neon" });
+const resetsAtMs = Date.now() + 3_600_000;
+
+/** `grouped`'s login: its Claude group full, the Gemini one at `gemini`. */
+function groupLimit(gemini: number, launch: Partial<ReturnType<typeof agentLaunchSelectionFixture>> = {}) {
+	const switchSelection = vi.fn(async (update: (source: unknown) => unknown) => {
+		update({ model: "claude-opus-5.5", effort: "high", permissionMode: "default" });
+		return { outcome: "applied" as const };
+	});
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-5.5", effort: "high", switchSelection: switchSelection as never, ...launch }));
+	useStore.setState({ accounts: [{ id: "acc-team", provider: "antigravity", name: "Team", dir: "/accounts/antigravity-team" }] });
+	const window = (group: string, usedPercent: number) => ({ group, window: "5h", usedPercent, resetsAtMs, capturedAtMs: Date.now() });
+	usage = [{
+		credentialId: "acc-team",
+		usage: { ...read("acc-team", 0).usage, fiveHour: null, weekly: null, modelWeekly: [], quotaGroups: [], groupWindows: [window(claudeGroup, 100), window("Gemini Models", gemini)] },
+	}];
+	return switchSelection;
+}
+/** The backend read the limit; the Host gave no reason. */
+const stoppedAtGroup = (failedAtMs: number) => {
+	useAgentAttention.setState({ recoveryLimits: { chatty: resetsAtMs } });
+	return failedInTerminal(undefined, true, failedAtMs, grouped);
+};
+const choices = () => screen.getAllByRole("button").map((button) => button.textContent);
+
+it.each(["terminal", "chat"])("names the group a %s agent's login used up, and goes on with a model that has room in one press (#4621)", async (kind) => {
+	calls.tell.mockResolvedValue({ taken: true });
+	const switched = groupLimit(2);
+	if (kind === "terminal") stoppedAtGroup(14_001);
+	else failed("usage_limit", {}, groupedChat, true, 14_002);
+	await screen.findByRole("button", { name: withNeon });
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }));
+	expect(screen.getByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }))).toBeTruthy();
+	expect(choices()).toEqual([withNeon, t("agents.chat.recovery.chooseAccount")]);
+	await press(withNeon);
+	expect(switched).toHaveBeenCalledOnce();
+	expect(switched.mock.calls[0]?.[0]({ model: "claude-opus-5.5", effort: "high", permissionMode: "default" })).toEqual({ model: "gemini-4-neon", effort: "high", permissionMode: "default" });
+	expect(calls.tell).toHaveBeenCalledOnce();
+	// It was told: a second press would tell it twice.
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+});
+
+it.each(["failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {
+	groupLimit(2, {
+		errorMessage: t("agents.runtime.pickFailed"),
+		switchSelection: (async () => ({ outcome, error: { code: "x", message: "x", retryable: false } })) as never,
+	});
+	stoppedAtGroup(outcome === "failed" ? 14_003 : 14_004);
+	await screen.findByRole("button", { name: withNeon });
+	await press(withNeon);
+	expect(calls.tell).not.toHaveBeenCalled();
+	expect(screen.getByText(t("agents.runtime.pickFailed"))).toBeTruthy();
+	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
+});
+
+it("offers no model where the login's other group is used up too (#4621)", async () => {
+	groupLimit(100);
+	stoppedAtGroup(14_005);
+	expect(await screen.findByText(t("agents.chat.turnFailure.groupLimit", { model: claudeGroup }))).toBeTruthy();
+	expect(choices()).toEqual([t("agents.chat.recovery.chooseAccount")]);
 });

@@ -27,13 +27,17 @@ export function terminalTurnFailure(
 				readonly turnFailure?: TerminalTurnFailure;
 		  }
 		| undefined,
+	/** Its backend found the limit that stopped a turn the Host gives no
+	 * reason for, in the login's usage (`agent_recovery.waits`, #1925). */
+	limitRead = false,
 ): LatestTurnFailure | undefined {
-	if (!runtime?.turnFailure || !runtime.attentionId || runtime.attentionSinceUnixMs === undefined) {
+	const reason = runtime?.turnFailure ?? (limitRead ? "usage_limit" : undefined);
+	if (!reason || !runtime?.attentionId || runtime.attentionSinceUnixMs === undefined) {
 		return undefined;
 	}
 	return {
 		itemId: runtime.attentionId,
 		createdAtMs: runtime.attentionSinceUnixMs,
-		reason: runtime.turnFailure,
+		reason,
 	};
 }

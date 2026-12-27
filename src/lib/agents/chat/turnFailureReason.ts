@@ -1,4 +1,5 @@
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
+import type { ModelGroups } from "@/lib/usage/quotaGroup";
 
 /** The shared turn-failure vocabulary (dure_app::AgentTurnFailureReasonV1),
  * carried by every provider bridge as the `turn_failed` lifecycle detail.
@@ -226,6 +227,8 @@ export function presentTurnFailure(
  * resets. */
 export interface FailureLimit {
 	readonly model?: string;
+	/** `model` names a group of models, one of these (#4621). */
+	readonly groups?: ModelGroups;
 	readonly resetsAtMs?: number;
 }
 
@@ -237,15 +240,18 @@ export function stoppedByLimit(
 	language: string,
 	nowMs: number = Date.now(),
 ): TurnFailurePresentation {
-	const { model, resetsAtMs } = limit;
+	const { model, groups, resetsAtMs } = limit;
 	return {
 		...failure,
 		...(model === undefined
 			? { copy: REASON_COPY.usage_limit.copy }
 			: {
-					copy: "agents.chat.turnFailure.modelLimit",
+					copy: groups ? "agents.chat.turnFailure.groupLimit" : "agents.chat.turnFailure.modelLimit",
 					vars: { model },
-					recoveries: [...failure.recoveries, "choose_model"],
+					// With every other group used up too, no other model goes on.
+					...(groups?.withRoom.length !== 0 && {
+						recoveries: [...failure.recoveries, "choose_model" as const],
+					}),
 				}),
 		...(resetsAtMs !== undefined && {
 			detail: {

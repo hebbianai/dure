@@ -67,6 +67,14 @@ export interface ChatTurnFailureRecovery {
 		readonly moving: boolean;
 		readonly run: () => void;
 	};
+	/** Goes on with a model that has room on the same login, named by the
+	 * button (#4621). `failed` is why the last press didn't change it. */
+	readonly goOnWithModel?: {
+		readonly name: string;
+		readonly moving: boolean;
+		readonly failed?: string;
+		readonly run: () => void;
+	};
 	/** Why the person's press didn't move the agent, said on this line. One
 	 * not `failed` may still go ahead, so its reason stands alone. */
 	readonly moveFailure?: {
@@ -372,9 +380,27 @@ export function ChatTurnFailureActions({
 				},
 			]
 		: [];
+	const withModel = recovery?.goOnWithModel;
+	const goOnWithModelActions = withModel
+		? [
+				{
+					kind: "go_on_with_model",
+					label: t(
+						withModel.moving
+							? "agents.chat.recovery.goOnWithModelMoving"
+							: "agents.chat.recovery.goOnWithModel",
+						{ model: withModel.name },
+					),
+					run: withModel.run,
+					disabled: withModel.moving,
+					note: withModel.failed,
+				},
+			]
+		: [];
 	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
 		const action = available[kind];
-		if (!action) return [];
+		// The model with room is named already.
+		if (!action || (kind === "choose_model" && withModel)) return [];
 		const menu =
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
@@ -395,10 +421,10 @@ export function ChatTurnFailureActions({
 	const actions = recovery?.answered
 		? []
 		: offeredAgain
-			? [...failureActions, ...goOnWithActions]
+			? [...goOnWithModelActions, ...failureActions, ...goOnWithActions]
 			: // With no account of its own left with room, the move is the
 				// step that works now.
-				[...goOnWithActions, ...failureActions];
+				[...goOnWithModelActions, ...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&

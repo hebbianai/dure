@@ -47,13 +47,18 @@ export function useGoOn(agent: Agent, stop: string | undefined): ChatGoOn | unde
 	}, [agent.id, profile, place, stop, told, refused]);
 }
 
-/** Gives the bar in `children` that press while `agent`'s Host reports the
- * error it stands at. */
-export function WorkStoppedAgent({ agent, children }: { agent: Agent; children: ReactNode }) {
+/** That press for a terminal agent, while its Host reports the error it
+ * stands at. */
+export function useTerminalGoOn(agent: Agent): ChatGoOn | undefined {
 	const { runtime } = useNativeAgentResponseState(agent);
 	const stop =
 		runtime?.lifecycle === "running" && runtime.attention === "error"
 			? JSON.stringify([runtime.terminalEpoch, runtime.attentionId ?? runtime.attentionSinceUnixMs])
 			: undefined;
-	return <ChatTurnFailureSurfaceProvider goOn={useGoOn(agent, stop)}>{children}</ChatTurnFailureSurfaceProvider>;
+	return useGoOn(agent, stop);
+}
+
+/** Gives the bar in `children` that press. */
+export function WorkStoppedAgent({ agent, children }: { agent: Agent; children: ReactNode }) {
+	return <ChatTurnFailureSurfaceProvider goOn={useTerminalGoOn(agent)}>{children}</ChatTurnFailureSurfaceProvider>;
 }

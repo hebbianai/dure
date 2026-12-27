@@ -4,6 +4,7 @@
  * the account while that observation remains fresh. */
 
 import { USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
+import type { ModelGroups } from "@/lib/usage/quotaGroup";
 
 export interface AccountUsageObservation {
 	readonly credentialId: string;
@@ -20,6 +21,9 @@ export interface AccountUsageObservation {
 	readonly full?: { readonly model?: string; readonly resetsAtMs: number };
 	/** The models the account reports a window of their own for. */
 	readonly modelWindows?: readonly string[];
+	/** The groups of models the account's limits cover, where it has no limit
+	 * over every model. */
+	readonly groups?: ModelGroups;
 }
 
 export interface UsageLimitHandoffInput {

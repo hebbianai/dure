@@ -16,10 +16,16 @@ export function failureLimitOf({
 	readonly words: TurnFailureDetail | null | undefined;
 	/** The model the agent runs, none while it isn't known. */
 	readonly model: string | null | undefined;
-	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows"> | undefined;
+	readonly observed: Pick<AccountUsageObservation, "full" | "modelWindows" | "groups"> | undefined;
 }): FailureLimit | undefined {
 	const full = observed?.full;
 	if (full && full.model === undefined) return full;
+	// Such a login has no limit but its groups', so the model's group is the one
+	// that stopped the turn, also while the reading is from before it was full.
+	const groups = observed?.groups;
+	if (groups) {
+		return { model: groups.own, groups, ...(full?.model === groups.own && { resetsAtMs: full.resetsAtMs }) };
+	}
 	const named = typeof words === "string" ? LIMIT_WORDS.exec(words)?.[1] : undefined;
 	if (named === undefined) return full;
 	// A model's name is capitalized; "5-hour" and "weekly" are over every model.

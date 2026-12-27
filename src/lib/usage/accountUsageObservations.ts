@@ -14,6 +14,7 @@ import {
 	accountLoginUsage,
 	accountUsageCheck,
 } from "@/lib/usage/accountUsageSnapshots";
+import { modelGroups } from "@/lib/usage/quotaGroup";
 import type {
 	RegisteredLoginReading,
 	RegisteredLoginUsage,
@@ -59,6 +60,7 @@ function loginReading(
 	// A full window over every model stops the account, whatever its model.
 	const limit =
 		fullAccountWindow(usage, null, nowMs) ?? fullAccountWindow(usage, model, nowMs);
+	const groups = modelGroups(usage, model, nowMs);
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
@@ -77,6 +79,7 @@ function loginReading(
 			},
 		}),
 		...(modelWindows.length > 0 && { modelWindows }),
+		...(groups && { groups }),
 	};
 }
 
@@ -96,6 +99,8 @@ const READINGS: Partial<
 > = {
 	claude: (report, account, nowSec, model) =>
 		loginReading(accountLoginUsage(report.claudeLogins, account.id), nowSec, model),
+	antigravity: (report, account, nowSec, model) =>
+		loginReading(accountLoginUsage(report.antigravityLogins, account.id), nowSec, model),
 	codex: (report, account, nowSec, model) => {
 		const login = accountLoginUsage(report.codexLogins, account.id);
 		const reading = loginReading(login, nowSec, model);
