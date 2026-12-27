@@ -9,7 +9,9 @@ export const SHORT_COMPACT =
 export function compactionDuration(seconds: number) {
 	const lang = currentLang();
 	const duration = workedDurationIn(lang, seconds * 1000);
-	return lang === "en" ? duration.replace(/ hrs?\b/, " h") : duration;
+	return (
+		lang === "en" ? duration.replace(/ hrs?\b/, " h") : duration
+	).replace(/ /g, "\u00a0");
 }
 
 // Reuse the backend's runtime change feed, including its reconnect resync.
@@ -108,11 +110,13 @@ export function loadSenders(
 						{ count, sources },
 					);
 
-	// Keep each sender with its count. Split the translation before inserting
-	// names so punctuation or braces in a name are always literal.
-	return template.split(/(\{[abc]\})/).map((part) => {
+	// Keep each sender with its count and the comma after it. Split the
+	// translation before inserting names so punctuation or braces in a name are
+	// always literal.
+	return template.split(/(\{[abc]\}[^\s{]*)/).map((part) => {
+		const slot = part.slice(0, 3);
 		const value =
-			part === "{a}" ? a : part === "{b}" ? b : part === "{c}" ? c : undefined;
-		return value ? { slot: part, text: value } : { text: part };
+			slot === "{a}" ? a : slot === "{b}" ? b : slot === "{c}" ? c : undefined;
+		return value ? { slot, text: value + part.slice(3) } : { text: part };
 	});
 }
