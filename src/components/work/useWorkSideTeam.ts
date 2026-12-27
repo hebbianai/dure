@@ -23,7 +23,7 @@ import { useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { waitsForPerson } from "@/lib/team/recentConversations";
+import { readerMessageUnconfirmed, waitsForPerson } from "@/lib/team/recentConversations";
 import {
 	buildWorkTeamJobs,
 	collectTeamGithubTargets,
@@ -178,13 +178,16 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 			const question = pendingQuestion(runtime);
 			const approval = pendingApproval(runtime);
 			const convWaits = conversation !== undefined && waitsForPerson(conversation);
-			const waits = needsPerson.has(agent.id) || convWaits;
+			// Nobody knows whether it has the person's message (#4301): it waits,
+			// as its row in Work's list does, and the panel says so.
+			const unconfirmed = conversation !== undefined && readerMessageUnconfirmed(conversation);
+			const waits = needsPerson.has(agent.id) || convWaits || unconfirmed;
 			const waitingWords =
 				question?.request.questions[0]?.question ??
 				(approval
 					? (approval.request.summary ?? approval.request.toolName)
 					: undefined) ??
-				(convWaits ? conversation.newest.text : undefined);
+				(convWaits && !unconfirmed ? conversation.newest.text : undefined);
 			const atMs =
 				conversation?.newest.atMs ?? activityTimes.get(agent);
 			const localRepoPath =
@@ -204,6 +207,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 				displayState: displayStates[agent.id],
 				waits,
 				...(waitingWords ? { waitingWords } : {}),
+				...(unconfirmed ? { unconfirmed: true as const } : {}),
 				...(atMs === undefined ? {} : { atMs }),
 				...(runsOn ? { runsOn } : {}),
 			};
