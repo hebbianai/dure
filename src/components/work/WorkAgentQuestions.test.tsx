@@ -197,6 +197,26 @@ describe("a terminal agent's questions on one card", () => {
 		expect(mocks.pick).not.toHaveBeenCalled();
 	});
 
+	it("says which questions keep Send shut, once one is answered", () => {
+		hostSays(all);
+		render(conversation());
+		const open = () =>
+			screen.queryAllByText(
+				(_, element) =>
+					element?.tagName === "SPAN" &&
+					[
+						t("agents.chat.questionOpenOrWrite"),
+						t("agents.chat.answerPlaceholder"),
+					].some((words) => element.textContent === ` · ${words}`),
+			).length;
+		expect(open()).toBe(0);
+		fireEvent.click(option("SQLite"));
+		expect(open()).toBe(2);
+		fireEvent.click(option("Tests"));
+		write(ownWords()[2], "Dure");
+		expect(open()).toBe(0);
+	});
+
 	it("takes one choice or own words where a question takes one answer", async () => {
 		hostSays(one);
 		render(conversation());
@@ -293,6 +313,9 @@ describe("a question someone else answered first", () => {
 		expect(card()).toBeTruthy();
 		await sending.refuse(code);
 		expect(said()?.getAttribute("role")).toBe("status");
+		expect(screen.getByText(t("agents.nativeChat.question.notSent"))).toBeTruthy();
+		// Nothing asks the person any more.
+		expect(screen.queryByText(t("agents.chat.questionRequired"))).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(send()).toBeNull();
 		await pass(5_000);

@@ -235,9 +235,9 @@ export function NativeAgentRequestCards({
 			: undefined;
 	// Why the last answer did not land, or where the request is answered.
 	const notice = (inTerminal: string) =>
-		stage === "sent" || stage === "answered" ? (
-			<p role="status" className="leading-4 text-foreground">
-				{t(`agents.nativeChat.question.${stage}`)}
+		stage === "sent" ? undefined : stage === "answered" ? (
+			<p className="leading-4 text-foreground">
+				{t("agents.nativeChat.question.notSent")}
 			</p>
 		) : requests.answersInTerminal && stage !== "failed" ? (
 			<AnswerInTerminal
@@ -301,6 +301,11 @@ export function NativeAgentRequestCards({
 						}
 						questionSettled={
 							stage !== undefined && stage !== "open" && stage !== "sending"
+						}
+						settledHeading={
+							stage === "sent" || stage === "answered"
+								? t(`agents.nativeChat.question.${stage}`)
+								: undefined
 						}
 						notice={notice(
 							stage === "not_taken"

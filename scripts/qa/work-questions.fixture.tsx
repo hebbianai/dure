@@ -1,7 +1,8 @@
 // The questions an agent in a terminal asks at once (#2359), on their one card
 // in its Work conversation, over the canned backend of `pnpm ui:capture`.
 // `?scene=` picks what shows: `one` (the default) is one question, `three`
-// three with one that takes several choices and own words, `sent` its answers
+// three with one that takes several choices and own words, `partly` the same
+// with one question answered, `sent` its answers
 // once the Host took them, `not-taken` the same question still open 5 seconds
 // later, `answered` a question that was answered elsewhere, and `kept` one whose
 // Host takes no answers any more, with what the person gave.
@@ -76,7 +77,7 @@ const three: AgentQuestionRequest["questions"] = [
 ];
 
 const questions = scene === "one" || scene === "answered" ? [index] : three;
-const takesAnswers = scene === "one" || scene === "three";
+const takesAnswers = scene === "one" || scene === "three" || scene === "partly";
 const questionRequest: AgentQuestionRequest = {
 	questions,
 	...(takesAnswers ? { takesAnswers: true as const } : {}),
@@ -114,10 +115,13 @@ if (scene !== "one") {
 				{
 					terminalEpoch: EPOCH,
 					question: { attentionId: ATTENTION, request: questionRequest },
-					draft: {
-						selections: { 0: new Set([0]), 1: new Set([0, 1]), 2: new Set([1]) },
-						ownWords: questions.length > 1 ? { 1: "The file name of an attachment" } : {},
-					},
+					draft:
+						scene === "partly"
+							? { selections: { 0: new Set([0]) }, ownWords: {} }
+							: {
+									selections: { 0: new Set([0]), 1: new Set([0, 1]), 2: new Set([1]) },
+									ownWords: questions.length > 1 ? { 1: "The file name of an attachment" } : {},
+								},
 					outcome: OUTCOMES[scene],
 				},
 			],

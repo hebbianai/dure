@@ -150,6 +150,16 @@ function PendingQuestionForm({
 		selections,
 		otherAnswers,
 	);
+	// Once one of several is answered, each other says that it keeps Send shut.
+	const answered = questions.map(
+		(question, index) =>
+			buildPendingQuestionAnswers(
+				[question],
+				{ 0: selections[index] ?? new Set<number>() },
+				{ 0: otherAnswers[index] ?? "" },
+			) !== undefined,
+	);
+	const marksOpen = !busy && !settled && answered.includes(true);
 	return (
 		<form
 			className="mt-3 space-y-4"
@@ -165,6 +175,16 @@ function PendingQuestionForm({
 					<fieldset key={question.id} className="space-y-2">
 						<legend className="text-[13px] leading-5 font-medium text-foreground">
 							<PendingQuestionHeading question={question} />
+							{marksOpen && !answered[questionIndex] && (
+								<span className="text-[11px] font-normal text-muted-foreground">
+									{" · "}
+									{question.options.length === 0
+										? t("agents.chat.answerPlaceholder")
+										: question.allowOther
+											? t("agents.chat.questionOpenOrWrite")
+											: t("agents.chat.questionOpen")}
+								</span>
+							)}
 						</legend>
 						{/* A pointer's press begun during the hold was not meant for them. */}
 						{question.options.length > 0 && (
@@ -415,6 +435,9 @@ interface AgentPendingRequestCardProps {
 	/** A question's answers are given: the card shows them, and `notice` says
 	 * what became of them. */
 	questionSettled?: boolean;
+	/** In place of the heading that asks for an answer, once none is asked for
+	 * any more: quiet, and without the mark. */
+	settledHeading?: string;
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
 	/** One quiet line beside a permission request's answers, such as what the
@@ -453,6 +476,7 @@ function RequestCard({
 	questionDeclinable = true,
 	questionDraft,
 	questionSettled = false,
+	settledHeading,
 	notice,
 	aside,
 	alwaysRule,
@@ -533,15 +557,27 @@ function RequestCard({
 			<div className="flex gap-2.5">
 				{/* The heading names the request, so the mark is decorative;
 				    its box is the heading's first line, which centres it there. */}
-				<span className="flex h-4 shrink-0 items-center">
-					<ActivityDot
-						activity={PENDING_REQUEST_DISPLAY_STATE[pending.request.kind]}
-						decorative
-					/>
-				</span>
+				{!settledHeading && (
+					<span className="flex h-4 shrink-0 items-center">
+						<ActivityDot
+							activity={PENDING_REQUEST_DISPLAY_STATE[pending.request.kind]}
+							decorative
+						/>
+					</span>
+				)}
 				<div className="min-w-0">
-					<h3 id={headingId} className="font-medium text-foreground">
-						{pendingRequestHeading(pending.request)}
+					<h3
+						id={headingId}
+						className={cn(
+							"font-medium",
+							settledHeading ? "text-muted-foreground" : "text-foreground",
+						)}
+					>
+						{settledHeading ? (
+							<span role="status">{settledHeading}</span>
+						) : (
+							pendingRequestHeading(pending.request)
+						)}
 						{pending.request.kind === "question" && questions?.[0] && (
 							<span className="sr-only">: {questions[0].question}</span>
 						)}
