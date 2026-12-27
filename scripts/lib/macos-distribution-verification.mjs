@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { developerIdTeam } from "./macos-signing-readiness.mjs";
-import { machOExecutablesUnder, verifyMacosAppCode } from "./macos-executable-signing.mjs";
+import { HOST_TOOLS, HOST_TOOLS_ROOT } from "./host-tools.mjs";
+import { machOExecutablesUnder, verifyMacosAppCode, verifyMacosExecutables } from "./macos-executable-signing.mjs";
 
 function systemCheck(stage, command, args) {
 	const result = spawnSync(command, args, { encoding: "utf8" });
@@ -95,6 +96,30 @@ export function signedEntitlements(file) {
 		throw new Error(`macos_distribution_entitlements_unreadable: ${json.error?.message ?? json.stderr}`);
 	}
 	return JSON.parse(json.stdout);
+}
+
+/** The programs a Mac Host gets are files of the release, outside the app
+ * whose checks cover its own (#4117): each one in `archive` is a Mac program
+ * signed as those are, and claims no entitlement. */
+export function verifyMacosHostTools(archive, check = systemCheck, readEntitlements = signedEntitlements) {
+	const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-mac-host-tools-"));
+	try {
+		check("host_tools_unpack", "tar", ["-xzf", archive, "-C", unpacked]);
+		const programs = machOExecutablesUnder(unpacked);
+		const names = programs.map((file) => path.relative(unpacked, file)).sort();
+		if (!isDeepStrictEqual(names, Object.keys(HOST_TOOLS).map((name) => path.join(HOST_TOOLS_ROOT, name)).sort())) {
+			throw new Error(`macos_distribution_host_tools_not_programs: found ${names.join(", ") || "none"}`);
+		}
+		verifyMacosExecutables(programs, check);
+		for (const file of programs) {
+			const claimed = Object.keys(readEntitlements(file));
+			if (claimed.length > 0) {
+				throw new Error(`macos_distribution_entitlement_leak: ${path.basename(file)} claims ${claimed.join(", ")}`);
+			}
+		}
+	} finally {
+		fs.rmSync(unpacked, { recursive: true, force: true });
+	}
 }
 
 /** The keychain entitlement (#1441) is on the main executable and nowhere

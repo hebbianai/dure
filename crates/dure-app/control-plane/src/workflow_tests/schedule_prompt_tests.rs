@@ -190,6 +190,199 @@ async fn a_prompt_withdrawn_from_the_queue_is_not_sent_again() {
     assert!(chat.provider.heard().is_empty());
 }
 
+async fn reserved_prompt() -> (Chat, dure_app::AgentCompleteTurnEffectV1) {
+    let chat = Chat::idle().await;
+    check_in(&chat).await;
+    retire_runtime(&chat);
+    schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+    let attempt = reserve_for_withdrawal(&chat.state, &chat.conversation.binding, false).await;
+    (chat, attempt)
+}
+
+async fn assert_started_once(chat: &Chat, id: &AgentClientMessageIdV1) {
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    let sent = occurrences(chat).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].launch_state, ScheduleLaunchStateV1::Started);
+    assert_eq!(sent[0].operation_id.as_deref(), Some(id.as_str()));
+    assert_eq!(sent[0].error_code, None);
+    assert!(chat.queue().await.is_empty());
+    assert!(chat.provider.heard().is_empty());
+}
+
+#[tokio::test]
+async fn a_dispatched_prompt_without_confirmation_still_started_under_its_id() {
+    let (chat, mut answer) = reserved_prompt().await;
+    answer.provider_receipt =
+        Some(json!({"errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE}));
+    chat.state
+        .store
+        .complete_agent_turn_effect_with_admission(
+            &answer,
+            Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![],
+            }),
+        )
+        .await
+        .unwrap();
+    assert_started_once(&chat, &answer.client_message_id).await;
+}
+
+#[tokio::test]
+async fn a_prompt_settled_as_dispatched_after_runtime_replacement_still_started() {
+    let (chat, attempt) = reserved_prompt().await;
+    replace_runtime(
+        &chat.state,
+        &chat.conversation.binding,
+        chat.provider.clone(),
+    )
+    .await;
+    let binding = chat.page().await.binding;
+    let next = chat
+        .state
+        .agent_conversations
+        .start_queued_turn(&binding)
+        .await
+        .unwrap();
+    assert!(next.is_none());
+    let kept = chat
+        .state
+        .agent_conversations
+        .kept(&binding.interaction_session_id, &attempt.client_message_id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(kept, Some(dure_app::AgentInputReceiptV1::Turn {receipt})
+        if receipt.state == dure_app::AgentTurnEffectStateV1::Uncertain)
+    );
+    assert_started_once(&chat, &attempt.client_message_id).await;
+}
+
+#[tokio::test]
+async fn a_missing_agent_explains_why_a_schedule_with_a_reserved_prompt_stopped() {
+    let (chat, _) = reserved_prompt().await;
+    // The conversation still exists, but the agent no longer has a managed runtime.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(chat.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM agent_runtime_selections WHERE agent_id = ?1")
+        .bind(chat.conversation.binding.agent_id.as_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+    let finished = occurrences(&chat).await;
+    assert_eq!(finished.len(), 1);
+    assert_eq!(
+        finished[0].error_code.as_deref(),
+        Some("schedule_agent_not_found")
+    );
+    assert!(
+        !chat
+            .state
+            .store
+            .schedule(&finished[0].schedule_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert!(chat.queue().await.is_empty());
+    assert!(chat.provider.heard().is_empty());
+}
+
+#[tokio::test]
+async fn a_busy_threads_waiting_copy_is_taken_back_when_its_schedule_stops() {
+    for deleted in [false, true] {
+        let (chat, mut answer) = reserved_prompt().await;
+        answer.provider_receipt = Some(json!({"errorCode": "cloud_thread_busy"}));
+        chat.state
+            .store
+            .complete_agent_turn_effect_with_admission(
+                &answer,
+                Some(dure_app::AgentTurnAdmission {
+                    retry: true,
+                    rows: vec![],
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            chat.queue().await,
+            [format!("{}-queued", answer.client_message_id)]
+        );
+        if deleted {
+            let delete = json!({ "schemaVersion": 1, "scheduleId": "check-in", "expectedRevision": 1,
+                "idempotencyKey": "check-in-delete" });
+            schedule_runtime::invoke(&chat.state, knows(), "schedule.delete", &delete)
+                .await
+                .unwrap();
+        } else {
+            save(&chat, 1, json!({ "enabled": false })).await;
+        }
+        schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+        assert!(chat.queue().await.is_empty(), "deleted={deleted}");
+        let stopped = occurrences(&chat).await;
+        assert_eq!(stopped.len(), 1);
+        assert_eq!(
+            stopped[0].error_code.as_deref(),
+            Some("schedule_prompt_outdated")
+        );
+        assert!(chat.provider.heard().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn withdrawal_delivery_of_a_scheduled_prompt_follows_the_attempt() {
+    use dure_app::AgentTurnEffectStateV1::{Failed, Uncertain};
+    for (attempt, disabled) in [(Failed, false), (Uncertain, false), (Uncertain, true)] {
+        let chat = Chat::idle().await;
+        check_in(&chat).await;
+        retire_runtime(&chat);
+        schedule_runtime::tick(&chat.state, 120_000).await.unwrap();
+        let answer =
+            reserve_for_withdrawal(&chat.state, &chat.conversation.binding, attempt == Failed)
+                .await;
+        if disabled {
+            save(&chat, 1, json!({ "enabled": false })).await;
+        } else {
+            chat.state
+                .agent_conversations
+                .cancel_queued(&AgentCancelQueuedTurnV1 {
+                    schema_version: 1,
+                    interaction_session_id: answer.interaction_session_id.clone(),
+                    client_message_id: answer.client_message_id.clone(),
+                    notice_revision: None,
+                })
+                .await
+                .unwrap();
+        }
+        schedule_runtime::tick(&chat.state, 120_001).await.unwrap();
+        assert!(chat.queue().await.is_empty());
+        let expected = if attempt == Uncertain {
+            late_answers(&chat.state, answer).await;
+            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        } else {
+            "schedule_prompt_withdrawn"
+        };
+        schedule_runtime::tick(&chat.state, 120_002).await.unwrap();
+        let finished = occurrences(&chat).await;
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].launch_state, ScheduleLaunchStateV1::Failed);
+        assert_eq!(finished[0].operation_id, None);
+        assert_eq!(
+            finished[0].error_code.as_deref(),
+            Some(expected),
+            "{attempt:?}, disabled={disabled}"
+        );
+        assert!(chat.provider.heard().is_empty());
+    }
+}
+
 /// A prompt waits only while its schedule asks for it: one whose schedule
 /// was turned off meanwhile is not sent once the agent is at rest, and its
 /// occurrence says so.

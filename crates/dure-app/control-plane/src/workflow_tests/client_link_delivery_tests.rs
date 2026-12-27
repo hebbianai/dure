@@ -1316,6 +1316,47 @@ async fn one_agents_share_holds_its_next_message() {
     );
 }
 
+#[tokio::test]
+async fn withdrawal_delivery_keeps_the_link_receipt_only_for_an_unanswered_attempt() {
+    use super::deliver_input_tests::{late_answers, reserve_for_withdrawal};
+    use dure_app::AgentTurnEffectStateV1::{Failed, Uncertain};
+
+    for attempt in [None, Some(Failed), Some(Uncertain)] {
+        let (_root, state, _, _, consent) = consented("any").await;
+        let (chat, provider) = chat_coordinator(&state).await;
+        let held = entry(1, to(&chat.binding.agent_id), "check the build");
+        assert_eq!(
+            decided(&state, &consent, &held, &budgets()).await,
+            DELIVERED
+        );
+        let answer = if let Some(ref outcome) = attempt {
+            Some(reserve_for_withdrawal(&state, &chat.binding, *outcome == Failed).await)
+        } else {
+            None
+        };
+        assert!(crate::client_link::withdraw_queued_inputs(&state, &[] as &[&str]).await);
+        assert!(
+            !state
+                .store
+                .has_queued_agent_turns(&chat.binding.interaction_session_id)
+                .await
+                .unwrap()
+        );
+        let expected = if attempt == Some(Uncertain) {
+            late_answers(&state, answer.unwrap()).await;
+            DELIVERED
+        } else {
+            NOT_DELIVERED
+        };
+        assert_eq!(
+            decided(&state, &consent, &held, &budgets()).await,
+            expected,
+            "{attempt:?}"
+        );
+        assert!(provider.inputs().is_empty());
+    }
+}
+
 /// A Chat agent with two messages from a profile waiting as queued input
 /// gets no third until one starts; withdrawing consent takes back what
 /// still waits.

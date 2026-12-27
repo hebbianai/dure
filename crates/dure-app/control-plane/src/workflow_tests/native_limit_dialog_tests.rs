@@ -9,9 +9,9 @@
 use std::collections::BTreeSet;
 
 use dure_app::{
-    AgentNativeRecoveryRecordV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore,
-    AgentTurnFailureReasonV1, ProviderCredentialProfileV1, ProviderRecoveryAccountV1,
-    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
+    AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
+    AgentRecoveryStopV1, AgentRecoveryStore, AgentTurnFailureReasonV1, ProviderCredentialProfileV1,
+    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
 };
 use serde_json::{Value, json};
 
@@ -108,6 +108,14 @@ fn dialog(attention: &str) -> Value {
     state["attention"] = "input_required".into();
     state["attention_id"] = attention.into();
     state["input_reason"] = "terminal_dialog".into();
+    state
+}
+
+/// The turn the dialog stood over, as `g`'s Host reads it once the dialog
+/// is closed: working, with nothing open, as no hook ended it.
+fn working() -> Value {
+    let mut state = resting(4);
+    state["activity"] = "working".into();
     state
 }
 
@@ -434,4 +442,188 @@ async fn with_recovery_off_a_limit_dialog_is_not_read() {
     assert_eq!(claude.scan(&mut sent).await, NOBODY);
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert!(claude.attempts().await.is_empty());
+}
+
+/// The person closed Claude's limit dialog, and the turn it stood over reads
+/// as working, with no attention: no hook ended it. While Claude's limit
+/// message is still the conversation's latest word, the turn is stopped at
+/// the limit, and once a reading finds its model used up the owner moves the
+/// Agent, never typing there. The episode stays the dialog's: the attempt
+/// keeps its attention, in the shape a typed limit has.
+#[tokio::test]
+async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
+    let mut claude = claude().await;
+    claude.recover(true, true).await;
+    claude.read_usage(900, &[(None, 30.0), (Some("Fable 5.1"), 80.0)]);
+    claude.record(&[limit_message("Fable")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.show(working());
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    claude.read_usage(1, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    let hold = claude.advance().await;
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(attempt.native_failure.attention_id, "dialog-1");
+    assert_eq!(attempt.native_failure.limit_resets_at_ms, None);
+    assert_eq!(attempt.resume_at_ms, None, "{hold:?}");
+    // It may start while the message stands: account B has no login on
+    // this host, so nothing takes the Agent.
+    assert_eq!(
+        attempt.stopped,
+        Some(AgentRecoveryStopV1::Exhausted),
+        "{hold:?}"
+    );
+    assert!(claude.prompts.requests().is_empty());
+    let [stored] = stored_records(claude.state()).await.try_into().unwrap();
+    let mut fields = stored["nativeFailure"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    fields.sort();
+    assert_eq!(
+        fields,
+        ["attentionId", "observedAtMs", "reason", "terminalEpoch"],
+        "{stored}"
+    );
+}
+
+/// A turn that reads as working is a limit stop only where the pass saw a
+/// dialog over that very turn: any other working turn is not read at all,
+/// whatever its records and the reading say. Once the person writes to the
+/// conversation, the message no longer stands.
+#[tokio::test]
+async fn only_the_turn_a_dialog_stood_over_is_read_as_working_at_the_limit() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 100.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(working());
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    // A dialog over the turn, closed after the person wrote: Claude's
+    // message is no longer the latest word.
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.show(dialog("dialog-1"));
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.record(&[json!({"type": "user", "message": {"content": "go on"}})]);
+    claude.read_usage(1, &[(None, 100.0)]);
+    claude.show(working());
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert!(claude.attempts().await.is_empty());
+    // The turn completed: the next one is not the dialog's.
+    let mut next = working();
+    next["turn_completed_count"] = "2".into();
+    claude.show(next);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+}
+
+/// A limit stop with no account to move to is one attempt, which the person
+/// hears of once, whether its dialog is open or closed: the turn the dialog
+/// stood over is the dialog's episode.
+#[tokio::test]
+async fn a_limit_stop_with_nowhere_to_go_stays_one_attempt_once_its_dialog_closes() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 100.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    let exhausted = Err("agent_recovery_accounts_exhausted");
+    assert_eq!(claude.advance().await, exhausted);
+    let [first] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(first.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    // The same stop finds that attempt, which only answers how it ended.
+    claude.show(working());
+    claude.scan(&mut sent).await;
+    assert_eq!(claude.advance().await, exhausted);
+    assert_eq!(claude.attempts().await, [first]);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert!(claude.prompts.requests().is_empty());
+}
+
+/// A provider whose turn holds only prompts it scheduled for later rests,
+/// as an attempt reads it, so the turn a dialog stood over is no limit stop
+/// once only those are left.
+#[tokio::test]
+async fn only_scheduled_prompts_after_a_dialog_are_not_read_as_its_turn() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.read_usage(1, &[(None, 100.0)]);
+    let mut scheduled = working();
+    scheduled["background_work"] = true.into();
+    scheduled["scheduled_only"] = true.into();
+    claude.show(scheduled);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert!(claude.attempts().await.is_empty());
+}
+
+/// An attempt held at Claude's limit, as one left before its switch was
+/// stored is, starts where the Host can't show the limit only while Claude
+/// stands at it: its limit message is the conversation's latest word, and
+/// the reading keeps the model waiting, as the switch's admission reads it.
+/// Otherwise it stays held, without a switch admission would refuse.
+#[tokio::test]
+async fn a_held_limit_attempt_starts_only_while_claude_stands_at_its_limit() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(working());
+    let now = now_ms().unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "g-terminal".into(),
+        attention_id: "dialog-1".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    claude
+        .state()
+        .store
+        .prepare_agent_recovery(&claude.agent_id, now, Some((&failure).into()))
+        .await
+        .unwrap()
+        .unwrap();
+    let held = |attempts: Vec<AgentNativeRecoveryRecordV1>| {
+        let [attempt] = attempts.try_into().unwrap();
+        attempt.stopped.is_none()
+    };
+    // The reading has room.
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert!(held(claude.attempts().await));
+    // The person wrote: the message no longer stands.
+    claude.record(&[json!({"type": "user", "message": {"content": "go on"}})]);
+    claude.read_usage(1, &[(None, 100.0)]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    assert!(held(claude.attempts().await));
+    // Claude answered with its limit message again: it starts, and account
+    // B has no login on this host.
+    claude.record(&[limit_message("weekly")]);
+    assert_eq!(
+        claude.advance().await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    let [attempt] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(attempt.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    assert!(claude.prompts.requests().is_empty());
 }

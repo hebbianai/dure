@@ -284,14 +284,31 @@ pub(super) async fn limit_read_goes_over(
     if *policy != dure_app::AgentRuntimeSourceStopPolicyV1::Preserve || !starts_now {
         return None;
     }
-    let now = clock_at_least(0).ok()?;
-    let reading = state
-        .credential_profiles
-        .observe_profile_login(&source.provider_id, &source.execution_profile, now)
-        .await?;
-    reading_keeps_waiting(state, &reading, source, conversation, now)
+    login_reading_keeps_waiting(state, source, conversation)
         .await
         .then_some(dure_app::AgentTurnFailureReasonV1::UsageLimit)
+}
+
+/// Whether the source login's reading now says a window that keeps the
+/// conversation's model waiting is used up ([`reading_keeps_waiting`]): the
+/// check that admits a switch from a source that has not settled, which
+/// recovery asks too before it starts one there.
+pub(crate) async fn login_reading_keeps_waiting(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: Option<&str>,
+) -> bool {
+    let Ok(now) = clock_at_least(0) else {
+        return false;
+    };
+    let Some(reading) = state
+        .credential_profiles
+        .observe_profile_login(&source.provider_id, &source.execution_profile, now)
+        .await
+    else {
+        return false;
+    };
+    reading_keeps_waiting(state, &reading, source, conversation, now).await
 }
 
 /// Whether `reading` of the source's login says a window that keeps the
