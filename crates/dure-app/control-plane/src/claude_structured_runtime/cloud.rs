@@ -398,12 +398,15 @@ impl ClaudeCloud {
         let _sending = monitor.gate.clone().lock_owned().await;
         let mut command = self.command(binding).await?;
         command.current_dir(&monitor.cwd);
-        cli::check(&self.program).await?;
+        cli::check(&self.program)
+            .await
+            .map_err(CommandError::never_sent)?;
         let mut added = None;
         let (id, watch, delivery) = match binding.provider_conversation_ref.as_deref() {
             None if self.first_message == intent.client_message_id => {
-                let repository =
-                    github::verify(&monitor.cwd, &monitor.forge, &monitor.branch).await?;
+                let repository = github::verify(&monitor.cwd, &monitor.forge, &monitor.branch)
+                    .await
+                    .map_err(CommandError::never_sent)?;
                 let watch = Watch::start(repository.clone());
                 let repository =
                     destination::repository::named(&monitor.cwd, &monitor.forge, repository).await;

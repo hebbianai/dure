@@ -6,8 +6,8 @@ use crate::claude_structured_runtime::cloud as claude;
 use crate::managed_structured_runtime::cloud;
 use crate::provider_login_observation::ProviderLoginObservationV1;
 use dure_app::{
-    AgentExecutionProfileV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1, ProviderIdV1,
-    ProviderRecoveryStore,
+    AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1,
+    ProviderIdV1, ProviderRecoveryStore,
 };
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
@@ -49,10 +49,24 @@ enum Destination {
         left_percent: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
         resets_at_ms: Option<i64>,
+        /// This start went there and the cloud surely took nothing of it, so
+        /// its task may go on here. An older client starts it again as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refused: Option<Refused>,
     },
     Here {
         why: Why,
     },
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Refused {
+    code: String,
+    /// The login it was refused for.
+    execution_profile: AgentExecutionProfileV1,
+    /// The agent that never got its task.
+    agent_id: AgentIdV1,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -123,6 +137,13 @@ async fn choose(
         .await
         .map_err(crate::agent_spawn_support::store_error)?
     {
+        let refused = (state.store.refused_cloud_start(&planned).await)
+            .map_err(crate::agent_spawn_support::store_error)?
+            .map(|code| Refused {
+                code,
+                execution_profile: planned.plan.request.execution_profile.clone(),
+                agent_id: planned.plan.agent_id.clone(),
+            });
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
@@ -132,6 +153,7 @@ async fn choose(
                     .then_some(planned.plan.request.execution_profile),
                 left_percent: None,
                 resets_at_ms: None,
+                refused,
             }),
             _ => Err(Why::Planned),
         });
@@ -240,6 +262,7 @@ async fn choose(
         execution_profile,
         left_percent,
         resets_at_ms: resets_at_ms.flatten(),
+        refused: None,
     }))
 }
 

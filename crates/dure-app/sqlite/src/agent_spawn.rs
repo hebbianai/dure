@@ -1168,6 +1168,32 @@ impl SqliteDomainStore {
                 }))
     }
 
+    /// Why the cloud took nothing of this start; see `refused_cloud_start_v1`.
+    /// None once its agent got a second message, which can have brought the
+    /// task there after all.
+    pub async fn refused_cloud_start(
+        &self,
+        start: &AgentSpawnJournalReceiptV1,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        let failed = |error| map_sqlx("refused_cloud_start", error);
+        let mut connection = self.pool.acquire().await.map_err(failed)?;
+        let events = events_for_operation(&mut connection, &start.operation_id).await?;
+        let Some(code) = dure_app::refused_cloud_start_v1(&events) else {
+            return Ok(None);
+        };
+        let messages: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM agent_turn_effects WHERE interaction_session_id = chat.interaction_session_id) \
+                  + (SELECT COUNT(*) FROM agent_queued_turns WHERE interaction_session_id = chat.interaction_session_id AND state = 'queued') \
+             FROM agent_interaction_sessions AS chat WHERE chat.agent_id = ?1",
+        )
+        .bind(start.plan.agent_id.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(failed)?
+        .unwrap_or(0);
+        Ok((messages <= 1).then(|| code.to_owned()))
+    }
+
     /// For a project, select its last successful Cloud Run, including Default.
     /// Otherwise, select up to ten different recently used non-default environments.
     /// As with listing, the index selects candidates and the journal proves them.
