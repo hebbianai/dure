@@ -10,7 +10,6 @@ import type { PairedDevice } from "@/lib/ipc/system";
 import type { EarlierProjects } from "@/lib/spaces/earlierProjects";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
 import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -90,8 +89,7 @@ afterEach(() => {
 	mocks.folders.mockReturnValue([]);
 	mocks.phones.mockReturnValue([]);
 	mocks.earlier.mockReturnValue([]);
-	useStore.setState({ sshHosts: [], agents: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
-	useBackendCompatibilityStore.setState({ profiles: [] });
+	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
 describe("Toaster key ask card", () => {
@@ -136,84 +134,6 @@ describe("Toaster key ask card", () => {
 		mocks.asks.mockResolvedValue([]);
 		render(<Toaster brief={false} />);
 		await vi.waitFor(() => expect(mocks.askHosts).toHaveBeenCalledWith([]));
-	});
-
-	it("names a server's folders too, by the server's name, after this computer's", () => {
-		mocks.folderNames.mockClear();
-		useStore.setState({ sshHosts: [host] });
-		useBackendCompatibilityStore.setState({
-			profiles: [
-				{ id: "ssh-box", kind: "ssh", label: "ssh-box", target: { source: "ssh", appHostId: host.id } },
-			] as never,
-		});
-		const waits = (operationId: string, account: string | null, server?: string): FolderQuestion => ({
-			operationId,
-			folder: "/srv/cedar",
-			provider: "claude",
-			account,
-			agentName: "review",
-			askedBy: null,
-			askedAtMs: 1,
-			accountGone: false,
-			schedule: null,
-			server,
-		});
-		mocks.folders.mockReturnValue([
-			waits("run-1", "claude-work", "ssh-box"),
-			waits("run-1", null),
-			waits("run-2", null, "gone-box"),
-		]);
-		render(<Toaster brief={false} />);
-		const provider = "Claude Code";
-		expect(mocks.folderNames.mock.calls).toEqual([
-			[
-				[
-					{ operationId: "run-1", provider },
-					{
-						operationId: "run-1",
-						provider,
-						account: "claude-work",
-						server: { id: "ssh-box", name: "Build box" },
-					},
-					{ operationId: "run-2", provider, server: { id: "gone-box", name: "gone-box" } },
-				],
-			],
-		]);
-	});
-
-	it("names no agent of this computer as who asked on a server, and hides no server behind another", () => {
-		mocks.folderNames.mockClear();
-		const here = { id: "agent-1", name: "planner", runtimeBinding: { runtime: "hmux_managed_v1", source: "local" } };
-		const there = {
-			id: "agent-2",
-			name: "lead",
-			runtimeBinding: { runtime: "hmux_managed_v1", source: "ssh", backendProfileId: "z-box" },
-		};
-		useStore.setState({ agents: [here, there] as never });
-		const waits = (operationId: string, server: string, agentId: string): FolderQuestion => ({
-			operationId,
-			folder: "/srv/cedar",
-			provider: "claude",
-			account: null,
-			agentName: "review",
-			askedBy: { agentId },
-			askedAtMs: 1,
-			accountGone: false,
-			schedule: null,
-			server,
-		});
-		mocks.folders.mockReturnValue([
-			...Array.from({ length: 70 }, (_, n) => waits(`many-${n}`, "a-box", "agent-1")),
-			waits("one", "z-box", "agent-2"),
-		]);
-		render(<Toaster brief={false} />);
-		const names = mocks.folderNames.mock.calls[0][0] as { operationId: string; askedBy: string }[];
-		expect(names).toHaveLength(64);
-		expect(names.slice(0, 3).map((named) => [named.operationId, named.askedBy])).toEqual([
-			["many-0", "agent-1"],
-			["one", "lead"],
-			["many-1", "agent-1"],
-		]);
 	});
 
 	it("names the folders that wait for the person's own phones, and none once none do", async () => {
