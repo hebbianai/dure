@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use dure_app::{
     AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventV1,
-    pull_request_facts,
+    listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -273,9 +273,15 @@ impl PullRequestObserver {
         self.runs.retain(|_, run| run.started_at_ms >= window_start);
         if self.runs.len() != known {
             changed = true;
-            let runs = &self.runs;
+            // Keep the whole history of each URL still in the watch window.
+            let urls: std::collections::BTreeSet<_> = self
+                .events
+                .iter()
+                .filter(|event| self.runs.contains_key(&event.subject.run))
+                .map(|event| event.pull_request.url.clone())
+                .collect();
             self.events
-                .retain(|event| runs.contains_key(&event.subject.run));
+                .retain(|event| urls.contains(&event.pull_request.url));
         }
         // Everything committed up to the newest change has been read; a
         // receipt stamped earlier may still be committing.
@@ -362,6 +368,7 @@ impl PullRequestObserver {
                             watched,
                             pull_requests,
                             now_ms,
+                            &self.events,
                         ));
                     }
                 }
@@ -439,12 +446,8 @@ pub(crate) async fn attach_to_runs(
         }
     };
     for (receipt, run) in receipts.iter().zip(runs.iter_mut()) {
-        let facts = pull_request_facts(
-            events
-                .iter()
-                .map(|record| &record.event)
-                .filter(|event| event.subject.run == receipt.operation_id),
-        );
+        let facts =
+            listed_pull_request_facts(&events, |subject| subject.run == receipt.operation_id);
         if !facts.is_empty() {
             run["pullRequests"] = json!(facts);
         }

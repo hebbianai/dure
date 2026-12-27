@@ -2231,6 +2231,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -4178,7 +4180,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     metadata.migration,
                     103,
                     104,
-                    &[],
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+                    ],
                     "migrate_v103_to_v104",
                 )
                 .await?;

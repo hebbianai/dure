@@ -233,6 +233,7 @@ impl Backend {
             .await
             .unwrap()
             .into_iter()
+            .filter(|record| record.event.subject.run.as_str() == run)
             .map(|record| (record.event.kind, record.event.pull_request.number))
             .collect()
     }
@@ -367,6 +368,94 @@ async fn closed_branches_idle_for_seven_days_from_the_host_close_even_after_rest
     backend.observer = PullRequestObserver::default();
     assert_eq!(backend.wake(expires + MINUTE).await, None);
     assert!(backend.forge.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_late_timeline_close_does_not_repeat_a_snapshot_close_after_restart() {
+    let root = TempDir::new().unwrap();
+    let runs = [branch_run("run", "/app/.git", "agent/fix", T0)];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(12, None);
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    let now = T0 + 120 * MINUTE;
+    backend.forge.show("agent/fix", closed.clone());
+    backend.wake(now).await;
+    assert_eq!(backend.kinds("run").await.len(), 2);
+    backend.store.store.close().await;
+
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    closed.timeline_items = serde_json::from_value(json!({"nodes":[
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:01Z"}
+    ]}))
+    .unwrap();
+    backend.forge.show("agent/fix", closed.clone());
+    backend.wake(now + 10 * MINUTE).await;
+    assert_eq!(backend.kinds("run").await.len(), 2);
+
+    closed.closed_at = Some("2026-12-06T02:19:00Z".into());
+    closed.timeline_items = serde_json::from_value(json!({"nodes":[
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:00:01Z"},
+        {"__typename":"ReopenedEvent","createdAt":"2026-12-06T02:15:00Z"},
+        {"__typename":"ClosedEvent","createdAt":"2026-12-06T02:19:01Z"}
+    ]}))
+    .unwrap();
+    backend.forge.show("agent/fix", closed);
+    backend.wake(now + 20 * MINUTE).await;
+    let records = backend
+        .store
+        .store
+        .pull_request_events_of_runs(std::slice::from_ref(&runs[0].run))
+        .await
+        .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.event.kind.code(), r.event.occurred_at_ms))
+            .collect::<Vec<_>>(),
+        [
+            ("pr.opened", T0 + 60 * MINUTE),
+            ("pr.closed", now),
+            ("pr.reopened", now + 15 * MINUTE),
+            ("pr.closed", now + 19 * MINUTE + 1_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_older_runs_open_pull_request_keeps_the_branch_watched_until_merge() {
+    let root = TempDir::new().unwrap();
+    let runs = [
+        branch_run("a", "/app/.git", "agent/fix", T0),
+        branch_run("b", "/app/.git", "agent/fix", T0 + 90 * MINUTE),
+    ];
+    let mut backend = Backend::new(CountedStore::scratch(&root, &runs).await);
+    let mut closed = pull_request(13, None);
+    closed.created_at = "2026-12-06T01:40:00Z".into();
+    closed.state = "CLOSED".into();
+    closed.closed_at = Some("2026-12-06T02:00:00Z".into());
+    backend
+        .forge
+        .pull_requests
+        .lock()
+        .unwrap()
+        .insert("agent/fix".into(), vec![pull_request(12, None), closed]);
+    let now = T0 + 120 * MINUTE;
+    assert_eq!(backend.wake(now).await, Some(now + MINUTE));
+    let later = now + 8 * 24 * 60 * MINUTE;
+    backend.observer = PullRequestObserver::default();
+    assert_eq!(backend.wake(later).await, Some(later + 10 * MINUTE));
+    backend
+        .forge
+        .show("agent/fix", pull_request(12, Some("2026-12-14T02:05:00Z")));
+    backend.wake(later + 10 * MINUTE).await;
+    assert!(
+        backend
+            .kinds("b")
+            .await
+            .contains(&(PullRequestEventKindV1::Merged, 12))
+    );
+    assert_eq!(backend.wake(later + 20 * MINUTE).await, None);
 }
 
 #[tokio::test]

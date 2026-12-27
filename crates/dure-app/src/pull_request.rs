@@ -204,6 +204,27 @@ pub struct PullRequestFactV1 {
     pub merged_at_ms: Option<i64>,
 }
 
+/// A Run (or an Agent across its Runs) lists only pull requests it opened
+/// or merged. Their history follows the URL even when another Run took over.
+#[must_use]
+pub fn listed_pull_request_facts(
+    history: &[PullRequestEventRecordV1],
+    belongs_to: impl Fn(&PullRequestEventSubjectV1) -> bool,
+) -> Vec<PullRequestFactV1> {
+    let events = history.iter().map(|record| &record.event);
+    let urls: std::collections::BTreeSet<_> = events
+        .clone()
+        .filter(|event| {
+            matches!(
+                event.kind,
+                PullRequestEventKindV1::Opened | PullRequestEventKindV1::Merged
+            ) && belongs_to(&event.subject)
+        })
+        .map(|event| &event.pull_request.url)
+        .collect();
+    pull_request_facts(events.filter(|event| urls.contains(&event.pull_request.url)))
+}
+
 /// Keep the latest host time of each kind, independent of append order.
 #[must_use]
 pub fn pull_request_facts<'a>(

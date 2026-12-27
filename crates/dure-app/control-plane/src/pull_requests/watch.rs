@@ -1,12 +1,14 @@
 //! Which repositories and branches the observer asks about.
 //!
 //! The newest Run's pull requests keep a branch watched after its worktree
-//! is gone. A merge ends the watch. If all its pull requests closed without
-//! merging, allow a week for a reopening within the Run's 30-day window.
+//! is gone. Its merge ends the watch. The pace also accounts for pull
+//! requests still open when the newest Run took over the branch.
 
 use std::collections::BTreeMap;
 
-use dure_app::{BranchRunV1, PullRequestEventV1, PullRequestStateV1, pull_request_facts};
+use dure_app::{
+    BranchRunV1, PullRequestEventKindV1, PullRequestEventV1, PullRequestStateV1, pull_request_facts,
+};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const CLOSED_WINDOW_MS: i64 = 7 * DAY_MS;
@@ -50,17 +52,30 @@ impl BranchWatch {
 
     pub(super) fn pace(&self, events: &[PullRequestEventV1], now_ms: i64) -> Pace {
         let newest = self.newest();
-        let facts = pull_request_facts(
-            events
-                .iter()
-                .filter(|event| event.subject.run == newest.run),
-        );
-        if facts
-            .iter()
-            .any(|fact| fact.state == PullRequestStateV1::Merged)
-        {
+        if events.iter().any(|event| {
+            event.subject.run == newest.run && event.kind == PullRequestEventKindV1::Merged
+        }) {
             return Pace::Finished;
         }
+        // Older Runs can still have an open pull request on this branch.
+        // Fold its full history before discarding earlier uses of the branch.
+        let urls: std::collections::BTreeSet<_> = events
+            .iter()
+            .filter(|event| self.runs.iter().any(|run| event.subject.run == run.run))
+            .map(|event| &event.pull_request.url)
+            .collect();
+        let mut facts = pull_request_facts(
+            events
+                .iter()
+                .filter(|event| urls.contains(&event.pull_request.url)),
+        );
+        facts.retain(|fact| match fact.state {
+            PullRequestStateV1::Merged => false,
+            PullRequestStateV1::Closed => fact
+                .closed_at_ms
+                .is_some_and(|at| at >= newest.started_at_ms),
+            PullRequestStateV1::Opened | PullRequestStateV1::Reopened => true,
+        });
         if facts
             .iter()
             .all(|fact| fact.state == PullRequestStateV1::Closed)

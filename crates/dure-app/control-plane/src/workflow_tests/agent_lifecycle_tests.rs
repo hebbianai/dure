@@ -255,6 +255,28 @@ async fn sweep_removes_only_eligible_merged_stopped_ephemeral_agents() {
                 10,
                 merge_at,
             ),
+            // Closing and reopening another Run's PR does not give it to eligible.
+            pr_event(
+                PullRequestEventKindV1::Opened,
+                persistent,
+                "run-persistent",
+                15,
+                merge_at - 60_000,
+            ),
+            pr_event(
+                PullRequestEventKindV1::Closed,
+                eligible,
+                "run-eligible",
+                15,
+                merge_at - 50_000,
+            ),
+            pr_event(
+                PullRequestEventKindV1::Reopened,
+                eligible,
+                "run-eligible",
+                15,
+                merge_at - 40_000,
+            ),
             pr_event(
                 PullRequestEventKindV1::Opened,
                 persistent,

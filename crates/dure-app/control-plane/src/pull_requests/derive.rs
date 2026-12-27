@@ -21,6 +21,7 @@ pub(super) fn events(
     watch: &BranchWatch,
     pull_requests: &[HeadPullRequest],
     observed_at_ms: i64,
+    history: &[PullRequestEventV1],
 ) -> Vec<PullRequestEventV1> {
     let Some(first_start) = watch.runs.first().map(|run| run.started_at_ms) else {
         return Vec::new();
@@ -47,16 +48,11 @@ pub(super) fn events(
             url: pull_request.url.clone(),
             head_branch: watch.branch.clone(),
         };
-        // A snapshot and the timeline can name the same close. Order by
-        // host time and include that occurrence only once.
+        // Order the host's timeline before assigning events to Runs.
         let mut facts =
             std::collections::BTreeSet::from([(opened_at, PullRequestEventKindV1::Opened)]);
         if let Some(at) = merged_at {
             facts.insert((at, PullRequestEventKindV1::Merged));
-        } else if pull_request.state == "CLOSED"
-            && let Some(at) = closed_at
-        {
-            facts.insert((at, PullRequestEventKindV1::Closed));
         }
         for item in pull_request.timeline_items.nodes.iter().flatten() {
             let (kind, timestamp) = match item {
@@ -76,7 +72,44 @@ pub(super) fn events(
             }
             facts.insert((at, kind));
         }
+        // GitHub can timestamp the ClosedEvent a second after closedAt.
+        // Only fall back to the snapshot when the last close is missing.
+        if merged_at.is_none()
+            && pull_request.state == "CLOSED"
+            && let Some(at) = closed_at
+            && !facts
+                .iter()
+                .any(|&(time, kind)| kind == PullRequestEventKindV1::Closed && time >= at)
+        {
+            facts.insert((at, PullRequestEventKindV1::Closed));
+        }
+
+        // A later answer can fill in a missing ClosedEvent. Keep the first
+        // recorded time for that close. Only a reopening (in either source)
+        // separates it from another close of this URL, even across restarts.
+        let known = history
+            .iter()
+            .filter(|event| event.pull_request.url == reference.url);
+        let reopened: std::collections::BTreeSet<_> = known
+            .clone()
+            .map(|event| (event.occurred_at_ms, event.kind))
+            .chain(facts.iter().copied())
+            .filter_map(|(at, kind)| (kind == PullRequestEventKindV1::Reopened).then_some(at))
+            .collect();
+        let known_closes = known
+            .filter(|event| event.kind == PullRequestEventKindV1::Closed)
+            .map(|event| event.occurred_at_ms);
         for (occurred_at, kind) in facts {
+            if kind == PullRequestEventKindV1::Closed
+                && known_closes.clone().any(|at| {
+                    reopened
+                        .range(at.min(occurred_at)..at.max(occurred_at))
+                        .next()
+                        .is_none()
+                })
+            {
+                continue;
+            }
             let run = owner(&watch.runs, occurred_at);
             let event = PullRequestEventV1::observed(
                 kind,
@@ -182,10 +215,10 @@ mod tests {
         )];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &open, 9)),
+            summary(&events("example/app", &watch, &open, 9, &[])),
             [("pr.opened", 12, "run", STARTED_MS + 3_600_000)]
         );
-        let late = events("example/app", &watch, &merged, 9);
+        let late = events("example/app", &watch, &merged, 9, &[]);
         assert_eq!(
             summary(&late),
             [
@@ -221,7 +254,7 @@ mod tests {
         ];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &answer, 9)),
+            summary(&events("example/app", &watch, &answer, 9, &[])),
             [("pr.opened", 11, "run", STARTED_MS - 86_400_000)]
         );
     }
@@ -245,7 +278,7 @@ mod tests {
                 {"__typename":"ClosedEvent","createdAt":"2026-12-06T05:00:00Z"}
             ]}
         })).unwrap();
-        let late = events("example/app", &watch, &[answer], 42);
+        let late = events("example/app", &watch, &[answer], 42, &[]);
         assert_eq!(
             summary(&late),
             [
@@ -258,6 +291,46 @@ mod tests {
             ]
         );
         assert!(late.iter().all(|event| event.observed_at_ms == 42));
+    }
+
+    #[test]
+    fn a_timeline_close_takes_precedence_over_an_earlier_snapshot_time() {
+        let watch = watch(vec![branch_run(
+            "run",
+            "/app/.git",
+            "agent/fix",
+            STARTED_MS,
+        )]);
+        let mut answer = pull_request(12, STARTED, None, Some("2026-12-06T01:00:00Z"));
+        let close = |at: &str| {
+            Some(HeadPullRequestEvent::Closed {
+                created_at: at.into(),
+            })
+        };
+        answer.timeline_items.nodes = vec![
+            close("2026-12-06T00:15:00Z"),
+            Some(HeadPullRequestEvent::Reopened {
+                created_at: "2026-12-06T00:30:00Z".into(),
+            }),
+        ];
+        let observed = |pr| events("example/app", &watch, &[pr], 42, &[]);
+        // An earlier cycle does not supply the missing final close.
+        let fallback = observed(answer.clone());
+        assert_eq!(fallback.len(), 4);
+        assert_eq!(fallback[3].occurred_at_ms, STARTED_MS + 3_600_000);
+        answer
+            .timeline_items
+            .nodes
+            .push(close("2026-12-06T01:00:01Z"));
+        assert_eq!(
+            summary(&observed(answer)),
+            [
+                ("pr.opened", 12, "run", STARTED_MS),
+                ("pr.closed", 12, "run", STARTED_MS + 900_000),
+                ("pr.reopened", 12, "run", STARTED_MS + 1_800_000),
+                ("pr.closed", 12, "run", STARTED_MS + 3_601_000),
+            ]
+        );
     }
 
     #[test]
@@ -278,7 +351,7 @@ mod tests {
             pull_request(12, STARTED, None, Some("2026-12-06T01:00:00Z")),
         ];
         assert_eq!(
-            summary(&events("example/app", &watch, &answer, 9)),
+            summary(&events("example/app", &watch, &answer, 9, &[])),
             [
                 ("pr.opened", 12, "run", STARTED_MS),
                 ("pr.closed", 12, "run", STARTED_MS + 3_600_000),
@@ -300,7 +373,7 @@ mod tests {
         )];
 
         assert_eq!(
-            summary(&events("example/app", &watch, &answer, 9)),
+            summary(&events("example/app", &watch, &answer, 9, &[])),
             [
                 ("pr.opened", 12, "first", STARTED_MS + 3_600_000),
                 ("pr.merged", 12, "second", STARTED_MS + 10_800_000),
@@ -324,7 +397,8 @@ mod tests {
                 "example/app",
                 &watch,
                 &[pull_request(12, "yesterday", None, None), foreign],
-                9
+                9,
+                &[]
             )
             .is_empty()
         );
@@ -361,7 +435,7 @@ mod tests {
 
         let closed_unmerged = |watch: &BranchWatch, pulls: &[HeadPullRequest]| {
             let now = STARTED_MS + 12_000_000;
-            watch.pace(&events("example/app", watch, pulls, now), now)
+            watch.pace(&events("example/app", watch, pulls, now, &[]), now)
                 == crate::pull_requests::watch::Pace::Closed
         };
         assert!(closed_unmerged(&watch, std::slice::from_ref(&closed)));

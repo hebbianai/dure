@@ -3,8 +3,8 @@
 //!
 //! Asking `gh pr list --head` once per branch spends a request per branch on
 //! every pass, out of the hourly budget the person's own `gh` shares. One
-//! GraphQL request with an alias per branch answers for all of them at the
-//! same cost, and says how much of that budget is left.
+//! GraphQL request with an alias per branch answers for all of them and
+//! reports the remaining budget. A full query of 40 branches costs 2 points.
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
