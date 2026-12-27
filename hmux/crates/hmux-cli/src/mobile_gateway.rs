@@ -4812,6 +4812,7 @@ mod tests {
                     input_output_timing: None,
                     find: None,
                     content_reduced: false,
+                    exit_tail: None,
                 },
             ))),
         }

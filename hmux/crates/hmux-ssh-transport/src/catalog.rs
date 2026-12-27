@@ -518,8 +518,8 @@ pub fn list_sessions_with_facts_over_ssh(
     list_sessions_from_top(ssh, limit, Some((transport, connection, deadline)), None)
 }
 
-/// A listing can skip unreadable manifests or report liveness on a different
-/// login node. Check an ambiguous shell within the listing's original deadline.
+/// Only a listing miss can hide an archived exit. Use the remaining listing
+/// deadline for that exact lookup.
 pub fn list_sessions_with_standalone_exit_over_ssh(
     ssh: SshExecConfig,
     standalone: Option<&hmux_client::SessionCatalogIdentity>,
@@ -528,19 +528,10 @@ pub fn list_sessions_with_standalone_exit_over_ssh(
     let started = std::time::Instant::now();
     let sessions = list_sessions_with_facts_over_ssh(ssh.clone(), timeout)?;
     if let Some(key) = standalone {
-        let mut rows = sessions.iter().filter(|row| {
+        let listed = sessions.iter().any(|row| {
             row.session_id == key.session_id() && row.workspace_id == key.workspace_id()
         });
-        let check = match rows.next() {
-            None => true,
-            Some(row) => {
-                row.session_class == RemoteSessionClass::Standalone
-                    && row.lifecycle == RemoteSessionLifecycle::Ready
-                    && row.host_liveness == Some(RemoteHostLiveness::Absent)
-                    && rows.next().is_none()
-            }
-        };
-        if check && session_ended_over_ssh(ssh, key, timeout.saturating_sub(started.elapsed()))? {
+        if !listed && session_ended_over_ssh(ssh, key, timeout.saturating_sub(started.elapsed()))? {
             return Ok((Vec::new(), true));
         }
     }

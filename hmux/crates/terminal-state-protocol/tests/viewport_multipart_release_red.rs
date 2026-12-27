@@ -145,6 +145,7 @@ fn styled_unicode_hyperlink_frame() -> ViewportFrame {
         input_output_timing: None,
         find: None,
         content_reduced: false,
+        exit_tail: None,
     }
 }
 

@@ -509,21 +509,39 @@ fn remote_hmux_catalog_propagates_a_refused_or_late_second_request() {
 }
 
 #[test]
-fn remote_hmux_catalog_checks_both_a_miss_and_a_ready_row_with_no_local_pid() {
-    for listed in [false, true] {
-        for reply in [ExitReply::Unknown, ExitReply::Ended] {
-            let fixture = GatewayFixture::start(GatewayMode::Lookup { reply, listed });
-            let (sessions, ended) = list_sessions_with_standalone_exit_over_ssh(
-                fixture.fresh_config("standalone"),
-                Some(&shell()),
-                TRANSACTION_TIMEOUT,
-            )
-            .unwrap();
-            assert_eq!(fixture.state.take_requested_versions(), [17, 18]);
-            assert_eq!(ended, reply == ExitReply::Ended);
-            assert_eq!(sessions.len(), usize::from(listed && !ended));
-        }
+fn remote_hmux_catalog_checks_a_missing_shell() {
+    for reply in [ExitReply::Unknown, ExitReply::Ended] {
+        let fixture = GatewayFixture::start(GatewayMode::Lookup {
+            reply,
+            listed: false,
+        });
+        let (sessions, ended) = list_sessions_with_standalone_exit_over_ssh(
+            fixture.fresh_config("standalone"),
+            Some(&shell()),
+            TRANSACTION_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(fixture.state.take_requested_versions(), [17, 18]);
+        assert_eq!(ended, reply == ExitReply::Ended);
+        assert!(sessions.is_empty());
     }
+}
+
+#[test]
+fn remote_hmux_catalog_keeps_a_ready_row_without_a_second_command() {
+    let fixture = GatewayFixture::start(GatewayMode::Lookup {
+        reply: ExitReply::Refused,
+        listed: true,
+    });
+    let result = list_sessions_with_standalone_exit_over_ssh(
+        fixture.fresh_config("ready"),
+        Some(&shell()),
+        TRANSACTION_TIMEOUT,
+    );
+    assert_eq!(fixture.state.take_requested_versions(), [17]);
+    let (sessions, ended) = result.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(!ended);
 }
 
 #[test]

@@ -1,10 +1,9 @@
-import {
-	type InputReceipt,
-	type ResizeReceipt,
-	type TerminalEvent,
-	ViewportAnchorStatus,
-	type ViewportFrame,
-	type WheelReceipt,
+import type {
+	InputReceipt,
+	ResizeReceipt,
+	TerminalEvent,
+	ViewportFrame,
+	WheelReceipt,
 } from "@/contracts/terminalStateProtocol";
 import type { DecodedTerminalStateRecord } from "../protocol/terminalStateProtocol";
 import type { TerminalInputFence } from "./terminalInputIntent";
@@ -104,20 +103,15 @@ export function reduceStructuredTerminalViewportRecord(
 	});
 }
 
-/** A negotiated return to the tail without a scroll intent can be the
- * Host's exit picture. Buffer switches and pruned or clamped anchors are
- * ordinary changes to the live viewport. */
-export function isExitTailCandidate(
+/** Only the Host can distinguish the final picture from an ordinary
+ * return to the tail after a buffer switch or a lost history anchor. */
+export function shouldHoldExitTail(
 	previous: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
 	next: TerminalViewportFrameReplica<InstalledTerminalViewportFrame>,
 	capabilities: ReadonlySet<string>,
 ): boolean {
-	const pinned = previous.frame?.frame;
-	const tail = next.frame?.frame;
-	return pinned?.followTail === false && tail?.followTail === true &&
-		pinned.activeBuffer === tail.activeBuffer &&
-		tail.anchorStatus === ViewportAnchorStatus.FOLLOW_TAIL &&
-		next.appliedIntentSeq === previous.appliedIntentSeq &&
+	return previous.frame?.frame.followTail === false &&
+		next.frame?.frame.exitTail === true &&
 		capabilities.has("terminal_exit_tail_v1");
 }
 

@@ -385,7 +385,7 @@ mod tests {
             }
             let (mut surface, seed) =
                 WindowsTerminalSurface::attach(&mut host, &fence, &selected, None).unwrap();
-            assert!(!surface.prepare_exit());
+            assert_eq!(frame(&seed).exit_tail, None);
             let scroll = terminal_record(
                 &host,
                 &fence,
@@ -398,14 +398,18 @@ mod tests {
             let record = decode_record(&encode_record(1, &scroll).unwrap()).unwrap();
             surface.apply_viewport(&mut host, &fence, &record).unwrap();
             let pinned = surface.capture(&mut host, &fence).unwrap().unwrap();
+            assert_eq!(frame(&pinned).exit_tail, None);
             assert!(!frame(&pinned).follow_tail);
             assert_eq!(surface.prepare_exit(), requested);
             let last = surface.capture(&mut host, &fence).unwrap();
             assert_eq!(last.is_some(), requested);
             if let Some(last) = last {
+                assert_eq!(frame(&last).exit_tail, Some(true));
                 assert!(frame(&last).follow_tail);
                 assert!(frame(&last).rows == frame(&seed).rows);
             }
+            assert!(!surface.prepare_exit());
+            assert!(surface.capture(&mut host, &fence).unwrap().is_none());
             surface.detach(&mut host, &fence).unwrap();
         }
     }

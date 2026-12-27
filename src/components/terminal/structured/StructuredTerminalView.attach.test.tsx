@@ -10,6 +10,7 @@ import {
 	clearHmuxPaneHealth,
 	getHmuxPaneHealth,
 } from "@/lib/terminal/hmuxPaneHealthStore";
+import { decodeTerminalStateRecord } from "@/lib/terminal/protocol/terminalStateProtocol";
 import { STRUCTURED_TERMINAL_INITIAL_DELIVERY_TIMEOUT_MS } from "@/lib/terminal/structuredTerminalRecordAdapter";
 import {
 	hmuxManagedBinding,
@@ -31,6 +32,7 @@ import {
 	executionMarkerRecord,
 	inputReceiptRecord,
 	resizeAppliedReceiptRecord,
+	viewportFramePartRecords,
 	viewportFrameRecord,
 } from "@/test/terminalRecordFixtures";
 import { StructuredTerminalRecoveryStatus } from "./StructuredTerminalRecoveryStatus";
@@ -2681,6 +2683,50 @@ describe("StructuredTerminalView resize transaction", () => {
 			await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
 		});
 
+		it("shows every ordinary return to the tail even when a buffer change was coalesced", async () => {
+			const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+			const view = renderTerminalView(freeTerminal("running-after-reset"));
+			await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+			await deliverViewportFrame(records[0], {
+				followTail: false, hasMoreAfter: true, texts: ["pinned"],
+			});
+			for (const revision of [4n, 5n, 6n]) {
+				await deliverViewportFrame(records[0], {
+					projectionRevision: revision, followTail: true, texts: [`live ${revision}`],
+				});
+				expect(visibleTerminalText(view.container)).toContain(`live ${revision}`);
+			}
+			expect(onExit).not.toHaveBeenCalled();
+		});
+
+		it.each(["closed", "read failure", "new frame"])(
+			"releases a marked picture without an exit on %s", async (next) => {
+				const records = installAttachMock(() => ({ selectedCapabilities: ["terminal_exit_tail_v1"] }));
+				const view = renderTerminalView(freeTerminal(`marked-${next}`));
+				await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+				await deliverViewportFrame(records[0], {
+					followTail: false, hasMoreAfter: true, texts: ["pinned"],
+				});
+				await deliverViewportFrame(records[0], {
+					projectionRevision: 2n, exitTail: true, texts: ["last received"],
+				});
+				expect(visibleTerminalText(view.container)).toContain("pinned");
+				if (next === "new frame") {
+					await deliverViewportFrame(records[0], { projectionRevision: 3n, texts: ["newer"] });
+				} else if (next === "closed") {
+					await deliverRecord(records[0], closedRecord("hmux_transport_closed", "lost", "reconnect"));
+				} else {
+					const waiter = mocks.pullWaiters.get(structuredObserverId(1))?.shift();
+					expect(waiter).toBeDefined();
+					await act(async () => waiter?.reject(new Error("transport lost")));
+				}
+				await waitFor(() => expect(visibleTerminalText(view.container)).toContain(
+					next === "new frame" ? "newer" : "last received",
+				));
+				expect(onExit).not.toHaveBeenCalled();
+			},
+		);
+
 		it.each([
 			{ before: false, atExit: false },
 			{ before: true, atExit: true },
@@ -2710,10 +2756,15 @@ describe("StructuredTerminalView resize transaction", () => {
 			});
 			expect(visibleTerminalText(view.container)).toContain("reading here");
 			await show(before);
-			await deliverViewportFrame(records[0], {
+			const last = viewportFrameRecord({
 				projectionRevision: 3n, appliedIntentSeq: 1n, followTail: true,
-				texts: ["disk full"],
+				exitTail: true, texts: ["disk full"],
 			});
+			expect(decodeTerminalStateRecord(last).record.body).toMatchObject({
+				case: "viewportFrame", value: { exitTail: true },
+			});
+			await deliverRecords(records[0], ...(before ? viewportFramePartRecords(last) : [last]));
+			await flushFrames();
 			expect(visibleTerminalText(view.container)).toContain("reading here");
 			await show(atExit);
 			expect(mocks.detach).not.toHaveBeenCalled();
