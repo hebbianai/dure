@@ -34,6 +34,7 @@ const MAX_ORGANIZATION_NAME_CHARS: usize = 80;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ProviderLoginObservationV1 {
     pub(crate) usage: LoginUsageV1,
+    pub(crate) pay_by_use: bool,
     /// The provider account this login signs in as, when the provider records
     /// it. Two logins with one account share its limits.
     pub(crate) account: Option<String>,
@@ -484,6 +485,7 @@ pub(crate) fn observe(
                     account("organizationType"),
                 ),
                 signed_in: None,
+                pay_by_use: false,
             }
         }
         "codex" => {
@@ -525,6 +527,9 @@ pub(crate) fn observe(
                 .and_then(jwt_claims);
             ProviderLoginObservationV1 {
                 usage,
+                pay_by_use: auth
+                    .as_ref()
+                    .is_some_and(|auth| auth["auth_mode"] == "apikey"),
                 account: text(workspace),
                 organization: organization(
                     provider_id,

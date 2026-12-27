@@ -86,7 +86,9 @@ pub(super) async fn preview_agent_spawn(
     authority: &BackendRequestAuthority,
     body: &Value,
 ) -> Result<Value, String> {
-    preview_agent_spawn_at(state, authority, body, None).await
+    preview_agent_spawn_at(state, authority, body, None)
+        .await
+        .map_err(|error| error.message)
 }
 
 pub(crate) async fn preview_agent_spawn_at(
@@ -94,7 +96,7 @@ pub(crate) async fn preview_agent_spawn_at(
     authority: &BackendRequestAuthority,
     body: &Value,
     resolved: Option<(&project_catalog::ProjectAuthority, &str, bool)>,
-) -> Result<Value, String> {
+) -> Result<Value, BackendDispatchError> {
     let incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     if incoming.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1
@@ -423,9 +425,6 @@ async fn refuse_unusable_account(
 pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
-        "agent_spawn_no_provider_room" => {
-            Some("Dure can’t tell which has room now. Choose a provider.")
-        }
         "codex_app_server_credential_unavailable" => Some(
             "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
              choose another account, then try again.",

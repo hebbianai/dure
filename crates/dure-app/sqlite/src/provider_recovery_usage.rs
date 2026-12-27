@@ -707,7 +707,10 @@ impl crate::SqliteDomainStore {
                 {
                     continue;
                 }
-                let Some((used, at)) = room.reading.filter(|(_, at)| ProviderRecoveryUsageV1::is_recent(*at, now)) else {
+                let Some((used, at)) = room
+                    .reading
+                    .filter(|(_, at)| ProviderRecoveryUsageV1::is_recent(*at, now))
+                else {
                     unknown.get_or_insert(index);
                     continue;
                 };

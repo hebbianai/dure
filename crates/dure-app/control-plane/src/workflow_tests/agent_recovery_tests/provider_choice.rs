@@ -118,7 +118,8 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
     let preview = async |key: &str| dispatch(state, &start(key)).await.unwrap();
     let first = preview("first").await;
     assert_eq!(first["receipt"]["plan"]["request"]["providerId"], "codex");
-    assert_eq!(first["providerNotice"]["remainingPercent"], 90);
+    assert_eq!(first["providerNotice"]["leftPercent"], 90);
+    assert_eq!(first["providerNotice"]["window"], "weekly");
     assert_eq!(
         first["receipt"]["plan"]["request"]["permissionMode"],
         "default"
@@ -149,10 +150,22 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         .await
         .unwrap();
     readings(home, now, 100, 1);
-    assert_eq!(
-        dispatch(state, &start("full")).await.unwrap_err().code,
-        "agent_spawn_no_provider_room"
-    );
+    fs::write(
+        home.join("accounts/codex-unselected/auth.json"),
+        r#"{"auth_mode":"apikey"}"#,
+    )
+    .unwrap();
+    let full = dispatch(state, &start("full")).await.unwrap_err();
+    assert_eq!(full.code, "agent_spawn_no_provider_room");
+    let details = full.details.unwrap();
+    let entries = details["logins"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["reason"], "unknown");
+    assert_eq!(entries[1]["reason"], "limit");
+    assert_eq!(entries[1]["limit"]["window"], "weekly");
+    assert_eq!(entries[1]["executionProfile"]["reference_id"], "east");
+    assert_eq!(entries[2]["reason"], "paid");
+    assert_eq!(details["nextRoomAtMs"], (now + 24 * 3600) * 1000);
     readings(home, now - 1900, 1, 1);
     assert_eq!(
         dispatch(state, &start("stale")).await.unwrap_err().code,
@@ -221,8 +234,7 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         default["receipt"]["plan"]["request"]["providerId"],
         "claude"
     );
-    // A missing selection never switches to another account. The sole
-    // remaining system login can still start, without a claim of spare room.
+    // A missing selection never makes the other login the sole one.
     selections
         .accounts
         .insert(policy.provider_id.clone(), "forgotten".into());
@@ -231,11 +243,15 @@ async fn provider_choice_uses_target_readings_and_never_reassigns_a_planned_star
         .put_app_selected_accounts(&selections)
         .await
         .unwrap();
-    let only = preview("only").await;
+    let error = dispatch(state, &start("only")).await.unwrap_err();
+    assert_eq!(error.code, "agent_spawn_no_provider_room");
+    let details = error.details.unwrap();
     assert_eq!(
-        only["receipt"]["plan"]["request"]["executionProfile"]["kind"],
-        "provider_default"
+        details["logins"][0]["executionProfile"]["reference_id"],
+        "forgotten"
     );
-    assert_eq!(only["providerNotice"]["reason"], "only_login");
+    assert_eq!(details["logins"][0]["reason"], "unconfirmed");
+    assert_eq!(details["logins"][1]["reason"], "unknown");
+    assert!(details.get("nextRoomAtMs").is_none());
     assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
 }
