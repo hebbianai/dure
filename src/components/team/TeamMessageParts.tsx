@@ -360,16 +360,18 @@ export function ThreadLine({
 	);
 }
 
-/** Whom a message did not reach, and why. `onSendAgain` sends one again that
- * its agent never got or may not have. */
+/** Whom a message did not reach, and why. `onSendAgain` sends it again to an
+ * agent that never got it or may not have, where `sendsAgain` offers that. */
 export function NotDeliveredLines({
 	message,
 	busy = false,
+	sendsAgain,
 	onSendAgain,
 }: {
 	message: TeamMessage;
 	busy?: boolean;
-	onSendAgain?(): void;
+	sendsAgain?(agent: PrincipalId): boolean;
+	onSendAgain?(agent: PrincipalId): void;
 }) {
 	const { snapshot } = useTeamChannels();
 	const openTerminal = useContext(OpenAgentTerminal);
@@ -399,8 +401,8 @@ export function NotDeliveredLines({
 							{t("work.conversation.openTerminal")}
 						</Button>
 					)}
-					{canSendAgain(each.reason) && onSendAgain && (
-						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" disabled={busy} onClick={onSendAgain}>
+					{canSendAgain(each.reason) && sendsAgain?.(each.agent) && (
+						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" disabled={busy} onClick={() => onSendAgain?.(each.agent)}>
 							{t("team.notDelivered.sendAgain")}
 						</Button>
 					)}

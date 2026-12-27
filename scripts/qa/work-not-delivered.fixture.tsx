@@ -115,7 +115,7 @@ await store.start();
 store.show(ORG, CONVERSATION);
 await new Promise((done) => setTimeout(done, 50));
 const actions = channelsActions(store, host.client);
-if (scene === "again") await actions.sendAgain?.(conversationKey(ORG, CONVERSATION), 1);
+if (scene === "again") await actions.sendAgain?.(conversationKey(ORG, CONVERSATION), 1, AGENT_PRINCIPAL);
 
 function WorkNotDeliveredFixture() {
 	const state = useSyncExternalStore(

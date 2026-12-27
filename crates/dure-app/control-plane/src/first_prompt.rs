@@ -14,7 +14,7 @@
 //! to another account or a restart, what became of the old one's prompt says
 //! nothing of the new one's.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dure_app::WorkflowSessionGenerationV1;
@@ -46,6 +46,11 @@ pub(crate) enum FirstPrompt {
 }
 
 impl FirstPrompt {
+    /// Whether nothing the Host says later changes it.
+    fn is_settled(self) -> bool {
+        matches!(self, Self::Written | Self::LetGo(_))
+    }
+
     pub(crate) fn of(said: Option<&FreshPromptProjection>) -> Self {
         let Some(said) = said else {
             return Self::NotSaid;
@@ -102,12 +107,27 @@ struct Known {
     queue: VecDeque<HeldPrompt>,
     /// By the terminal of the start it was sent to, the oldest first.
     answers: VecDeque<(String, FirstPrompt)>,
+    /// The terminals of the starts whose prompt is watched now.
+    starts: HashSet<String>,
 }
 
 impl FirstPrompts {
-    /// Watches what becomes of the prompt `session`'s Host holds.
+    /// Watches what becomes of the prompt `session`'s Host holds. A start's
+    /// is watched once, however often the start is asked for again.
     pub(crate) fn follow(&self, session: WorkflowSessionGenerationV1, sender: HeldFor) {
-        self.known().queue.push_back(HeldPrompt { session, sender });
+        let mut known = self.known();
+        if matches!(sender, HeldFor::Start) {
+            let epoch = &session.terminal_epoch;
+            let settled = known
+                .answers
+                .iter()
+                .any(|(known, answer)| known == epoch && answer.is_settled());
+            if settled || !known.starts.insert(epoch.clone()) {
+                return;
+            }
+        }
+        known.queue.push_back(HeldPrompt { session, sender });
+        drop(known);
         self.added.notify_one();
     }
 
@@ -124,8 +144,19 @@ impl FirstPrompts {
         }
     }
 
+    /// Remembers `answer`. One that says nothing, as from a Host that stopped
+    /// meanwhile, does not take the place of what the Host had said.
     fn answered(&self, terminal_epoch: &str, answer: FirstPrompt) {
         let mut known = self.known();
+        known.starts.remove(terminal_epoch);
+        if !answer.is_settled()
+            && known
+                .answers
+                .iter()
+                .any(|(epoch, heard)| epoch == terminal_epoch && heard.is_settled())
+        {
+            return;
+        }
         known.answers.retain(|(epoch, _)| epoch != terminal_epoch);
         if known.answers.len() == ANSWERS_KEPT {
             known.answers.pop_front();
@@ -257,5 +288,34 @@ mod tests {
         prompts.answered("terminal-1", gone);
         assert_eq!(prompts.standing("terminal-1", None), gone);
         assert_eq!(prompts.standing("terminal-2", None), FirstPrompt::NotSaid);
+    }
+
+    #[test]
+    fn a_start_asked_for_again_is_watched_once_and_keeps_what_its_host_said() {
+        let session = || {
+            serde_json::from_value::<WorkflowSessionGenerationV1>(json!({
+                "sessionId": "session", "workspaceId": "workspace", "providerId": "claude",
+                "runnerPrincipal": "runner", "runnerInstance": "instance", "channelEpoch": "1",
+                "hostInstanceId": "host", "terminalEpoch": "terminal-1",
+            }))
+            .unwrap()
+        };
+        let prompts = FirstPrompts::default();
+        let waiting = || prompts.known().queue.len();
+        prompts.follow(session(), HeldFor::Start);
+        prompts.follow(session(), HeldFor::Start);
+        assert_eq!(waiting(), 1);
+
+        // Nobody could say: asked for again, its Host is asked again.
+        prompts.answered("terminal-1", FirstPrompt::Unknown);
+        prompts.follow(session(), HeldFor::Start);
+        assert_eq!(waiting(), 2);
+
+        let gone = FirstPrompt::LetGo(FreshPromptLetGoReason::AgentExited);
+        prompts.answered("terminal-1", gone);
+        prompts.follow(session(), HeldFor::Start);
+        assert_eq!(waiting(), 2);
+        prompts.answered("terminal-1", FirstPrompt::Unknown);
+        assert_eq!(prompts.standing("terminal-1", None), gone);
     }
 }

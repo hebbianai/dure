@@ -29,6 +29,7 @@ import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import {
 	type ConversationKey,
+	type PrincipalId,
 	type TeamMessage,
 	type TeamNotice,
 	type TeamOutcome,
@@ -231,13 +232,21 @@ export function TeamMessageRow({
 	// Its agent never got it, or may not have. "Sent" under it would say the
 	// opposite.
 	const missed = message.notDelivered?.some(({ reason }) => canSendAgain(reason)) === true;
-	// Its words stand below again: what became of them is said there.
-	const sentAgain =
-		missed &&
-		snapshot.messages.get(conversation)?.some((each) => each.author === viewer && each.clientId === sentAgainAs(message));
+	// Where its words stand below again for an agent, what became of them is
+	// said there.
+	const beside = missed ? (snapshot.messages.get(conversation) ?? []) : [];
+	const notDelivered = message.notDelivered?.filter(
+		({ agent, reason }) =>
+			!canSendAgain(reason) || !beside.some((each) => each.author === viewer && each.clientId === sentAgainAs(message, agent)),
+	);
 	// One's own words, as an edit takes them: a question or a chosen answer
 	// stands once.
 	const sendAgain = controls.edit && !sentSecret ? actions.sendAgain : undefined;
+	// A thread reaches the agent that started it with every message. Another
+	// agent's message can't go there again without that one getting it twice.
+	const starter = beside.find((each) => each.seq === message.threadRoot)?.author;
+	const reachesOnly = (agent: PrincipalId) =>
+		message.threadRoot === undefined || starter === agent || (starter !== undefined && snapshot.directory.get(starter)?.kind === "person");
 	const content = (
 		<TeamMessageContent
 			body={message.body}
@@ -343,13 +352,12 @@ export function TeamMessageRow({
 					/>
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
-				{!sentAgain && (
-					<NotDeliveredLines
-						message={message}
-						busy={busy}
-						onSendAgain={sendAgain && (() => void request(() => sendAgain(conversation, seq)))}
-					/>
-				)}
+				<NotDeliveredLines
+					message={{ ...message, notDelivered }}
+					busy={busy}
+					sendsAgain={sendAgain && reachesOnly}
+					onSendAgain={(agent) => void request(async () => sendAgain?.(conversation, seq, agent) ?? { taken: false })}
+				/>
 				{!deleted && !sentSecret && !(missed && (message.receipt ?? "sent") === "sent") && message.author === viewer && organization?.personal && place?.kind === "dm" && message.receipt !== "none" && (
 					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
 						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}

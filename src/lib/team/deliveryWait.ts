@@ -1,4 +1,4 @@
-import type { TeamMessage } from "@/lib/team/teamModel";
+import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
 
 /** The agent is mid-step and has not taken the message yet. */
 export const AGENT_STEP = "agent.step";
@@ -18,9 +18,9 @@ const SEND_AGAIN: ReadonlySet<string> = new Set([
 
 export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);
 
-/** The client id `message` is sent again under: always the same, so however
- * often it is sent again, its words stand there once more only. */
-export const sentAgainAs = (message: TeamMessage): string => `again-${message.id}`;
+/** The client id `message` is sent again to `agent` under: always the same, so
+ * however often it is sent again, its words stand there once more only. */
+export const sentAgainAs = (message: TeamMessage, agent: PrincipalId): string => `again-${message.id}-${agent}`;
 
 const WAITING = new Set([
 	AGENT_STEP,

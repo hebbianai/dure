@@ -158,16 +158,41 @@ describe("a message an agent never got", () => {
 		fireEvent.click(again()!);
 		// A second press while the first is on its way does nothing.
 		fireEvent.click(again()!);
-		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1);
+		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1, "theo");
 		await act(async () => answer({ taken: true }));
 		expect(again()).not.toBeNull();
 	});
 
 	it("says no more of it once its words stand there again", () => {
 		const first = missed("delivery.write_failed");
-		const row = show(first, { sendAgain: vi.fn() }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1" })]);
+		const row = show(first, { sendAgain: vi.fn() }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" })]);
 		expect(again()).toBeNull();
 		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
+	});
+
+	it("goes on saying why another agent did not get it", () => {
+		const first = missed("delivery.write_failed", {
+			notDelivered: [
+				{ agent: "theo", reason: "delivery.write_failed" },
+				{ agent: "ada", reason: "delivery.agent_exited" },
+			],
+		});
+		const sendAgain = vi.fn(async () => ({ taken: true }) as const);
+		const row = show(first, { sendAgain }, [first, message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" })]);
+		expect(row.textContent).not.toContain(t("team.notDelivered.writeFailed", { agent: "Theo" }));
+		fireEvent.click(again()!);
+		expect(sendAgain).toHaveBeenCalledExactlyOnceWith(C, 1, "ada");
+	});
+
+	it("is not offered in a thread whose starter, another agent, would get it twice", () => {
+		const reply = (agent: string) => missed("delivery.write_failed", { id: "c:3", seq: 3, threadRoot: 2, notDelivered: [{ agent, reason: "delivery.write_failed" }] });
+		const root = message({ id: "c:2", seq: 2, author: "theo" });
+		const sendAgain = vi.fn();
+		show(reply("ada"), { sendAgain }, [root, reply("ada")]);
+		expect(again()).toBeNull();
+		cleanup();
+		show(reply("theo"), { sendAgain }, [root, reply("theo")]);
+		expect(again()).not.toBeNull();
 	});
 
 	it("doesn't call it sent, but still says that it was read", () => {
@@ -177,7 +202,7 @@ describe("a message an agent never got", () => {
 		const first = missed("delivery.write_failed");
 		expect(show(first).textContent).not.toContain(sent);
 		cleanup();
-		const again = message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1" });
+		const again = message({ id: "c:2", seq: 2, author: "mina", clientId: "again-c:1-theo" });
 		expect(show(first, {}, [first, again]).textContent).not.toContain(sent);
 		cleanup();
 		expect(show(missed("delivery.unconfirmed", { receipt: "read" })).textContent).toContain(t("team.message.receipt.read"));

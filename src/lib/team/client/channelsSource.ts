@@ -295,14 +295,14 @@ export function channelsActions(
 					? { taken: true, notice: { reason: limited.reason, untilMs: limited.untilMs } }
 					: { taken: true };
 			}),
-		sendAgain: (key, seq) =>
+		sendAgain: (key, seq, agent) =>
 			inConversation(key, async (organization, conversation) => {
 				const shown = shownMessage(organization, conversation, seq);
 				if (!shown) return unknownMessage;
 				const { threadRoot, attachments = [], answers } = shown;
 				const root = threadRoot === undefined ? undefined : shownMessage(organization, conversation, threadRoot);
 				if (threadRoot !== undefined && !root) return unknownMessage;
-				const clientId = sentAgainAs(shown);
+				const clientId = sentAgainAs(shown, agent);
 				// A file belongs to the one message it went with.
 				const drafts: TeamDraftFile[] = [];
 				try {
@@ -320,7 +320,8 @@ export function channelsActions(
 					conversation,
 					...(threadRoot === undefined || !root ? {} : { thread: threadRoot, target: targetOf(root) }),
 					body: shown.body,
-					mentions: shown.mentions,
+					// Whoever else it named has it.
+					mentions: shown.mentions.filter((mention) => mention === agent),
 					clientId,
 					...(answers === undefined ? {} : { answers: { seq: answers.seq } }),
 					...(sent.length ? { attachments: sent } : {}),

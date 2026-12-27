@@ -68,7 +68,7 @@ describe("a message sent again", () => {
 		seq: 1,
 		author: "prn-me",
 		body: "the plan",
-		mentions: [],
+		mentions: ["prn-other", "prn-agent"],
 		clientId: "first",
 		createdAtMs: 1,
 		replies: 0,
@@ -93,15 +93,17 @@ describe("a message sent again", () => {
 		const send = vi.fn<WorkspaceFiles["send"]>(async (_conversation, file) => sentAs(file.name, `att-${file.clientId}`));
 		const read = vi.fn<WorkspaceFiles["read"]>(async () => new TextEncoder().encode("# one") as Uint8Array<ArrayBuffer>);
 		const { actions, posts } = await shown({ send, read });
-		const twice = await Promise.all([actions.sendAgain!(PLANS, 1), actions.sendAgain!(PLANS, 1)]);
+		const twice = await Promise.all([actions.sendAgain!(PLANS, 1, "prn-agent"), actions.sendAgain!(PLANS, 1, "prn-agent")]);
 		expect(twice.map(({ taken }) => taken)).toEqual([true, true]);
-		await actions.sendAgain!(PLANS, 1);
+		await actions.sendAgain!(PLANS, 1, "prn-agent");
 		expect(posts).toHaveLength(3);
 		for (const post of posts) {
 			expect(post).toMatchObject({
 				body: "the plan",
-				clientId: "again-msg-first",
-				attachments: [{ id: "att-again-msg-first-f0", name: "plan.md" }],
+				// The other agent it named has it.
+				mentions: ["prn-agent"],
+				clientId: "again-msg-first-prn-agent",
+				attachments: [{ id: "att-again-msg-first-prn-agent-f0", name: "plan.md" }],
 			});
 		}
 	});
@@ -110,7 +112,7 @@ describe("a message sent again", () => {
 		const send = vi.fn<WorkspaceFiles["send"]>();
 		const read = vi.fn<WorkspaceFiles["read"]>(async () => ({ refused: { reason: "unknown_attachment" } }));
 		const { actions, posts } = await shown({ send, read });
-		expect(await actions.sendAgain!(PLANS, 1)).toEqual({ taken: false, notice: { reason: "unknown_attachment" } });
+		expect(await actions.sendAgain!(PLANS, 1, "prn-agent")).toEqual({ taken: false, notice: { reason: "unknown_attachment" } });
 		expect(posts).toHaveLength(0);
 	});
 });
