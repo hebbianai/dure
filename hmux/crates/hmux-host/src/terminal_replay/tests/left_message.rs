@@ -276,6 +276,50 @@ fn the_next_message_waits_until_the_line_let_the_last_one_go() {
     }
 }
 
+/// During a turn Claude 2.1.358 queues the message, and its empty prompt then
+/// shows a hint in a grey of its own, with the first letter in reverse video.
+#[test]
+fn a_hint_at_the_empty_prompt_says_the_message_was_taken() {
+    let hint = |replay: &mut TerminalReplay| {
+        draws(
+            replay,
+            b"\x1b[28;3H\x1b[7mP\x1b[27m\x1b[38;5;240mress up to edit queued messages\x1b[39m\x1b[28;3H",
+        );
+    };
+    let mut replay = at_its_prompt(WORKING);
+    for message in ["Compare these.", "Then report the result."] {
+        submits(&mut replay, SubmitWrite::Admitted);
+        hint(&mut replay);
+        assert!(holds_senders(&replay, Instant::now()), "not shown yet");
+        shows(&mut replay, &[message]);
+        assert!(holds_senders(&replay, Instant::now()));
+        shows(&mut replay, EMPTY);
+        hint(&mut replay);
+        assert!(!holds_senders(&replay, Instant::now()));
+    }
+}
+
+/// Claude 2.1.358 says "Pasting…" for as long as it reads the pictures. The
+/// message is on its way until then, even once its Enter counts as one that
+/// started no turn.
+#[test]
+fn the_next_message_waits_as_long_as_the_program_reads_the_pictures() {
+    for status in [IDLE, WORKING] {
+        let mut replay = at_its_prompt(status);
+        submits(&mut replay, SubmitWrite::Admitted);
+        draws(&mut replay, "\x1b[30;3HPasting…\x1b[K\x1b[28;3H".as_bytes());
+        let start = Instant::now();
+        assert_eq!(claims_over(&mut replay, start, LONG), 0);
+        assert!(holds_senders(&replay, start + LONG));
+        shows(&mut replay, LEFT);
+        assert!(holds_senders(&replay, start + LONG));
+        assert!(replay.claim_resubmit(start + 2 * LONG));
+        submits(&mut replay, SubmitWrite::Resubmit);
+        shows(&mut replay, EMPTY);
+        assert!(!holds_senders(&replay, start + 2 * LONG));
+    }
+}
+
 /// The message may leave the line before the Host sees a frame with it.
 #[test]
 fn a_program_at_rest_that_goes_to_work_took_the_message() {

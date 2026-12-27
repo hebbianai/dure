@@ -992,16 +992,16 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
             }),
             SubmitWrite::Admitted,
         ),
-        #[cfg(unix)]
         (InputAdmission::Resubmit, SubmitWrite::Resubmit),
     ] {
-        for text_before_submit in [false, true] {
-            assert_eq!(
-                admitted.submit_write(text_before_submit),
-                write,
-                "{admitted:?}"
-            );
-        }
+        // An Enter alone is one more kind only where the write is a sender's
+        // own message.
+        let enter_alone = match write {
+            SubmitWrite::Admitted => SubmitWrite::AdmittedEnter,
+            other => other,
+        };
+        assert_eq!(admitted.submit_write(true), write, "{admitted:?}");
+        assert_eq!(admitted.submit_write(false), enter_alone, "{admitted:?}");
     }
 }
 

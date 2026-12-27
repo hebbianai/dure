@@ -384,6 +384,8 @@ def main(through_shell):
                     'first': sum(first in text for text in texts),
                     'next': sum(following in text for text in texts),
                     'joined': any(first in text and following in text for text in texts),
+                    'inOrder': next((first in text for text in texts if first in text or following in text), None),
+                    'distanceMs': distance_ms,
                     'pictures': images - pictures_before}
 
         steps['twoMessages'] = [sends_two(kind, distance, during_turn) for during_turn in (False, True)
@@ -396,6 +398,11 @@ def main(through_shell):
                 failures.append(f'{case}: one was refused')
             if (two['first'], two['next'], two['joined']) != (1, 1, False):
                 failures.append(f'{case} did not reach Claude as one each')
+            # Sent at once, either may be the first.
+            if two['distanceMs'] and not two['inOrder']:
+                failures.append(f'{case}: the second went before the first')
+            if two['kind'] == 'text' and any(sent.get('doneMs', 0) > two['distanceMs'] + 2000 for sent in two['sends']):
+                failures.append(f'{case}: one waited long for the other')
             if two['kind'] == 'pictures':
                 if two['pictures'] != 2:
                     failures.append(f'{case}: the first came without both pictures')

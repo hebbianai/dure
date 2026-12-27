@@ -246,11 +246,14 @@ impl PromptFrame {
         let FrameBoundary::RuleBelow(rule) = &self.boundary else {
             return None;
         };
-        if !self.shows_messages()
-            || drawn_rule(screen.below.as_deref()?) != Some(rule)
-            || !(screen.after_cursor().iter().all(RowCell::is_blank)
-                || screen.suggestion_follows_cursor())
-        {
+        if !self.shows_messages() || drawn_rule(screen.below.as_deref()?) != Some(rule) {
+            return None;
+        }
+        // Text after the cursor that is not faint: a hint only where the
+        // cursor stands at the start of the line.
+        let hint = !(screen.after_cursor().iter().all(RowCell::is_blank)
+            || screen.suggestion_follows_cursor());
+        if hint && screen.cells.get(..usize::from(screen.column))? != self.marker {
             return None;
         }
         let mut row = screen.row;
@@ -274,6 +277,8 @@ impl PromptFrame {
                     MessageLine::Text {
                         command: matches!(first, Some(RowCell::Text { text, .. }) if text == "/"),
                     }
+                } else if hint {
+                    MessageLine::Hint
                 } else {
                     MessageLine::Empty
                 });
@@ -290,11 +295,26 @@ impl PromptFrame {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MessageLine {
     Empty,
+    /// The cursor at the start of the line, and text after it in a colour of
+    /// its own. Claude Code draws "Press up to edit queued messages" there once
+    /// it has queued a message. Text whose cursor a person moved back looks the
+    /// same.
+    Hint,
     /// Text that is not faint, on one row or more, with the cursor after it,
     /// and whether it begins with `/`, as a provider's command does.
     Text {
         command: bool,
     },
+}
+
+/// Whether `row`, below the prompt, says that Claude Code still reads what a
+/// message pasted. It draws this for as long as that takes, with its prompt
+/// empty (2.1.358).
+pub(super) fn says_pasting(row: &[RowCell]) -> bool {
+    let mut cells = row.iter().skip_while(|cell| cell.is_blank());
+    "Pasting…"
+        .chars()
+        .all(|shown| matches!(cells.next(), Some(RowCell::Text { text, .. }) if text.chars().eq([shown])))
 }
 
 /// The character drawn in every column of `row`, if one is.

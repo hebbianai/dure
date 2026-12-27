@@ -29,12 +29,13 @@
 //! Before the message shows, nothing on the screen says what became of it, and
 //! another one written then would not stay a message of its own (#4546).
 //! Claude Code 2.1.358 submits two that arrive together as one, and shows an
-//! empty prompt for up to 1.8 s while it reads two pictures of 18 MB: a second
-//! message sent then went before the first. So other senders also wait until
-//! the program has taken the message (`sent_message_untaken`): its prompt
-//! emptied after it showed the message, or it was not busy at the Enter and has
+//! empty prompt for seconds while it reads large pictures: a second message
+//! sent then went before the first. So other senders also wait until the
+//! program has taken the message (`sent_message_untaken`): its prompt emptied
+//! after it showed the message, or it was not busy at the Enter and has
 //! reported work since, or that Enter was acknowledged (`turnless_submit`).
-//! The first two follow an ordinary message within milliseconds. Where none is
+//! None of these counts while the program says that it is still reading. The
+//! first two follow an ordinary message within milliseconds. Where none is
 //! seen, such as after a command that opened a panel during a turn, they wait
 //! `UNSEEN_MESSAGE_HOLD`. A prompt the Host cannot read this way holds nobody.
 //!
@@ -45,7 +46,7 @@ use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
 use super::agent_runtime::SubmitWrite;
-use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks};
+use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting};
 use crate::local_protocol::ProgramStatusState;
 
 /// How long the message must have stood at the prompt before the Host takes
@@ -57,10 +58,9 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
 
 /// How long another sender waits, from the last message's Enter, for the
-/// program to show that message. Longer than Claude Code took to read two
-/// pictures of 18 MB, and shorter than a prompt from a chat waits for an Enter
-/// before it. Two messages sent further apart may still trade places, but do
-/// not join: the first is read by then, or not on the line yet.
+/// program to show what became of that message. Claude Code shows it within 30
+/// ms, so this is time for a slow machine, and shorter than a prompt from a
+/// chat waits for an Enter before it.
 pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 
 /// The last message a sender submitted, until the program has taken it.
@@ -76,6 +76,9 @@ pub(super) struct SentMessage {
     /// Whether any such frame showed it: a prompt that shows empty after that
     /// says the program has taken it.
     shown: bool,
+    /// Whether the last one said that the program still reads what the message
+    /// pasted.
+    reading: bool,
     /// When its Enter reached the program.
     at: Instant,
     /// How often the program had reported itself busy by then, unless it was
@@ -127,6 +130,7 @@ impl TerminalReplay {
             stands_since: None,
             // The Host's own Enter is for a message that showed.
             shown: write == SubmitWrite::Resubmit,
+            reading: false,
             at: Instant::now(),
             busy_reports_while_free: (self.program_state() != Some(ProgramStatusState::Working))
                 .then(|| self.program_status.busy_reports()),
@@ -162,21 +166,37 @@ impl TerminalReplay {
                     self.terminal.row_cells(above).ok()
                 })
         });
+        let reading = matches!(line, Some(MessageLine::Empty | MessageLine::Hint))
+            && !sent.shown
+            && self.pasting_below_prompt();
         if let Some(sent) = &mut self.sent_message {
             sent.line = line;
+            sent.reading = reading;
             sent.shown |= matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
-                Some(MessageLine::Empty) | None => None,
+                Some(MessageLine::Empty | MessageLine::Hint) | None => None,
             };
         }
+    }
+
+    /// Whether a row under the prompt and its rule says `says_pasting`. A
+    /// status line of the person's own may stand between.
+    fn pasting_below_prompt(&self) -> bool {
+        let (row, _) = self.terminal.cursor_position();
+        let (rows, _) = self.terminal.size();
+        (row.saturating_add(2)..rows).any(|below| {
+            self.terminal
+                .row_cells(below)
+                .is_ok_and(|cells| says_pasting(&cells))
+        })
     }
 
     /// Stops following a message whose prompt has shown empty long enough,
     /// looking once per periodic tick.
     pub(super) fn settle_sent_message(&mut self, now: Instant) {
         if let Some(sent) = &mut self.sent_message {
-            let empty = sent.line == Some(MessageLine::Empty);
+            let empty = sent.line == Some(MessageLine::Empty) && !sent.reading;
             if sent.empty_looks.seen_for(empty, MESSAGE_TAKEN, now) {
                 self.sent_message = None;
             }
@@ -203,8 +223,10 @@ impl TerminalReplay {
                             .unacknowledged_submit()
                             .is_none())
             });
-            let gone = sent.shown && sent.line == Some(MessageLine::Empty);
+            let gone =
+                sent.shown && matches!(sent.line, Some(MessageLine::Empty | MessageLine::Hint));
             sent.stands_since.is_some()
+                || sent.reading
                 || (!(gone || taken_up)
                     && now.saturating_duration_since(sent.at) < UNSEEN_MESSAGE_HOLD
                     && self.line_view.shows_messages(sent.typed_at.as_ref()))
