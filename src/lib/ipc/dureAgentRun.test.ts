@@ -24,7 +24,7 @@ const routeAuthority = testDureBackendRouteAuthority(
 describe("Dure Agent Run transport", () => {
 	it.each([
 		["en", "Antigravity's first setup is still open for Work login. Start an agent on it without a task and answer its questions in its terminal, or start this one as a Chat. Then try again."],
-		["ko", "Work login 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 작업 없이 에이전트를 시작해 터미널에서 질문에 답하거나, 이 에이전트를 Chat으로 시작하세요."],
+		["ko", "Work login 계정의 Antigravity 첫 설정이 끝나지 않았습니다. 이 계정으로 작업 없이 에이전트를 시작해 터미널에서 질문에 답하거나, 이 에이전트를 Chat으로 시작하세요."],
 	] as const)("names the login that needs first setup in %s", async (lang, message) => {
 		const original = currentLang();
 		await ensureLangLoaded(lang);
