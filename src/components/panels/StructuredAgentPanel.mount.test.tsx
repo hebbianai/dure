@@ -2169,6 +2169,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			phase: "ready", reconnecting: false, sending: false, interrupting: false, activeTurn: undefined, interrupt: vi.fn(),
 			page: {
 				...failedTurnPage,
+				binding: { interactionSessionId: "interaction", providerId: "codex", runtime: { runtimeGeneration: "1", providerEpoch: "1" } },
 				rows: [
 					row(1, "words", { type: "error", code: "provider_assistant_error", message: "You've hit your Sol limit · resets 6pm" }),
 					row(2, failedRow, { type: "lifecycle", state: "turn_failed", detail: "usage_limit" }),

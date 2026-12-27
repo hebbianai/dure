@@ -33,6 +33,7 @@ import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { limitedToModel, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -157,8 +158,8 @@ function ChatAgentFailedTurn({
 	const failure = session.activeTurn
 		? undefined
 		: latestTurnFailure(session.page?.latestFailure, session.page?.rows);
-	const { disabled, launch, launchSelection } = useWorkChatComposerInputs(agent, session);
-	const model = launch?.loaded ? launch.model : null;
+	const { disabled, launchSelection } = useWorkChatComposerInputs(agent, session);
+	const model = presentedModel(launchSelection?.presentation);
 	const move = useWorkFailedTurnSwitch(agent, failure, session.page?.recovery, model);
 	const recovery = { ...useWorkTurnRecovery(agent, failure?.createdAtMs), ...move.recovery };
 	// No turn failed: the agent's runtime ended, or a message waits for it.

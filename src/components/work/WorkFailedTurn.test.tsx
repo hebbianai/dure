@@ -452,3 +452,22 @@ it("keeps the account's sentence where every model is stopped", async () => {
 	expect(screen.getByText(t("agents.chat.turnFailure.usageLimit"))).toBeTruthy();
 	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseModel") })).toBeNull();
 });
+
+it("knows the model of an agent on the provider's default from what its session reported", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: null }));
+	anotherAccount();
+	usage = [modelFull("acc-team"), modelFull("acc-spare")];
+	const fixture = chatComposerSessionFixture("claude");
+	const row = fixture.page?.rows[0];
+	if (!fixture.page || !row) throw new Error("the fixture has a row");
+	const init = { type: "provider_evidence", namespace: "provider.claude", kind: "provider_session_initialized", value: { model: "claude-opus-4-1" } };
+	failed("usage_limit", {
+		page: {
+			...fixture.page,
+			latestFailure: { itemId: "failed-1", createdAtMs: 12_005, reason: "usage_limit", userInput: "Review the login" },
+			rows: [{ ...row, item: { ...row.item, itemId: "init", body: init as never } }, ...fixture.page.rows],
+		},
+	}, agent, true);
+	expect(await screen.findByText(opusLimit)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+});

@@ -14,7 +14,7 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
-import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
+import { type AgentLaunchSelectionSurface, presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
@@ -183,7 +183,7 @@ function WorkChatConversation({
 	const latestFailure = session.page?.latestFailure;
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
-	const limitedModel = useWorkLimitedModel(agent, failure, launch?.loaded ? launch.model : null);
+	const limitedModel = useWorkLimitedModel(agent, failure, presentedModel(launchSelection?.presentation));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
 		...(limitedModel && { limitedModel }),

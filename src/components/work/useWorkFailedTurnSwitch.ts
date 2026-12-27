@@ -33,18 +33,18 @@ export function useWorkFailedTurnSwitch(
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
-	const { decision, episode } = useUsageLimitDecision({
-		agentId: agent.id,
+	const limitedModel = useFailureModelLimit({
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
 		model,
 		pool: accounts,
 		failure,
 	});
-	const limitedModel = useFailureModelLimit({
+	const { decision, episode } = useUsageLimitDecision({
+		agentId: agent.id,
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
-		model,
+		model: model ?? limitedModel,
 		pool: accounts,
 		failure,
 	});

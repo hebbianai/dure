@@ -20,6 +20,7 @@ import {
 	useAgentRuntimeRepair,
 } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
+import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import {
 	isSwitchReplaceable,
 	isSwitchUnderWay,
@@ -429,7 +430,7 @@ export function StructuredAgentPanel({
 				account: accountName ?? t("common.default"),
 			}
 		: undefined;
-	const launchModel = launchSelection.loaded ? launchSelection.model : null;
+	const launchModel = presentedModel(launchControls.launchSelection?.presentation);
 	const limitedModel = useFailureModelLimit({
 		provider: agent.provider,
 		currentCredentialId: currentAccount?.id,
@@ -450,7 +451,7 @@ export function StructuredAgentPanel({
 		held,
 		accountMovesLocked,
 		currentCredentialId: currentAccount?.id,
-		model: launchModel,
+		model: launchModel ?? limitedModel,
 		pool: accountPool,
 		failure: turnFailure,
 		performAccountSwitch,

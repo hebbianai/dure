@@ -21,7 +21,7 @@ describe("the one model whose limit stopped a turn (#4493)", () => {
 			expect(modelLimitOf({ words: said("Opus"), model, observed: { modelWindows: ["Opus"] } })).toBe("Opus");
 			expect(modelLimitOf({ words: said("Opus"), model, observed: undefined })).toBeUndefined();
 		}
-		for (const words of [said("weekly"), said("session"), said("Extra usage"), "API Error: 429", null, undefined]) {
+		for (const words of [said("weekly"), said("5-hour"), said("session"), said("Extra usage"), said("Claude usage"), "API Error: 429", null, undefined]) {
 			expect(modelLimitOf({ words, model: opus, observed: undefined })).toBeUndefined();
 		}
 	});
