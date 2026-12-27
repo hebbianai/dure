@@ -479,6 +479,8 @@ def answered(case, mode, executable):
             if hook:
                 ends = 1 if 'late' in hook else 2
                 if 'timeout' not in hook:
+                    # Else nobody would read what it says, and the case prove nothing.
+                    assert claude.hook_waits(ends), f'{case} ({mode}): Claude ended its hook before it could answer'
                     says = '' if 'silent' in hook else allowed(event['tool_input'], hook.get('late'))
                     claude.hook_says(ends, says)
                 claude.wait(lambda: not claude.hook_waits(ends), f'{case} ({mode}): Claude did not end its hook')
@@ -493,6 +495,9 @@ def answered(case, mode, executable):
             assert second == person, f'{broken}: it took {second!r}, and from the person before {person!r}'
     except AssertionError as failure:
         return str(failure)
+    except OSError as failure:
+        # On Linux the terminal of a program that ended can't be read.
+        return f'{case} ({mode}): Claude ended, or its terminal could not be read: {failure}'
 
 
 def record(case, executable, version):
@@ -542,6 +547,8 @@ def main():
     executable = shutil.which('claude')
     assert executable, 'no claude on PATH'
     version = subprocess.run([executable, '--version'], capture_output=True, text=True, check=True).stdout.split()[0]
+    if options.record_only and set(options.cases) & set(ANSWERED):
+        parser.error('--record-only records dialogs; leave out the answer cases')
     chosen = options.cases or [*CASES, *([] if options.record_only else ANSWERED)]
     cases = [case for case in chosen if case not in ANSWERED]
     answers = [(case, mode) for case in chosen if case in ANSWERED for mode in ('default', BYPASS['mode'])]
