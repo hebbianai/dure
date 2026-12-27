@@ -16,6 +16,21 @@ export interface TeamRecentPage {
 	next?: TeamRecentPlace;
 }
 
+function failedStart(value: unknown): TeamRecentConversation["failedStart"] {
+	// Null means this item's receipt was unreadable. Absence is a good read.
+	if (value === null) return null;
+	const doc = record(value);
+	if (!doc || !moment(doc.startFailedAtMs) || !doc.startFailedAtMs) return undefined;
+	const { stage, reason } = doc;
+	if (stage === "folder_not_trusted") return { startFailedAtMs: doc.startFailedAtMs, stage };
+	return {
+		startFailedAtMs: doc.startFailedAtMs,
+		// A step this build doesn't know is still a start that failed.
+		stage: stage === "worktree" || stage === "runtime_launch" || stage === "structured_launch" || stage === "interrupted" ? stage : "other",
+		...(text(reason) && /^[a-z][a-z0-9_]{0,99}$/.test(reason) ? { reason } : {}),
+	};
+}
+
 function readParty(value: unknown): TeamParty | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.principal)) return undefined;
@@ -38,7 +53,9 @@ function readRecent(value: unknown): TeamRecentConversation | undefined {
 	const newest = record(doc?.newest);
 	if (!doc || !text(doc.conversation) || (doc.kind !== "channel" && doc.kind !== "dm")) return undefined;
 	if (!newest || !count(newest.seq) || !moment(newest.atMs) || !text(newest.author)) return undefined;
+	const start = doc.kind === "dm" ? failedStart(doc.failedStart) : undefined;
 	return {
+		...(start !== undefined ? { failedStart: start } : {}),
 		conversation: doc.conversation,
 		kind: doc.kind,
 		with: each(doc.with, readParty),

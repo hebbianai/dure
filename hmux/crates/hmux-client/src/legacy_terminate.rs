@@ -2089,7 +2089,7 @@ mod tests {
         }
         let mut child = command.spawn().unwrap();
         let leader = child.id();
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + STATE_WAIT;
         let descriptor = loop {
             let candidate = exact_local_process_generation(leader).unwrap();
             if process_session(libc::pid_t::try_from(leader).unwrap()).ok()
@@ -2159,6 +2159,7 @@ mod tests {
         );
     }
     use super::*;
+    use crate::state_wait::STATE_WAIT;
 
     fn observation(start_unix_ms: u64) -> ProcessObservation {
         ProcessObservation {

@@ -81,6 +81,12 @@ describe("the conversation home stands over", () => {
 		expect(conversationBehind({ talk: keyOfOnlyTalk() }, undefined, [], ways())).toBeUndefined();
 	});
 
+	it("is none for a start that failed, also after the person removed its row", () => {
+		const failedStart = { stage: "folder_not_trusted" as const, startFailedAtMs: now };
+		const failed = [{ ...said[0], rows: said[0].rows.map((row) => ({ ...row, failedStart })) }];
+		expect(conversationBehind({ talk: keyOfOnlyTalk() }, failed, [], ways())).toBeUndefined();
+	});
+
 	it("is an agent's terminal under its own name and computer, with no chat drawn", () => {
 		const open = ways();
 		const behind = conversationBehind({ hubId: "laptop", sessionId: "session-a" }, said, rows([agent("a")]), open);

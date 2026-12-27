@@ -11,7 +11,7 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
     PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, SessionDescriptor, SessionSelector,
+    ProviderStateEnvironment, ReportWait, SessionDescriptor, SessionSelector,
 };
 use hmux_host::local_discovery::SessionClass;
 use hmux_host::local_protocol::{
@@ -96,7 +96,7 @@ fn managed_host_listing_none_of_its_class_names_fixture() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "printf '%s|%s' \"$CODEX_HOME\" \"${OPENAI_API_KEY-removed}\" > \"$1\"; sleep 60"
+                    "printf '%s|%s' \"$CODEX_HOME\" \"${OPENAI_API_KEY-removed}\" > \"$1\"; sleep 120"
                         .into(),
                     "--".into(),
                     marker.to_string_lossy().into_owned(),
@@ -158,7 +158,7 @@ fn host_listing_only_agent_state_reports_fixture() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 60".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -192,8 +192,8 @@ fn host_listing_only_agent_state_reports_fixture() {
         );
     }
 
-    let reporter =
-        ManagedAgentStateReporter::new(runtime, &cwd).with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(runtime, &cwd, ReportWait::Patient)
+        .with_discovery_root(&discovery_root);
     let report = |report: AgentStateReport| {
         reporter
             .report_agent_state(

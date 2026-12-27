@@ -101,6 +101,11 @@ mod hub_run_record;
 mod installation_identity;
 mod interaction_wake;
 mod json_rpc_socket_client;
+// Hmux's own tests of the reporter use the rest of it.
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+#[path = "../../../../hmux/crates/hmux-client/src/report_agent_state/late_host.rs"]
+mod late_host;
 mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
@@ -2736,6 +2741,9 @@ async fn apply_agent_spawn_once(
     state
         .agent_manager_changes
         .announce(&observed.plan.agent_id);
+    if has_note {
+        state.phone_hub.personal_progress.invalidate();
+    }
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {

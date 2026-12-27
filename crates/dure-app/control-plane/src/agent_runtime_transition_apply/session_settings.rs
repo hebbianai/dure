@@ -18,8 +18,8 @@ use dure_app::{
 };
 use dure_provider_profile::resume_settings::recorded_selection;
 use dure_provider_profile::transcript::{
-    ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
-    read_session_model_roots, read_session_settings_roots,
+    LimitMessage, ProviderSessionSettings, SessionModel, TranscriptRoots, bounded_prefix,
+    read_limit_message_roots, read_session_model_roots, read_session_settings_roots,
 };
 
 use super::ServiceState;
@@ -246,25 +246,7 @@ pub(super) async fn running_model(
     let Some(conversation) = conversation else {
         return selected;
     };
-    let Some(home) = provider_home(state, &source.provider_id, &source.execution_profile).await
-    else {
-        return selected;
-    };
-    let relaunched_at_ms = relaunched_at_ms(state, source).await;
-    let provider = source.provider_id.as_str().to_owned();
-    let conversation = conversation.to_owned();
-    let recorded = tokio::task::spawn_blocking(move || {
-        read_session_model_roots(
-            &TranscriptRoots::in_state_directory(&home),
-            &provider,
-            &conversation,
-            relaunched_at_ms,
-        )
-    })
-    .await
-    .ok()
-    .and_then(Result::ok);
-    match recorded {
+    match recorded_since_relaunch(state, source, conversation, read_session_model_roots).await {
         Some(SessionModel::Recorded(model))
             if AgentSpawnModelSelectionV1::parse(&model).is_ok() =>
         {
@@ -274,6 +256,45 @@ pub(super) async fn running_model(
         Some(SessionModel::ChangedSince) => None,
         _ => selected,
     }
+}
+
+/// Claude's message that a usage limit stopped `conversation`'s latest turn
+/// on `source`'s account, where nothing ran since, by the records since Dure
+/// last relaunched it, as [`running_model`] reads them (#2662).
+pub(crate) async fn limit_message(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<LimitMessage> {
+    recorded_since_relaunch(state, source, conversation, read_limit_message_roots)
+        .await
+        .flatten()
+}
+
+/// What `read` finds in `conversation`'s records on `source`'s account,
+/// counting only those since Dure last relaunched it ([`relaunched_at_ms`]).
+/// `None` where they cannot be read.
+async fn recorded_since_relaunch<T: Send + 'static>(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+    read: fn(&TranscriptRoots, &str, &str, Option<u64>) -> Result<T, String>,
+) -> Option<T> {
+    let home = provider_home(state, &source.provider_id, &source.execution_profile).await?;
+    let relaunched_at_ms = relaunched_at_ms(state, source).await;
+    let provider = source.provider_id.as_str().to_owned();
+    let conversation = conversation.to_owned();
+    tokio::task::spawn_blocking(move || {
+        read(
+            &TranscriptRoots::in_state_directory(&home),
+            &provider,
+            &conversation,
+            relaunched_at_ms,
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
 }
 
 #[cfg(test)]

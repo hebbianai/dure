@@ -28,11 +28,12 @@
 #![cfg(all(unix, feature = "local-runtime"))]
 
 use super::*;
+use crate::state_wait::STATE_WAIT;
 use crate::{
     AgentRuntimeActivity, AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
     DISCOVERY_ROOT_ENV, LocalSessionCatalog, ManagedAgentStateReporter, ManagedAttachRequest,
-    PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY, ProviderConversationIdentity, SessionDescriptor,
-    SessionLifecycle, SessionSelector,
+    PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY, ProviderConversationIdentity, ReportWait,
+    SessionDescriptor, SessionLifecycle, SessionSelector,
 };
 use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, ManagedCreateRequest, PermissionMode, read_json_frame,
@@ -193,7 +194,7 @@ impl Computer {
             previous_conversation_id: Some(previous.into()),
             expected_fence: Some(fence.clone()),
         };
-        match ManagedAgentStateReporter::new(&self.older, &self.cwd)
+        match ManagedAgentStateReporter::new(&self.older, &self.cwd, ReportWait::Patient)
             .with_discovery_root(self.discovery_root())
             .report_agent_state_for_fence(
                 ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
@@ -306,7 +307,7 @@ impl Computer {
         let _ = fs::remove_file(self.hold(session));
         let catalog = LocalSessionCatalog::new(self.discovery_root());
         let selector = SessionSelector::new(session, Some(WORKSPACE.into()));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + STATE_WAIT;
         while !catalog
             .find(&selector)
             .is_ok_and(|descriptor| descriptor.lifecycle == SessionLifecycle::Exited)

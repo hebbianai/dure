@@ -10,7 +10,8 @@ use std::sync::OnceLock;
 /// What was left as it is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LeftUndone {
-    /// The Claude settings that the person's accounts share.
+    /// The Claude settings that the person's accounts share: for all of them, or
+    /// for one whose file was locked or can't be read.
     ClaudeSettings,
     /// Sharing the person's conversations with a new account, which keeps its
     /// own, as on another disk.

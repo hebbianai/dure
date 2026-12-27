@@ -8,7 +8,8 @@ use hmux_runtime_contract::{ManagedCreateGenerationFence, ManagedCreateReceipt};
 
 /// Reproduce a pre-checkpoint Host: its exact Exited tombstone was archived,
 /// but the create ledger still owns the conversation. No fixture PID is live.
-fn archived_writer(root: &std::path::Path, terminal_epoch: &str) -> ManagedCreateRequest {
+fn archived_writer(state: &std::path::Path, terminal_epoch: &str) -> ManagedCreateRequest {
+    let root = &state.join("discovery");
     let request = ManagedCreateRequest::new(
         "archived-writer-create",
         "archived-writer-session",
@@ -19,6 +20,14 @@ fn archived_writer(root: &std::path::Path, terminal_epoch: &str) -> ManagedCreat
         fixture_provider_command(),
         24,
         80,
+    )
+    .unwrap()
+    .with_provider_state_environment(
+        ProviderStateEnvironment::new(BTreeMap::from([(
+            FIXTURE_STATE_DIR_ENV.into(),
+            state.to_string_lossy().into_owned(),
+        )]))
+        .unwrap(),
     )
     .unwrap()
     .with_conversation_identity(
@@ -159,9 +168,10 @@ fn archived_writer(root: &std::path::Path, terminal_epoch: &str) -> ManagedCreat
 #[test]
 fn exact_resume_releases_an_archived_legacy_conversation_writer() {
     let state = tempfile::tempdir().unwrap();
+    let _programs = HeldPrograms::new(state.path());
     let root = state.path().join("discovery");
     DiscoveryRoot::create(&root).unwrap();
-    let request = archived_writer(&root, "terminal");
+    let request = archived_writer(state.path(), "terminal");
     let creator =
         ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime")).with_discovery_root(&root);
     let resolution = creator
@@ -207,7 +217,7 @@ fn archived_writer_release_is_checkpointed_and_idempotent() {
     let state = tempfile::tempdir().unwrap();
     let root = state.path().join("discovery");
     DiscoveryRoot::create(&root).unwrap();
-    let request = archived_writer(&root, "terminal");
+    let request = archived_writer(state.path(), "terminal");
     for changed in [true, false] {
         assert_eq!(
             managed_create_ledger::release_exited_conversation_writer(
@@ -226,7 +236,7 @@ fn another_archived_epoch_cannot_release_the_conversation_writer() {
     let state = tempfile::tempdir().unwrap();
     let root = state.path().join("discovery");
     DiscoveryRoot::create(&root).unwrap();
-    let request = archived_writer(&root, "another-terminal");
+    let request = archived_writer(state.path(), "another-terminal");
     assert!(
         !managed_create_ledger::release_exited_conversation_writer(
             &root,
@@ -254,7 +264,7 @@ fn an_archived_writer_without_terminal_evidence_stays_reserved() {
     let state = tempfile::tempdir().unwrap();
     let root = state.path().join("discovery");
     DiscoveryRoot::create(&root).unwrap();
-    let request = archived_writer(&root, "terminal");
+    let request = archived_writer(state.path(), "terminal");
     let archive = root
         .join(
             SessionLookupKey::new(request.workspace_id(), request.session_id())
@@ -289,7 +299,7 @@ fn archived_writer_release_rejects_changed_provider_or_create_linkage() {
         let state = tempfile::tempdir().unwrap();
         let root = state.path().join("discovery");
         DiscoveryRoot::create(&root).unwrap();
-        let request = archived_writer(&root, "terminal");
+        let request = archived_writer(state.path(), "terminal");
         let archive = root
             .join(
                 SessionLookupKey::new(request.workspace_id(), request.session_id())

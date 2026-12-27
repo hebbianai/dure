@@ -101,7 +101,7 @@ use hmux_client::{
     ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, PresentationCheckpointPredecessor,
     ProcessDescriptor, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    ProviderConversationIdentitySource, SessionClass, SessionFence, SessionLifecycle,
+    ProviderConversationIdentitySource, ReportWait, SessionClass, SessionFence, SessionLifecycle,
     SessionSelector, TerminalEnvironment, exact_local_process_generation, inspect_local_session,
     inspect_local_sessions_exact_isolated, prepare_managed_attach_receipt,
     probe_local_process_generation,
@@ -774,7 +774,7 @@ fn managed_rehost_launches_the_successor_at_the_current_checkpoint_geometry() {
                     vec![
                         "/bin/sh".into(),
                         "-c".into(),
-                        "printf '%s:' \"$1\" > \"$2\"; stty size >> \"$2\"; sleep 30".into(),
+                        "printf '%s:' \"$1\" > \"$2\"; stty size >> \"$2\"; sleep 120".into(),
                         "--".into(),
                         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                         replacement_marker.to_string_lossy().into_owned(),
@@ -1002,7 +1002,7 @@ fn managed_rehost_fresh_ready_source_replays_one_conversationless_replacement() 
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 future_resume_marker.to_string_lossy().into_owned(),
@@ -1108,7 +1108,7 @@ fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf 'SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE'; sleep 30"
+            "printf 'SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE'; sleep 120"
                 .into(),
         ],
         4,
@@ -1128,7 +1128,7 @@ fn managed_rehost_keeps_the_source_tail_scrollable_after_redraw_and_retry() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                r#"test "$1" = 'conversation-rehost-history'; printf '\033[2J\033[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B'; sleep 30"#
+                r#"test "$1" = 'conversation-rehost-history'; printf '\033[2J\033[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B'; sleep 120"#
                     .into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
@@ -1276,7 +1276,7 @@ fn managed_rehost_refuses_an_older_record_whose_conversation_went_on_before_stop
                 &marker,
                 suffix,
                 "went-on",
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             ))
             .unwrap();
         let source = created.session().descriptor().clone();
@@ -1386,7 +1386,7 @@ fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claime
                 "codex",
                 PermissionMode::BypassApprovals,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -1400,7 +1400,7 @@ fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claime
                     vec![
                         "/bin/sh".into(),
                         "-c".into(),
-                        "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                        "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                         "--".into(),
                         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                         fresh_marker.to_string_lossy().into_owned(),
@@ -1458,7 +1458,7 @@ fn fresh_rehostable_create_request(
         "codex",
         PermissionMode::BypassApprovals,
         cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -1472,7 +1472,7 @@ fn fresh_rehostable_create_request(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -1493,19 +1493,23 @@ fn report_first_conversation(
     conversation_id: &str,
 ) {
     let fence = source.fence().unwrap();
-    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
-        .with_discovery_root(discovery_root)
-        .report_agent_state_for_fence(
-            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
-            AgentStateReport::identity_only(ProviderConversationIdentity {
-                provider_id: source.provider_id.clone(),
-                conversation_id: conversation_id.into(),
-                previous_conversation_id: None,
-                expected_fence: Some(fence.clone()),
-            }),
-            fence,
-        )
-        .unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state_for_fence(
+        ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+        AgentStateReport::identity_only(ProviderConversationIdentity {
+            provider_id: source.provider_id.clone(),
+            conversation_id: conversation_id.into(),
+            previous_conversation_id: None,
+            expected_fence: Some(fence.clone()),
+        }),
+        fence,
+    )
+    .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
     let holder = managed_create_ledger::conversation_writer_holder(
         discovery_root,
@@ -1563,7 +1567,7 @@ fn managed_rehost_refuses_an_older_fresh_record_whose_observed_conversation_went
             &newer_marker,
             "observed-newer",
             "observed-went-on",
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         ))
         .unwrap()
         .session()
@@ -1825,7 +1829,7 @@ fn managed_rehost_retirement_errors_preserve_its_exact_abandoned_replacement() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "sleep 30".into(),
+                "sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
             ],
@@ -2232,7 +2236,7 @@ fn managed_rehost_uses_an_explicit_conversation_for_an_identityless_ready_source
         "codex",
         PermissionMode::BypassApprovals,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -2246,7 +2250,7 @@ fn managed_rehost_uses_an_explicit_conversation_for_an_identityless_ready_source
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -2676,7 +2680,7 @@ fn managed_rehost_retry_ignores_source_output_and_changed_hints_after_payload_jo
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "i=1; while [ \"$i\" -le 400 ]; do printf 'ADVANCE_%04d\\n' \"$i\"; i=$((i + 1)); sleep 0.01; done; sleep 30".into(),
+                "i=1; while [ \"$i\" -le 400 ]; do printf 'ADVANCE_%04d\\n' \"$i\"; i=$((i + 1)); sleep 0.01; done; sleep 120".into(),
             ],
         ))
         .unwrap();
@@ -2919,7 +2923,7 @@ fn managed_rehost_v2_replaces_a_pre_recipe_source_from_the_complete_packet() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3019,7 +3023,7 @@ fn managed_rehost_refuses_a_pre_recipe_source_without_stopping_it() {
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3155,7 +3159,7 @@ fn managed_rehost_ignores_an_unrestorable_optional_presentation() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf 'source\\n'; sleep 30".into(),
+                "printf 'source\\n'; sleep 120".into(),
             ],
         ))
         .unwrap();
@@ -3435,7 +3439,7 @@ fn managed_create_refuses_a_second_live_exact_conversation_writer_before_spawn()
         "live-owner",
         "writer-workspace-1",
         "conversation-writer-1",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
         .with_discovery_root(&discovery_root);
@@ -3445,7 +3449,7 @@ fn managed_create_refuses_a_second_live_exact_conversation_writer_before_spawn()
         "competing-owner",
         "writer-workspace-2",
         "conversation-writer-1",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
 
     let response =
@@ -3529,7 +3533,7 @@ fn exited_exact_conversation_writer_durably_yields_to_a_new_session() {
         "after-natural-exit",
         "writer-workspace-2",
         "conversation-writer-exited",
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let release_deadline = Instant::now() + STATE_WAIT;
     let replacement = loop {
@@ -3585,7 +3589,7 @@ fn completed_create_receipt_replays_after_the_provider_cwd_is_removed() {
         "codex",
         PermissionMode::Default,
         &provider_cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -3635,7 +3639,7 @@ fn definite_pre_spawn_failure_retries_without_poisoning_the_create_ledger() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3810,7 +3814,7 @@ fn crash_after_spawn_reservation_before_host_release_retries_exactly_once() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3867,7 +3871,7 @@ fn crash_after_launch_release_before_packet_write_retries_exactly_once() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3923,7 +3927,7 @@ fn released_create_stays_fail_closed_after_stop_and_manifest_gc() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -3990,7 +3994,7 @@ fn chain_stop_uses_generation_authority_when_conversation_publishes_after_comple
         "codex",
         PermissionMode::Default,
         &cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -4052,7 +4056,7 @@ fn chain_stop_recovers_a_ready_generation_after_create_response_loss() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf x >> \"$1\"; sleep 30".into(),
+            "printf x >> \"$1\"; sleep 120".into(),
             "--".into(),
             provider_spawns.to_string_lossy().into_owned(),
         ],
@@ -4594,7 +4598,7 @@ fn fenced_managed_stop_acknowledges_before_provider_cleanup_finishes() {
         "stop-admission",
         "workspace-stop-admission",
         conversation_id,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let session =
         run_managed_create_with_stop_pause(&discovery_root, &cwd, &request, &cleanup_marker, false);
@@ -4673,7 +4677,7 @@ fn managed_stop_converges_when_a_legacy_host_delays_its_receipt() {
         "legacy-stop",
         "workspace-legacy-stop",
         conversation_id,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     );
     let session = run_managed_create_with_stop_pause(
         &discovery_root,
@@ -4743,7 +4747,7 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -4931,7 +4935,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "while [ ! -f \"$1\" ]; do sleep 0.01; done; printf redraw; sleep 30".into(),
+                    "while [ ! -f \"$1\" ]; do sleep 0.01; done; printf redraw; sleep 120".into(),
                     "hmux-test".into(),
                     redraw_trigger.to_string_lossy().into_owned(),
                 ],
@@ -4953,8 +4957,12 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
             .iter()
             .any(|capability| capability == "managed_provider_quiescent_stop_v1")
     );
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -5134,8 +5142,12 @@ fn structured_input_receipt_crosses_a_live_runtime_projection() {
         thread::sleep(Duration::from_millis(50));
     }
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
 
     let connection = created
         .session()
@@ -5415,7 +5427,7 @@ impl UnixAgentPromptFixture {
 
     fn report(&self, report: AgentStateReport) -> AgentStateReportOutcome {
         let descriptor = self.created.session().descriptor();
-        ManagedAgentStateReporter::new(&self.runtime, &self.cwd)
+        ManagedAgentStateReporter::new(&self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
@@ -5488,7 +5500,7 @@ const APPROVAL_DIALOG_PROVIDER: &str = r#"stty raw -echo
      (await "$1.menu"; printf '\033[2J\033[HSELECT_MODEL\r\n ❯ 1. Default') &
      (await "$1.next"; ask make NEXT_DIALOG YXBwcm92ZSBCYXNoOiBtYWtl) &
      answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
-     printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
+     printf '\033[2J\033[HAPPROVAL_ANSWER:%s\r\n' "$answer"; exec sleep 120"#;
 
 /// A managed agent that waits at the dialog of its `ls` approval.
 fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
@@ -5651,7 +5663,7 @@ const QUESTION_DIALOG_PROVIDER: &str = r#"stty raw -echo
      printf '\033[5;3H\033]7501;state=blocked:kind=question:msg=%s\007' \
        YW5zd2VyOiBXaGljaCBkYXRhYmFzZT8gKFBvc3RncmVTUUwgwrcgU1FMaXRlKQ==
      answer=$(dd bs=1 count=1 2>/dev/null); printf '%s' "$answer" > "$1"
-     printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 30"#;
+     printf '\033[2J\033[HQUESTION_ANSWER:%s\r\n' "$answer"; exec sleep 120"#;
 
 /// The name of that dialog.
 const QUESTION_DIALOG_NAME: &str = "answer: Which database? (PostgreSQL · SQLite)";
@@ -6089,31 +6101,33 @@ fn draft_guarded_command_input_waits_for_an_open_provider_prompt() {
     let conversation_id = "conversation-open-prompt";
     fixture.report_waiting(conversation_id);
     let descriptor = fixture.created.session().descriptor();
-    let opened = ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd)
-        .with_discovery_root(&fixture.discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                progress: None,
-                identity_only: false,
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: None,
-                working_ttl_ms: None,
-                conversation_identity: None,
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                resolved_startup_gate: None,
-                approval_request: None,
-                question_request: None,
-                turn_failure: None,
-            },
-        )
-        .unwrap();
+    let opened =
+        ManagedAgentStateReporter::new(&fixture.runtime, &fixture.cwd, ReportWait::Patient)
+            .with_discovery_root(&fixture.discovery_root)
+            .report_agent_state(
+                ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
+                    .unwrap(),
+                AgentStateReport {
+                    progress: None,
+                    identity_only: false,
+                    activity: hmux_client::AgentRuntimeActivity::Waiting,
+                    attention: hmux_client::AgentRuntimeAttention::ApprovalRequired,
+                    turn_completed: false,
+                    turn_completion_id: None,
+                    causality: None,
+                    working_ttl_ms: None,
+                    conversation_identity: None,
+                    expected_observation: None,
+                    background_work: false,
+                    scheduled_only: false,
+                    startup_gate: None,
+                    resolved_startup_gate: None,
+                    approval_request: None,
+                    question_request: None,
+                    turn_failure: None,
+                },
+            )
+            .unwrap();
     assert_eq!(opened, AgentStateReportOutcome::Applied);
 
     let mut agent = fixture.writer();
@@ -6191,7 +6205,7 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 30".into(),
+                    "stty -echo; printf '\\033[?1004hFOCUS_REPORTING_READY'; sleep 120".into(),
                 ],
                 24,
                 80,
@@ -6205,8 +6219,12 @@ fn quiescent_managed_stop_ignores_structured_focus_control_input() {
         .unwrap();
     wait_for_screen_text(created.session(), &["FOCUS_REPORTING_READY"]);
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -6362,7 +6380,7 @@ fn managed_stop_broker_rejects_v1_and_v2_before_provider_stop() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6437,7 +6455,7 @@ fn managed_stop_receipt_loss_reconciles_the_durable_completed_receipt() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6497,7 +6515,7 @@ fn managed_stop_retry_after_receipt_gc_never_retargets_a_recreated_session() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -6815,7 +6833,7 @@ fn abandoned_starting_fixture_inner(
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$HMUX_RUNNER_PRINCIPAL\" \"$HMUX_RUNNER_INSTANCE\" \"$HMUX_CHANNEL_EPOCH\" \"$HMUX_HOST_INSTANCE_ID\" \"$HMUX_TERMINAL_EPOCH\" \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 30".into(),
+            "printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' \"$HMUX_RUNNER_PRINCIPAL\" \"$HMUX_RUNNER_INSTANCE\" \"$HMUX_CHANNEL_EPOCH\" \"$HMUX_HOST_INSTANCE_ID\" \"$HMUX_TERMINAL_EPOCH\" \"$$\" > \"$1.tmp\"; mv \"$1.tmp\" \"$1\"; exec /bin/sleep 120".into(),
             "--".into(),
             source_identity.to_string_lossy().into_owned(),
         ]
@@ -7270,7 +7288,7 @@ fn managed_stop_reconciles_crashes_before_and_after_provider_stop() {
             "codex",
             PermissionMode::Default,
             &cwd,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             24,
             80,
         )
@@ -7345,7 +7363,7 @@ fn chain_stop_finishes_retiring_and_final_stop_journal_crashes() {
             "codex",
             PermissionMode::Default,
             &cwd,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             24,
             80,
         )
@@ -7490,8 +7508,12 @@ while IFS= read -r line; do printf '%s\n' "$line" >> "$2"; done"#
             .unwrap_or_else(|_| panic!("wait returned no JSON: {output:?}"));
         (output.status.code(), report)
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let report_activity = |activity| {
         reporter
             .report_agent_state(
@@ -7896,7 +7918,7 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8014,8 +8036,12 @@ fn managed_state_reports_require_the_adapter_authorization_proof() {
     // Product adapters use the broker-backed reporter, which mints a fresh
     // grant internally so it never crosses the product boundary. Reporting
     // the existing launch identity is idempotent within one provider epoch.
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let descriptor = session.descriptor();
     let expected_fence = SessionFence {
         workspace_id: descriptor.workspace_id.clone(),
@@ -8385,7 +8411,7 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "while [ ! -f \"$1\" ]; do sleep 0.05; done; printf '\\033[31m'; sleep 30"
+                    "while [ ! -f \"$1\" ]; do sleep 0.05; done; printf '\\033[31m'; sleep 120"
                         .into(),
                     "--".into(),
                     output_trigger.to_string_lossy().into_owned(),
@@ -8435,8 +8461,12 @@ fn structured_semantics_follow_output_that_does_not_change_the_viewport() {
         thread::sleep(Duration::from_millis(20));
     };
 
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     assert_eq!(
         reporter
             .report_agent_state(
@@ -8546,7 +8576,7 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8588,8 +8618,12 @@ fn managed_identity_only_report_establishes_a_fresh_host_snapshot() {
         turn_failure: None,
         resolved_startup_gate: None,
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-        .with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        &cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery_root);
     let mut live_surface = {
         let mut connection = session
             .connect_with_options(TerminalSurfaceAttachment::connection_options(
@@ -8790,7 +8824,7 @@ fn conversation_fenced_stop_refuses_an_identity_published_after_fresh_inspection
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -8970,41 +9004,45 @@ fn publish_provider_conversation_identity_with_predecessor(
         host_instance_id: descriptor.host_instance_id.clone(),
         terminal_epoch: descriptor.terminal_epoch.clone(),
     };
-    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
-        .with_discovery_root(discovery_root)
-        .report_agent_state(
-            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
-            AgentStateReport {
-                approval_request: None,
-                question_request: None,
-                progress: None,
-                identity_only: previous_conversation_id.is_none(),
-                activity: hmux_client::AgentRuntimeActivity::Waiting,
-                attention: hmux_client::AgentRuntimeAttention::None,
-                turn_completed: false,
-                turn_completion_id: None,
-                causality: previous_conversation_id.as_ref().map(|_| {
-                    hmux_host::local_protocol::AgentStateReportCausality {
-                        sequence: 1,
-                        work_id: Some("continued-work".into()),
-                    }
-                }),
-                working_ttl_ms: None,
-                conversation_identity: Some(ProviderConversationIdentity {
-                    provider_id: provider_id.into(),
-                    conversation_id: conversation_id.into(),
-                    previous_conversation_id,
-                    expected_fence: Some(expected_fence),
-                }),
-                expected_observation: None,
-                background_work: false,
-                scheduled_only: false,
-                startup_gate: None,
-                turn_failure: None,
-                resolved_startup_gate: None,
-            },
-        )
-        .unwrap();
+    let outcome = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        cwd,
+        ReportWait::Patient,
+    )
+    .with_discovery_root(discovery_root)
+    .report_agent_state(
+        ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+        AgentStateReport {
+            approval_request: None,
+            question_request: None,
+            progress: None,
+            identity_only: previous_conversation_id.is_none(),
+            activity: hmux_client::AgentRuntimeActivity::Waiting,
+            attention: hmux_client::AgentRuntimeAttention::None,
+            turn_completed: false,
+            turn_completion_id: None,
+            causality: previous_conversation_id.as_ref().map(|_| {
+                hmux_host::local_protocol::AgentStateReportCausality {
+                    sequence: 1,
+                    work_id: Some("continued-work".into()),
+                }
+            }),
+            working_ttl_ms: None,
+            conversation_identity: Some(ProviderConversationIdentity {
+                provider_id: provider_id.into(),
+                conversation_id: conversation_id.into(),
+                previous_conversation_id,
+                expected_fence: Some(expected_fence),
+            }),
+            expected_observation: None,
+            background_work: false,
+            scheduled_only: false,
+            startup_gate: None,
+            turn_failure: None,
+            resolved_startup_gate: None,
+        },
+    )
+    .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
 }
 
@@ -9017,7 +9055,7 @@ fn rehostable_create_request(
         cwd,
         replacement_marker,
         suffix,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
     )
 }
 
@@ -9065,7 +9103,7 @@ fn rehostable_create_request_for_conversation(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -9118,7 +9156,7 @@ fn v2_managed_rehost_request(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 replacement_marker.to_string_lossy().into_owned(),
@@ -9160,7 +9198,7 @@ fn fresh_managed_rehost_request_from_wire(
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 future_resume_marker.to_string_lossy().into_owned(),
@@ -9173,7 +9211,7 @@ fn fresh_managed_rehost_request_from_wire(
     .with_fresh_command(vec![
         "/bin/sh".into(),
         "-c".into(),
-        "printf 'fresh\\n' >> \"$1\"; sleep 30".into(),
+        "printf 'fresh\\n' >> \"$1\"; sleep 120".into(),
         "--".into(),
         fresh_marker.to_string_lossy().into_owned(),
     ])

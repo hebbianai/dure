@@ -39,6 +39,64 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
 
+/// Optional `failedStart` on a recent direct conversation. The party
+/// already names the agent, its provider and its project.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedStart {
+    #[serde(deserialize_with = "failure_time")]
+    pub start_failed_at_ms: u64,
+    pub stage: StartStage,
+    #[serde(
+        default,
+        deserialize_with = "known_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<StartReason>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartStage {
+    FolderNotTrusted,
+    Interrupted,
+    Worktree,
+    RuntimeLaunch,
+    StructuredLaunch,
+    /// A step a newer computer names. The start still failed.
+    #[serde(other)]
+    Other,
+}
+
+/// Only codes the desktop can word without evidence from the Run.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartReason {
+    AgentRuntimeWorkspaceUnavailable,
+    AgentSpawnNativeBindingFailed,
+    AgentSpawnRuntimeSelectionFailed,
+    ManagedProviderCredentialUnavailable,
+    ManagedProviderCredentialStale,
+    CodexAppServerCredentialUnavailable,
+    CodexAppServerCredentialStale,
+    ClaudeConversationCredentialUnavailable,
+    ClaudeConversationCredentialStale,
+    WorkspaceGitTimeout,
+    WorkspaceProjectRootInvalid,
+    WorkspaceRepositoryUnavailable,
+    WorkspaceBranchAlreadyCheckedOut,
+    WorktreeGitFailed,
+}
+
+fn known_reason<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<StartReason>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+fn failure_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    crate::catalog::known_unix_ms(d)?
+        .ok_or_else(|| serde::de::Error::custom("invalid failure time"))
+}
+
 /// The version this build speaks.
 pub const HUB_PERSONAL_VERSION: u16 = 1;
 
@@ -438,6 +496,58 @@ mod tests {
     use crate::frame::MAX_HELLO_BYTES;
     use crate::hello::{HubRequest, encode_hello_for, read_hello};
     use serde_json::json;
+
+    #[test]
+    fn a_declined_folder_has_its_own_stage_and_no_reason() {
+        let wire = json!({"stage":"folder_not_trusted","startFailedAtMs":123});
+        let start: FailedStart = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(start).unwrap(), wire);
+    }
+
+    #[test]
+    fn failed_start_is_optional_on_one_recent_item_and_never_contains_evidence() {
+        let good = json!({"startFailedAtMs":123,"stage":"runtime_launch","reason":"agent_runtime_workspace_unavailable"});
+        let mut odd = good.clone();
+        odd["reason"] = json!("made up /home/private --token secret");
+        let known: FailedStart = serde_json::from_value(good.clone()).unwrap();
+        let unknown: FailedStart = serde_json::from_value(odd.clone()).unwrap();
+        odd.as_object_mut().unwrap().remove("reason");
+        let item = json!({"conversation":"one","failedStart":known});
+        let old = json!({"conversation":"two"});
+        let answer = HubPersonalAnswer::result(
+            json!({"answer":{"answer":"recent","with":{"items":[item,old,{"conversation":"three","failedStart":unknown}]}}}),
+        );
+        let bytes = encode_answer(&answer).unwrap();
+        let PersonalOutcome::Result(read) = read_answer(&mut bytes.as_slice()).unwrap().outcome
+        else {
+            panic!("expected a recent answer")
+        };
+        let items = &read["answer"]["with"]["items"];
+        assert_eq!(items[0]["failedStart"], good);
+        assert_eq!(items[1], old);
+        assert_eq!(items[2]["failedStart"], odd);
+        #[derive(Deserialize)]
+        struct OldItem {
+            conversation: String,
+        }
+        let mut newer = good.clone();
+        newer["stage"] = json!("a_step_of_tomorrow");
+        let newer: FailedStart = serde_json::from_value(newer).unwrap();
+        assert_eq!(newer.stage, StartStage::Other);
+        assert_eq!(newer.start_failed_at_ms, 123);
+        let older: OldItem = serde_json::from_value(items[0].clone()).unwrap();
+        assert_eq!(older.conversation, "one");
+        for bad in [
+            json!(null),
+            json!(false),
+            json!(0),
+            json!(9_000_000_000_000_000u64),
+        ] {
+            let mut item = good.clone();
+            item["startFailedAtMs"] = bad;
+            assert!(serde_json::from_value::<FailedStart>(item).is_err());
+        }
+    }
 
     /// The length is read before the kind is known, so each command is held to
     /// its own limit once it is.

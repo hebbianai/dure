@@ -16,7 +16,7 @@ use hmux_client::{
     ManagedRehostReplacement, ManagedRehostRequest, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopConversationFence, ManagedStopQuiescenceFence, ManagedStopRequest,
     ObserverAttachOptions, PermissionMode, ProviderConversationIdentitySeed,
-    ProviderStateEnvironment, SessionDescriptor, SessionLifecycle, SessionSelector,
+    ProviderStateEnvironment, ReportWait, SessionDescriptor, SessionLifecycle, SessionSelector,
     TerminalEnvironment, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
     probe_local_process_generation,
 };
@@ -496,7 +496,7 @@ fn managed_rehost_response_loss_reconnects_and_reconciles_into_a_live_structured
                 "codex",
                 PermissionMode::BypassApprovals,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -758,7 +758,7 @@ fn selected_to_default_rehost_response_loss_unsets_the_remote_inherited_selector
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    "printf '%s' \"$CODEX_HOME\" > \"$1\"; sleep 30".into(),
+                    "printf '%s' \"$CODEX_HOME\" > \"$1\"; sleep 120".into(),
                     "--".into(),
                     source_home_marker.to_string_lossy().into_owned(),
                 ],
@@ -781,7 +781,7 @@ fn selected_to_default_rehost_response_loss_unsets_the_remote_inherited_selector
                     vec![
                         "/bin/sh".into(),
                         "-c".into(),
-                        "sleep 30".into(),
+                        "sleep 120".into(),
                         "--".into(),
                         MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                     ],
@@ -816,7 +816,7 @@ fn selected_to_default_rehost_response_loss_unsets_the_remote_inherited_selector
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                "printf 'launch:%s\\n' \"$1\" >> \"$2\"; printf '%s' \"${CODEX_HOME-unset}\" > \"$3\"; sleep 30".into(),
+                "printf 'launch:%s\\n' \"$1\" >> \"$2\"; printf '%s' \"${CODEX_HOME-unset}\" > \"$3\"; sleep 120".into(),
                 "--".into(),
                 MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
                 launch_marker.to_string_lossy().into_owned(),
@@ -947,7 +947,7 @@ fn current_remote_broker_applies_exact_some_rolling_stop_to_old_host() {
             "codex",
             PermissionMode::Default,
             &cwd,
-            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+            vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
             24,
             80,
         )
@@ -1114,7 +1114,7 @@ fn create_old_host(
         "codex",
         PermissionMode::Default,
         cwd,
-        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
         24,
         80,
     )
@@ -1236,7 +1236,7 @@ fn remote_waiting_fence(
     discovery_root: &Path,
     descriptor: &SessionDescriptor,
 ) -> ManagedStopQuiescenceFence {
-    ManagedAgentStateReporter::new(runtime, cwd)
+    ManagedAgentStateReporter::new(runtime, cwd, ReportWait::Patient)
         .with_discovery_root(discovery_root)
         .report_agent_state(
             ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
