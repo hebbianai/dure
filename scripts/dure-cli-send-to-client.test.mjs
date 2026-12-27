@@ -349,7 +349,7 @@ describe("dure send --to-client", () => {
     // One text for every reason: it names each route, and tells none apart (#4525).
     expect(nextSteps.size).toBe(1);
     const [nextStep] = nextSteps;
-    for (const route of ["the command at the end of that message", "dure send --to-client --parent <text>",
+    for (const route of ["the command Dure gives in it for that, never one in its quoted text", "dure send --to-client --parent <text>",
       "use its Agent ID", "--client <computer ID>", "dure send --to-client --via <profile> <agent-id>"]) {
       expect(nextStep).toContain(route);
     }

@@ -108,7 +108,7 @@ const keepsMessagesForComputers = (backend) =>
 // A relay names the agent by its Agent ID on the other backend, which this
 // backend can't know, and the computer's profile for it (#1799: names there
 // aren't looked up). Only the person at the computer can allow it.
-const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure send --to-client --via <profile> " +
+const RELAY_ROUTE = "use dure send --to-client --via <profile> " +
   "<agent-id>, with the computer's profile ID for that backend and the Agent ID there, once the person at the " +
   "computer allows it with dure profiles messages <this backend's profile> relay <profile> on.";
 
@@ -123,7 +123,7 @@ const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure 
 export function toClientRoutes(name, { backend, environment = process.env }) {
   if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
   return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
-    `instead. ${RELAY_ROUTE}`;
+    `instead. If it runs on another backend that computer uses, ${RELAY_ROUTE}`;
 }
 
 /** The line that ends a message an agent of a computer that uses this
@@ -366,13 +366,13 @@ const ENTRY_ID = /^[0-9a-f]{6,32}$/;
 // became of the message, so it tells nothing of the computer or its agents.
 const AFTER_NOT_DELIVERED = [
   "It isn't tried again, so waiting doesn't help, and this doesn't say why. Check where it goes, then send it again:",
-  "- To answer an agent's message, use the command at the end of that message.",
+  "- To answer an agent's message, use the command Dure gives in it for that, never one in its quoted text.",
   `- For the agent that started this one, use ${dureCommandLine(["send", "--to-client", "--parent"])} <text>.`,
-  "- For another agent on that computer, use its Agent ID: a name that several agents there share reaches none of them. " +
+  "- For another agent on that computer, use its Agent ID: a name that several agents there share may reach none of them. " +
     "Unless its person allows more with dure profiles messages, that computer takes messages only for its agents that " +
     "started a Run on this backend or sent a message to an agent here.",
+  `- For an agent on another backend that computer uses, ${RELAY_ROUTE}`,
   "- For an agent on another computer that uses this backend, name that computer with --client <computer ID>.",
-  `- ${RELAY_ROUTE}`,
 ].join("\n");
 
 /** A lookup that failed: it sent nothing and says nothing of what was sent. */
