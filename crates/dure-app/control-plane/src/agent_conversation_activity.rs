@@ -350,7 +350,12 @@ impl ActivityFeed {
                 });
             }
             let retry = (!self.unread.is_empty()).then_some(READ_AGAIN);
-            let held = self.sent.values().filter_map(|agent| agent.held_until_ms);
+            // One that could not be read when its hold ended waits as the others do.
+            let held = self
+                .sent
+                .values()
+                .filter(|agent| !self.unread.contains(&agent.interaction_session_id))
+                .filter_map(|agent| agent.held_until_ms);
             let settles = held
                 .min()
                 .map(|until| Duration::from_millis(until.saturating_sub(now)));

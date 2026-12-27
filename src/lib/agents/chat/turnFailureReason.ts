@@ -87,6 +87,9 @@ export interface TurnFailurePresentation {
 	 * the colour of what needs them, and red stays with real failures. */
 	readonly atLimit?: true;
 	readonly recoveries: readonly TurnFailureRecovery[];
+	/** What it says instead of `copy` while Dure goes on by itself after a
+	 * fault that passes (#4529): that isn't the end of the turn (an i18n key). */
+	readonly passing?: string;
 	/** The step only the person can do that a cloud start waits for, as the
 	 * question that leads in place of `copy` and `detail` (an i18n key). */
 	readonly asks?: string;
@@ -195,16 +198,22 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 		recoveries: ["choose_model"],
 	},
 	{
-		matches: ({ error, status }) => error === "server_error" && status === null,
+		matches: ({ error, status }) => (error === "server_error" && status === null) || status === 408,
 		copy: "agents.chat.turnFailure.connectionLost",
+		passing: "agents.recovery.fault.connectionLost",
+		recoveries: ["retry"],
+	},
+	{
+		matches: ({ error, status }) => error === "overloaded" || status === 529,
+		copy: "agents.chat.turnFailure.providerUnavailable",
+		passing: "agents.recovery.fault.overloaded",
 		recoveries: ["retry"],
 	},
 	{
 		matches: ({ error, status }) =>
-			error === "server_error" ||
-			error === "overloaded" ||
-			(status ?? 0) >= 500,
+			error === "server_error" || (status ?? 0) >= 500,
 		copy: "agents.chat.turnFailure.providerUnavailable",
+		passing: "agents.recovery.fault.serverError",
 		recoveries: ["retry"],
 	},
 ];
@@ -250,12 +259,13 @@ export function presentTurnFailure(
 			: limitedThisModelOnly({ reason, cause })
 				? THIS_MODEL_LIMIT
 				: undefined;
-	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
+	const { copy, atLimit, passing, recoveries } = refined ?? REASON_COPY[reason];
 	const words = cause?.words;
 	return {
 		copy,
 		detail: causeDetail(cause, reason, copy),
 		...(atLimit && { atLimit }),
+		...(passing && { passing }),
 		recoveries,
 		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),
 	};

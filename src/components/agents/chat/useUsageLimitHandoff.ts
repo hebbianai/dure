@@ -72,7 +72,7 @@ export function useUsageLimitHandoff({
 	agentId,
 	backendProfileId,
 	provider,
-	recovery,
+	recovery: observed,
 	accountMovesLocked,
 	currentCredentialId,
 	model,
@@ -130,6 +130,8 @@ export function useUsageLimitHandoff({
 	readonly requestProviderMove: () => Promise<void>;
 } {
 	const [press, setPress] = useState<ProviderMovePress>();
+	// A turn that a fault cut off waits for no account (#4529).
+	const recovery = failure?.reason === "provider_error" ? undefined : observed;
 	const switchRef = useRef(performAccountSwitch);
 	switchRef.current = performAccountSwitch;
 	const moveToRef = useRef(moveTo);
