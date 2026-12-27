@@ -728,7 +728,10 @@ echo '{{"type":"turn.completed"}}'
         );
         let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
         let turn = outcome.turn_completed.unwrap();
-        assert_eq!(turn.cloud_result.as_ref(), results.last());
+        assert_eq!(
+            turn.cloud_result,
+            results.last().map(AgentCloudResultV1::summary)
+        );
         assert!(turn.final_response.unwrap().starts_with("Done."));
     }
 }
