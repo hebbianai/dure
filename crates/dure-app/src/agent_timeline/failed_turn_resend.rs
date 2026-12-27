@@ -571,6 +571,29 @@ mod tests {
     }
 
     #[test]
+    fn dures_word_that_a_steered_message_is_unconfirmed_is_no_work() {
+        // A follow-up joined the turn and its steer got no answer (#4301):
+        // Dure wrote under it that its delivery could not be confirmed.
+        let unconfirmed = || AgentTimelineItemBodyV1::Error {
+            code: crate::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+            message: "Message delivery could not be confirmed.".into(),
+        };
+        let rows = cut_turn(vec![
+            person("also run clippy"),
+            unconfirmed(),
+            provider_ended(),
+        ]);
+        let rows = steered(steered(rows, 2, "message-2"), 3, "message-2");
+        // Which of them waits again is the store's to say: one whose
+        // provider never acknowledged it does not.
+        assert_eq!(unread(&rows), ["message-1", "message-2"]);
+        // Under the message that began the turn it stays what it was: the
+        // turn may have run where Dure could not read it.
+        let rows = cut_turn(vec![unconfirmed(), provider_ended()]);
+        assert!(unread(&rows).is_empty());
+    }
+
+    #[test]
     fn a_message_is_not_unread_unless_its_providers_process_ended_with_nothing_done() {
         // A provider Dure lost, or stopped after it refused to attach, may
         // have worked where Dure could not read it.

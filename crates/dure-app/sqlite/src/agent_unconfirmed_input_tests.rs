@@ -683,3 +683,100 @@ async fn a_cloud_refusal_page_uses_the_timeline_range_and_effect_primary_keys() 
         "{details:?}"
     );
 }
+
+/// The rows in which the conversation says that a message's delivery could
+/// not be confirmed, each as the message it stands under and its turn.
+async fn said_unconfirmed(store: &SqliteDomainStore) -> Vec<(String, String, i64)> {
+    let rows = tail(store).await.rows.into_iter();
+    rows.filter(|row| {
+        matches!(&row.item.body, dure_app::AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    })
+    .map(|row| {
+        (
+            row.item.client_message_id.unwrap().to_string(),
+            row.item.turn_id.unwrap().to_string(),
+            row.cursor.sequence,
+        )
+    })
+    .collect()
+}
+
+fn left_unconfirmed(input: &AgentStartTurnIntentV1) -> AgentCompleteTurnEffectV1 {
+    AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: input.interaction_session_id.clone(),
+        runtime: input.runtime.clone(),
+        client_message_id: input.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({
+            "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        })),
+        updated_at_ms: 201,
+    }
+}
+
+/// A message that waited in the queue joined a running turn, and its steer
+/// was left unconfirmed (#4301). Nobody waits for that steer, so the write
+/// that records it says under the message that its delivery could not be
+/// confirmed. Nothing is queued.
+#[tokio::test]
+async fn a_drain_left_unconfirmed_says_so_under_its_message_and_queues_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store
+        .enqueue_agent_turn(&input, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    let prepared = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    // Told twice, as a caller that lost the store's answer tells it.
+    for _ in 0..2 {
+        let effect = store
+            .complete_agent_turn_effect(&left_unconfirmed(&input))
+            .await
+            .unwrap();
+        // The effect still names the message's own row.
+        assert_eq!(effect.timeline_cursor, prepared.timeline_cursor);
+    }
+    assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    let said = said_unconfirmed(&store).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (message, turn, sequence) = &said[0];
+    assert_eq!(message, input.client_message_id.as_str());
+    assert_eq!(turn, start_turn().turn_id.as_str());
+    assert!(*sequence > prepared.timeline_cursor.sequence);
+}
+
+/// Whoever gave a message to the running turn directly waits for the answer
+/// and is told there. The conversation says nothing more.
+#[tokio::test]
+async fn a_direct_steer_left_unconfirmed_adds_no_row() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-steer.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..queued_input(1)
+    };
+    store
+        .record_agent_steer_intent_from(&steer, Some(dure_app::AgentInputOriginV1::Person), None)
+        .await
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&steer))
+        .await
+        .unwrap();
+    assert!(said_unconfirmed(&store).await.is_empty());
+}
