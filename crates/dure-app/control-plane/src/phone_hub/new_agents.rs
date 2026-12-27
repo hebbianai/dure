@@ -191,10 +191,11 @@ async fn offer(
             if !seen_accounts.insert(&profile.credential_generation) {
                 continue;
             }
-            let label = names
-                .iter()
-                .find(|name| name.credential_generation == profile.credential_generation)
-                .map_or(profile.reference_id.as_str(), |name| name.name.as_str());
+            let label = agent_start::account_label(
+                &names,
+                &profile.reference_id,
+                Some(&profile.credential_generation),
+            );
             let execution = AgentExecutionProfileV1::CredentialReference {
                 reference_id: profile.reference_id.clone(),
                 credential_generation: None,

@@ -17,6 +17,13 @@ describe("rowAgentNow (#3407)", () => {
 		expect(rowAgentNow(agentNow("exited"), { ...idle, messageWaits: true, unreachable: true })).toMatchObject({ kind: "notRunning" });
 	});
 
+	it("says only that it isn't running where it received the person's message and never answered (#4436)", () => {
+		const received = { ...idle, unanswered: true };
+		expect(rowAgentNow(agentNow("exited"), received)).toEqual({ kind: "notRunning", messageWaits: false, inPlace: true });
+		// Its work on that message shows, whatever else is unread.
+		expect(rowAgentNow(agentNow("working"), { ...received, wordsWait: true })).toMatchObject({ kind: "responding" });
+	});
+
 	it("keeps an ended agent's own last words, and says it in their place only where the row has none", () => {
 		expect(rowAgentNow(agentNow("exited"), idle)).toEqual({ kind: "notRunning", messageWaits: false, inPlace: false });
 		expect(rowAgentNow(agentNow("exited"), { ...idle, wordsWait: true })).toEqual({ kind: "notRunning", messageWaits: false, inPlace: false });

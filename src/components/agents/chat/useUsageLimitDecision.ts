@@ -35,6 +35,13 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
  * pane never hops back onto the account it just left. */
 const reportedLimitAtSec = new Map<string, number>();
 
+/** The login each agent's latest failure was first seen on: the limit it
+ * reports is that login's, also once the agent runs on another (#2662). */
+const failureLogins = new Map<
+	string,
+	{ readonly failureAtMs: number; readonly key: string }
+>();
+
 /** Another provider's login a stop at the limit can go on with, as the same
  * agent (#2857): offered only when no account of the agent's own provider
  * has room. */
@@ -136,10 +143,13 @@ export function useUsageLimitDecision({
 			stoppedAtLimit(failureReason)
 		) {
 			// An actual limit failure outranks an older usage reading.
-			reportedLimitAtSec.set(
-				`${provider}:${currentCredentialId}`,
-				failureCreatedAtMs / 1000,
-			);
+			const seen = failureLogins.get(agentId);
+			const key =
+				seen?.failureAtMs === failureCreatedAtMs
+					? seen.key
+					: `${provider}:${currentCredentialId}`;
+			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
+			reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
 		}
 		let current = true;
 		const suggestion = backendProfileId

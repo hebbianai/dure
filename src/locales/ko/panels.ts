@@ -157,6 +157,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.draftNotRestored": "이 파일의 저장하지 않은 편집을 보관했지만 읽지 못했습니다: {error}",
 	"panels.fileViewer.draftTooLarge": "저장하지 않은 이 편집은 너무 커서 파일을 닫거나 Dure가 다시 시작되면 보관할 수 없습니다. 파일을 저장하세요.",
 	"panels.fileViewer.editSource": "소스 편집",
+	"panels.fileViewer.showSource": "소스 보기",
 	"panels.fileViewer.editVersion": "저장하지 않은 편집",
 	"panels.fileViewer.fileGone": "이 파일은 이제 없습니다 — 옮겨졌거나 지워졌을 수 있어요",
 	"panels.fileViewer.htmlScriptsBlocked": "이 미리보기에서는 스크립트를 실행하지 않아 상호작용 요소가 동작하지 않을 수 있습니다",
