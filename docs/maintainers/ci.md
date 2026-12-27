@@ -151,6 +151,10 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+The same job first tests `dure-private-files` with `pnpm private-files:windows`:
+what keeps sign-in files to one account is an access list there. These tests make
+a local account and a small drive, so run them only on a machine that is thrown
+away.
 The process sampler, which Hmux, the app core and the desktop app link without
 its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
