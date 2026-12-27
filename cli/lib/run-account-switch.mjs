@@ -21,7 +21,7 @@ import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-s
 import { CONVERSATION_WRITER_REASONS } from "./contracts/conversation-writer-reasons.mjs";
 import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
-import { accountFolderConflictSentence, accountFolderSentence }
+import { accountFolderConflictSentence, accountFolderSentence, OWN_ENTRY_CHECKS }
   from "./contracts/account-preparation-check.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
@@ -715,6 +715,7 @@ export async function collectRunAccountSwitch({
     const folder = failure === "managed_provider_credential_unavailable" &&
       accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
     const check = failure === "managed_provider_credential_unavailable" && preparationCheck(report.error.reasonCheck);
+    const occupiedFolder = Boolean(folder) || OWN_ENTRY_CHECKS.includes(check);
     const alternativeId = isDureDomainIdV1(report.error.alternative) ? report.error.alternative : undefined;
     const alternativeProfile = alternativeId
       ? profiles.find((candidate) => candidate.referenceId === alternativeId)
@@ -727,6 +728,7 @@ export async function collectRunAccountSwitch({
       ok: false,
       state: "refused",
       execution: "refused",
+      ...(occupiedFolder ? { occupiedFolder: true } : {}),
       ...(alternativeId ? { alternative: alternativeId, alternativeLabel } : {}),
       error: { ...report.error, message },
     });

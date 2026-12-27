@@ -46,7 +46,7 @@ const switchCommandLine = (report, reference, ...options) => runCommandLine(refe
   ...confirmedSwitchArgs(report.accountLabel ?? report.account, report.anyway, report.sharesConversations), ...options);
 
 const isOccupiedFolderRefusal = (report) =>
-  Boolean(report.blockedFolder) ||
+  Boolean(report.blockedFolder || report.occupiedFolder) ||
   OWN_ENTRY_CHECKS.includes(report.error?.reasonCheck) ||
   Boolean(accountFolderEntries(report.error?.message));
 
