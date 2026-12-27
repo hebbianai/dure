@@ -1996,6 +1996,9 @@ pub(crate) fn result_message(
                     LimitRecovery::ContinuesAt(_) => format!(
                         "Input sent before then takes over and ends that wait. `dure ls` shows the wait under CONTINUES; if it is gone before then, continue the child with `dure send {name} <text>` once the limit has reset."
                     ),
+                    LimitRecovery::AwaitsReading => format!(
+                        "Input sent before then takes over from it. If the child is still stopped well after the limit has reset, continue it with `dure send {name} <text>`."
+                    ),
                     _ => format!(
                         "Once the limit has reset, continue it with `dure send {name} <text>`."
                     ),
@@ -2834,6 +2837,10 @@ mod tests {
         assert!(body.contains("Input sent before then takes over and ends that wait."));
         assert!(body.contains("`dure ls` shows the wait under CONTINUES"));
         assert!(!body.contains("does not continue it"));
+        let (_, body) = message(reset, LimitRecovery::AwaitsReading);
+        assert!(body.contains("continues it by itself once a usage reading says so."));
+        assert!(body.contains("If the child is still stopped well after the limit has reset"));
+        assert!(!body.contains("Once the limit has reset, continue it"));
         // The old account's limit holds nobody back on another one.
         let (_, body) = message(None, LimitRecovery::OnAnotherAccount);
         assert!(body.contains("It runs on another account since, and waits for work there.\n"));

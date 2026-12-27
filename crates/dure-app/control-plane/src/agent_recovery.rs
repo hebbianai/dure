@@ -1734,12 +1734,23 @@ async fn observe_chat_quota(
         .provider_recovery_policy(&binding.provider_id)
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    let page = crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1)
-        .await
-        .map_err(|_| "agent_recovery_store_failed")?;
+    let page = crate::agent_conversation_outcome::read_tail(
+        &state.store,
+        &binding,
+        crate::agent_conversation_outcome::OUTCOME_TAIL_ROWS,
+    )
+    .await
+    .map_err(|_| "agent_recovery_store_failed")?;
     let (Some(policy), Some(page)) = (policy, page) else {
         return Ok(ChatQuotaV1::Nothing);
     };
+    // Recovery starts no Chat whose process ended (`MayStartV1::OnNextStart`).
+    if crate::agent_conversation_outcome::ConversationOutcome::from_page(&page)
+        .provider_exit
+        .is_some()
+    {
+        return Ok(ChatQuotaV1::Nothing);
+    }
     let Some(failure) = page.latest_failure.filter(|failure| {
         failure.reason == AgentTurnFailureReasonV1::UsageLimit
             && policy.permits(failure.created_at_ms, None, true)
@@ -1787,8 +1798,9 @@ async fn observe_chat_quota(
     })
 }
 
-/// Whether recovery holds the Chat Agent's stopped turn until a usage reading
-/// says when its quota resets. No attempt records that yet.
+/// Whether recovery holds the Chat Agent's stopped turn for a usage reading
+/// that says when its quota resets. No attempt records that yet, also not
+/// between that reading and recovery's next look.
 pub(crate) async fn awaits_quota_reading(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -1796,7 +1808,7 @@ pub(crate) async fn awaits_quota_reading(
 ) -> Result<bool, &'static str> {
     observe_chat_quota(state, agent_id, observed_at_ms)
         .await
-        .map(|quota| matches!(quota, ChatQuotaV1::Unread))
+        .map(|quota| !matches!(quota, ChatQuotaV1::Nothing))
 }
 
 /// Whether recovery is going to continue the Agent's stopped turn: it has an

@@ -188,6 +188,22 @@ fn in_an_hour() -> i64 {
     (now_ms().unwrap() / 1000 + 60 * 60) * 1000
 }
 
+/// Whoever asks hears that recovery holds the turn: its parent and the person
+/// are told of no stop yet, and no idle rule ends the Chat.
+async fn held_by_recovery(chat: &AgyChat, failed_at_ms: i64) {
+    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
+    let stop = limit_stop(&chat.state, &chat.agent_id, None, now_ms().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop.recovery, LimitRecovery::AwaitsReading);
+    assert!(stop.is_settling(failed_at_ms, failed_at_ms + 20 * MINUTE_MS));
+    assert_eq!(
+        refuse_what_recovery_continues(&chat.state, &chat.agent_id).await,
+        Err("runtime_idle_recovery_continues".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn a_chat_stopped_at_its_quota_waits_for_the_reset_a_later_reading_gives() {
     let failed_at_ms = now_ms().unwrap();
@@ -203,21 +219,11 @@ async fn a_chat_stopped_at_its_quota_waits_for_the_reset_a_later_reading_gives()
     };
     assert!((1..=2 * MINUTE_MS).contains(&(looks_again_at_ms - failed_at_ms)));
     assert_eq!(chat.attempts().await, []);
-    // Whoever asks hears that recovery holds the turn: its parent and the
-    // person are told of no stop yet, and no idle rule ends the Chat.
-    let stop = limit_stop(&chat.state, &chat.agent_id, None, failed_at_ms)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stop.recovery, LimitRecovery::AwaitsReading);
-    assert!(stop.is_settling(failed_at_ms, failed_at_ms + 20 * MINUTE_MS));
-    use crate::agent_runtime_transition_apply::deferred::idle::refuse_what_recovery_continues;
-    assert_eq!(
-        refuse_what_recovery_continues(&chat.state, &chat.agent_id).await,
-        Err("runtime_idle_recovery_continues".to_owned())
-    );
+    held_by_recovery(&chat, failed_at_ms).await;
 
+    // So they do between the reading that decides and recovery's next look.
     chat.read_usage(100.0, resets_at_ms);
+    held_by_recovery(&chat, failed_at_ms).await;
     let hold = advance(&chat.state, &chat.agent_id).await.unwrap();
     let AgentRecoveryHoldV1::WaitsUntil(resume_at_ms) = hold else {
         panic!("expected a wait for the reset: {hold:?}");
@@ -301,6 +307,25 @@ async fn a_chat_that_ended_during_the_wait_is_left_to_its_next_start() {
     let attempts = chat.attempts().await;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].stopped, Some(AgentRecoveryStopV1::Superseded));
+    assert_eq!(chat.sent(), Vec::<String>::new());
+}
+
+/// One whose process ended before any reading decided is promised nothing.
+#[tokio::test]
+async fn a_chat_that_ended_before_a_reading_decided_is_not_held() {
+    let chat = agy_chat("gemini-4-neon", false, now_ms().unwrap()).await;
+    chat.read_usage(97.0, in_an_hour());
+    advance(&chat.state, &chat.agent_id).await.unwrap();
+    end_recovery_source(&chat.state, &chat.runtime, &chat.agent_id).await;
+    assert_eq!(
+        advance(&chat.state, &chat.agent_id).await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    let stop = limit_stop(&chat.state, &chat.agent_id, None, now_ms().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop.recovery, LimitRecovery::LeavesStopped);
     assert_eq!(chat.sent(), Vec::<String>::new());
 }
 
