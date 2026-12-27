@@ -237,7 +237,7 @@ soon as the session is idle, for up to --timeout SECONDS (default 86400), and th
 command waits for that. Nothing changes while it waits, and the app shows the
 switch as waiting. The backend decides when the session is idle, as for any switch,
 so it waits only for work the session reports. Stderr names what it waits on (JSON
-lines with --json). A change made meanwhile that keeps the switch, such as a model
+lines with --json), and again when that differs ten minutes later. A change made meanwhile that keeps the switch, such as a model
 picked in the app, leaves the command waiting; one that takes the switch out ends
 it. Ctrl-C or a closed terminal stops waiting (exit 130) and running out of time
 exits 124; both take the switch back, so neither stops or switches anything, then
