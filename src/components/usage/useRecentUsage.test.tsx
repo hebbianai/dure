@@ -29,6 +29,19 @@ afterEach(() => {
 });
 
 describe("useRecentUsage", () => {
+	it("opens the installed list without syncing accounts or initiating a refresh", async () => {
+		const accounts: AccountProfile[] = [];
+		usageRecentMock.mockResolvedValue(r5);
+		collectorStatusMock.mockResolvedValue("installed");
+		const view = renderHook(() => useRecentUsage(accounts, true));
+		await waitFor(() => expect(view.result.current.u5).toBe(r5));
+		expect(profilesSyncMock).not.toHaveBeenCalled();
+		expect(usageRefreshMock).not.toHaveBeenCalled();
+		expect(usageRecentMock).toHaveBeenCalledExactlyOnceWith(5);
+		expect(collectorStatusMock).not.toHaveBeenCalled();
+		view.unmount();
+	});
+
 	it("checks again, one at a time and after a running refresh, the providers whose readings are behind", async () => {
 		profilesSyncMock.mockResolvedValue(undefined);
 		collectorStatusMock.mockResolvedValue("installed");

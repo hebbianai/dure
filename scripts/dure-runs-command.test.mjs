@@ -11,7 +11,7 @@ import { agentRuntimeChangeOutcome, agentRuntimeRestartChange, sameAgentExecutio
 import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { cloudResumeRefusal } from "../cli/lib/run-launch.mjs";
-import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
+import { RUNS_HELP, collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { formatConversationAgentResume } from "../cli/lib/conversation-agent-resume.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, APP_HOST_TARGET_FEATURE,
@@ -2101,6 +2101,10 @@ describe("Run account switching", () => {
     expect(text).not.toContain("Retry: dure runtime switch");
   });
 
+  it("directs desktop users to the Agents page to register an account", () => {
+    expect(RUNS_HELP).toContain("Settings → Agents. Busy work is retained");
+  });
+
   it("does not call a restart running when the provider exits again on the new account", async () => {
     const f = switchedTargetFixture({ restarted: "exited" });
     const report = await f.apply();
@@ -2110,6 +2114,7 @@ describe("Run account switching", () => {
     expect(f.started).toHaveLength(1);
     const text = formatRunsCommand(report);
     expect(text).toContain("exited again as it started on the new account");
+    expect(text).toContain("sign-in under Settings → Agents, then resume.");
     expect(text).toContain(`Resume: dure runs resume ${f.entry.name} --confirm-restart`);
   });
 
