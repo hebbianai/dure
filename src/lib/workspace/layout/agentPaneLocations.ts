@@ -9,13 +9,17 @@ import {
 	panelsFromLayout,
 	type SerializedPanelRef,
 } from "@/lib/workspace/layout/layoutLifecycle";
+import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 
-/** A mounted Space replaces its saved projection, including removed content.
- * This is a presentation lookup; it neither discovers nor creates a runtime. */
-export function agentPaneLocations(
+type MountedSpaces = Iterable<readonly [string, Pick<DockviewApi, "panels">]>;
+
+/** Every Space's panes. A mounted Space replaces its saved projection,
+ * including removed content. This is a presentation lookup; it neither
+ * discovers nor creates a runtime. */
+function panesBySpace(
 	layouts: Readonly<Record<string, unknown>>,
-	mounted: Iterable<readonly [string, Pick<DockviewApi, "panels">]> = [],
-): { agentId: string; desktopId: string; panelId: string }[] {
+	mounted: MountedSpaces,
+): ReadonlyMap<string, readonly SerializedPanelRef[]> {
 	const panesByDesktop = new Map<string, readonly SerializedPanelRef[]>();
 	for (const [desktopId, api] of mounted) {
 		panesByDesktop.set(desktopId, api.panels.map(dockPanelReference));
@@ -24,13 +28,43 @@ export function agentPaneLocations(
 		if (!panesByDesktop.has(desktopId))
 			panesByDesktop.set(desktopId, panelsFromLayout(layout));
 	}
-	return [...panesByDesktop].flatMap(([desktopId, panes]) =>
+	return panesByDesktop;
+}
+
+export function agentPaneLocations(
+	layouts: Readonly<Record<string, unknown>>,
+	mounted: MountedSpaces = [],
+): { agentId: string; desktopId: string; panelId: string }[] {
+	return [...panesBySpace(layouts, mounted)].flatMap(([desktopId, panes]) =>
 		panes.flatMap((pane) => {
 			const agentId = agentIdFromPane(pane);
 			return agentId === undefined
 				? []
 				: [{ agentId, desktopId, panelId: pane.id }];
 		}),
+	);
+}
+
+/** The panes that show a free terminal, by the session they name. */
+export function terminalPaneLocations(
+	sessionId: string,
+	layouts: Readonly<Record<string, unknown>>,
+	mounted: MountedSpaces = [],
+): { desktopId: string; panelId: string; cwd?: string }[] {
+	return [...panesBySpace(layouts, mounted)].flatMap(([desktopId, panes]) =>
+		panes.flatMap((pane) =>
+			terminalSessionFromPanel(pane)?.sessionId === sessionId
+				? [
+						{
+							desktopId,
+							panelId: pane.id,
+							...(typeof pane.params.cwd === "string"
+								? { cwd: pane.params.cwd }
+								: {}),
+						},
+					]
+				: [],
+		),
 	);
 }
 
@@ -63,7 +97,7 @@ function isPanelApiInView(
 	return Boolean(api?.isActive && api.isVisible && hasFocus);
 }
 
-/** Whether the person can see this agent pane now: its window shows the
+/** Whether the person can see this pane now: its window shows the
  *  Spaces deck, not the Work view in front of it, and the pane is in view.
  *  Notification suppression and the unread ack both decide presence here. */
 export function isAgentPaneSeen(

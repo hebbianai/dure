@@ -1,5 +1,6 @@
 mod input;
 mod inspection;
+mod question_answers;
 
 use crate::local_discovery::{LifetimeLock, SessionDiscovery};
 use crate::local_protocol::{
@@ -570,9 +571,7 @@ impl SessionHost {
                 expected_fence
                     .ensure_matches(replay.fence())
                     .map_err(|_| SessionHostError::FenceMismatch)?;
-                replay
-                    .apply_agent_state_report_with_identity(report, conversation_identity)
-                    .map_err(SessionHostError::from)
+                Ok(replay.apply_agent_state_report_with_identity(report, conversation_identity)?)
             }
             ProviderEpoch::Exited(completed) => {
                 expected_fence
