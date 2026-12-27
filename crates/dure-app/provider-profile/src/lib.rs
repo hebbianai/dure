@@ -27,6 +27,7 @@ pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
 mod cloud_push;
+mod cloud_use;
 mod codex_sandbox;
 mod codex_trust;
 #[cfg(unix)]
@@ -52,6 +53,7 @@ mod fixture_executable;
 pub mod left_undone;
 pub mod login_usage;
 pub mod regenerated_copy;
+mod repository_grants;
 pub mod resume_settings;
 pub mod sign_in;
 mod trust_file;
@@ -65,6 +67,9 @@ pub mod usage_scan;
 
 pub use cloud_push::{
     CloudPushGrant, allow_cloud_push, cloud_push_allowed, cloud_push_grants, take_back_cloud_push,
+};
+pub use cloud_use::{
+    CloudUseGrant, allow_cloud_use, cloud_use_allowed, cloud_use_grants, take_back_cloud_use,
 };
 pub use codex_sandbox::codex_sandboxed_by_settings;
 pub use trust_grants::{

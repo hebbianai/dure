@@ -226,3 +226,36 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
         json!({ "kind": "here", "why": { "reason": "unpublished", "files": 1, "commits": 0 } })
     );
 }
+
+/// The person's choice for a repository is read at each start, and nothing
+/// that the backend offers can turn it on.
+#[tokio::test]
+async fn a_start_learns_whether_the_person_chose_the_cloud_for_its_repository() {
+    let (_root, state, _, _) = backend().await;
+    let repository = register_child_project(&state).await;
+    let choice = async || {
+        let mut wire = orchestration_backend_request(&state, "choice", "", Value::Null);
+        wire.operation = "agent_spawn.cloud_choice".into();
+        wire.expected.required_capabilities = vec!["agent_spawn.cloud_choice.v1".into()];
+        wire.body = json!({ "schemaVersion": 1,
+            "place": { "kind": "project", "projectId": "child-result-project" } });
+        dispatch(&state, &wire).await.unwrap()
+    };
+    let answer = |repository: Value, clouds: &[&str]| json!({ "schemaVersion": 1, "repository": repository, "clouds": clouds });
+    assert_eq!(choice().await, answer(Value::Null, &[]));
+    git(
+        repository.path(),
+        &["remote", "add", "origin", "git@github.com:owner/name.git"],
+    );
+    assert_eq!(choice().await, answer(json!("owner/name"), &[]));
+    let home = state.credential_profiles.dure_home();
+    let grant = dure_provider_profile::CloudUseGrant {
+        repository: "Owner/Name".into(),
+        clouds: vec!["codex".into()],
+        at_ms: 1,
+    };
+    dure_provider_profile::allow_cloud_use(home, grant).unwrap();
+    assert_eq!(choice().await, answer(json!("owner/name"), &["codex"]));
+    dure_provider_profile::take_back_cloud_use(home, "owner/name").unwrap();
+    assert_eq!(choice().await, answer(json!("owner/name"), &[]));
+}

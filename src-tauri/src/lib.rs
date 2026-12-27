@@ -21,6 +21,7 @@ mod antigravity_usage_reader;
 mod claude_collector;
 mod claude_usage_reader;
 mod cloud_push;
+mod cloud_use;
 mod codex_usage_reader;
 mod codex_trust;
 mod conv;
@@ -230,6 +231,7 @@ const APP_FEATURES: &[&str] = &[
     "ssh.host-key-asks-v1",
     "folder-trust.answers-v1",
     "cloud-push.allowed-v1",
+    "cloud-use.allowed-v1",
     "folder-trust.server-answers-v1",
     "git.remote-checkout-helper-v1",
     "git.existing-worktree-v1",
@@ -2620,6 +2622,9 @@ pub fn run() {
             cloud_push::cloud_push_allow,
             cloud_push::cloud_push_grants,
             cloud_push::cloud_push_take_back,
+            cloud_use::cloud_use_allow,
+            cloud_use::cloud_use_grants,
+            cloud_use::cloud_use_take_back,
             folder_trust::folder_trust_give,
             folder_trust::folder_trust_given,
             folder_trust::folder_trust_take_back,
