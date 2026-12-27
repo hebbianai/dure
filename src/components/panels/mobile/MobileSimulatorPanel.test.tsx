@@ -62,6 +62,13 @@ vi.mock("@/components/ui/select-field", () => ({
 		value: string;
 	}) => <option value={value}>{children}</option>,
 }));
+const commitLayout = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/components/workspace/WorkspaceRuntimeContext", async (actual) => ({
+	...(await actual<
+		typeof import("@/components/workspace/WorkspaceRuntimeContext")
+	>()),
+	useWorkspaceDurableLayoutCommit: () => commitLayout,
+}));
 const ios = {
 	platform: "ios",
 	id: "11111111-2222-3333-4444-555555555555",
@@ -135,6 +142,7 @@ it("reads the saved profile and composes another save before React commits", asy
 	};
 	const sibling = { ...original, device: android, artifactPath: "android.apk" };
 	const { api, params } = fixture(ios, false, [original, sibling]);
+	commitLayout.mockClear();
 	await act(async () => {
 		const saved = await invokePaneAction(api.id, "mobile.profile.save", {
 			platform: ios.platform,
@@ -169,6 +177,8 @@ it("reads the saved profile and composes another save before React commits", asy
 			{ ...original, projectPath: "/second", artifactPath: "second.app" },
 		]);
 	});
+	// Each is saved at once, though the pane is hidden.
+	expect(commitLayout).toHaveBeenCalledTimes(2);
 });
 afterEach(() => {
 	cleanup();
@@ -197,6 +207,7 @@ it("persists exact selection and directs Android input to it", async () => {
 		device: android,
 		iosLandscape: false,
 	});
+	expect(commitLayout).toHaveBeenCalledOnce();
 	expect(mobileSimulator.act).not.toHaveBeenCalled();
 	expect(
 		screen.queryByRole("button", { name: t("panels.mobile.paste") }),

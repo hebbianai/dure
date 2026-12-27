@@ -30,7 +30,7 @@ const backendCommands = {
 
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
-  scenes: ["account-switched", "account-picked", "account-full",
+  scenes: ["account-first", "account-first-ko", "account-switched", "account-picked", "account-full",
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
@@ -66,7 +66,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "launch-account": {
     ...launchAccount,
     viewport: { width: 1100, height: 660 },
-    about: "The first message on another login, a picked login or a login with no alternative",
+    about: "The first message on the login used first, on another login at a limit, on a picked login or on a login with no alternative",
   },
   "launch-account-narrow": {
     ...launchAccount,
@@ -130,6 +130,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 620 },
     scenes: ["unread", "given", "told", "both", "toldBoth", "stopped"],
     about: "A Chat whose provider ended before it read a message: the message waiting again, the Chat once it ran it, a Chat that ran Dure's notice of the cut, which holds the message, a Chat that ran two messages of one cut turn, a Chat that ran Dure's notice of the cut of such a turn, which holds both, and a Chat whose person had pressed Stop in that turn",
+  },
+  "chat-unconfirmed": {
+    page: "scripts/qa/chat-ended.fixture.html",
+    viewport: { width: 900, height: 620 },
+    scenes: ["unconfirmed", "unconfirmed-ko", "unconfirmed-narrow", "unconfirmed-narrow-ko", "unconfirmedNext", "unconfirmedAlone"],
+    about: "A message whose delivery Dure could not confirm: the line under it with Retry, in Korean and in a narrow pane, the same once its person sent a newer message, and a page that does not hold the message",
   },
   "chat-next-turn-settings": {
     page: "scripts/qa/chat-next-turn-settings.fixture.html",

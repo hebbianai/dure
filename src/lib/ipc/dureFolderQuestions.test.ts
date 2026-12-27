@@ -100,9 +100,11 @@ describe("who can trust a folder", () => {
 		expect(naming("src", /<FolderQuestionCorner\b/u)).toEqual(["src/components/Toaster.tsx"]);
 		// Or by adding a folder on a server, never by what registers one for an agent.
 		expect(naming("src", /\btrustServerProjects\b/u)).toEqual([
+			"src/components/ssh/EarlierProjectsCard.tsx",
 			"src/lib/ipc/dureFolderQuestions.ts",
 			"src/lib/spaces/projectAdd.ts",
 		]);
+		expect(naming("src", /<EarlierProjectsCorner\b/u)).toEqual(["src/components/Toaster.tsx"]);
 		expect(naming("src", /\baddServerProject\b/u)).toEqual([
 			"src/components/ssh/SshHostDialogs.tsx",
 			"src/components/ssh/useSshHostDialogsState.ts",

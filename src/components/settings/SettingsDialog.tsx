@@ -379,10 +379,18 @@ export function SettingsDialog({
               {page === "terminal" && <TerminalPage />}
               {page === "shortcuts" && <ShortcutsPage />}
               {page === "notifications" && <NotificationsPage />}
-              {page === "mobile" && <MobileConnectivityPage onShowBackend={id => {
-                setQuery("");
-                show({ route: "backends", server: id });
-              }} />}
+              {page === "mobile" && (
+                <MobileConnectivityPage
+                  onShowBackend={id => {
+                    setQuery("");
+                    show({ route: "backends", server: id });
+                  }}
+                  onShowUpdates={() => {
+                    setQuery("");
+                    show({ route: "updates" });
+                  }}
+                />
+              )}
               {page === "workspaces" && <TeamWorkspacesSettings onClose={onClose} />}
               {page === "servers" && (
                 <>

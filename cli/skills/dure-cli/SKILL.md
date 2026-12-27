@@ -138,7 +138,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
-`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
+`dure runs open` command that opens its pane. Exit 4: the start was made but waits,
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -343,7 +348,7 @@ before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
 switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account

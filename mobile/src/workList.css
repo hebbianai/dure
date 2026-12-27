@@ -702,6 +702,14 @@
   display: inline;
 }
 
+/* Why its agent stopped, or that it goes on by itself, stands where the
+ * row's words do, in their type (#4550). */
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads),
+.work-row--stopped .work-row__words > .work-row__state:not(.work-row__state--leads) :is(.session-row__field, .session-row__text) {
+  color: inherit;
+  font: inherit;
+}
+
 .work-row__state .session-row__sign {
   display: inline-flex;
   margin-inline-end: 4px;

@@ -343,7 +343,9 @@ pub(crate) async fn preview_agent_spawn_at(
     };
     // A replay cannot change how the original account was chosen.
     if !cloud
-        && incoming.account_choice == Some(account::Choice::AppSelected)
+        && incoming
+            .account_choice
+            .is_some_and(account::Choice::may_change)
         && existing.is_none()
         && receipt.created_at_ms == recorded_at_ms
         && !receipt.plan.request.resumes_on_chosen_account()
