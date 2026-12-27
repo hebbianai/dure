@@ -9,7 +9,7 @@ description = "Host-local shared process sampler for Hebbian terminal runtimes"
 
 # The provider identity lives beside the sampler that detects agents, in its
 # own cross-platform crate, so the session protocol can link it on every
-# client without this Unix-only crate.
+# client without this crate.
 [workspace]
 members = ["agent-provider"]
 
@@ -17,6 +17,16 @@ members = ["agent-provider"]
 fs2 = "0.4"
 hebbian-agent-provider = { path = "agent-provider" }
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

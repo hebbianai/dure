@@ -3311,6 +3311,100 @@ async fn the_continuation_worker_resends_once_on_the_same_account_after_the_rese
     assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
 }
 
+/// A follow-up was still on its way to the provider when a limit stopped its
+/// turn, so the recovery prepared then holds it as the turn's message. That
+/// provider refuses it and the person takes it back from the queue. The
+/// failure is the same one: the recovery goes on, and at the reset the agent
+/// is given the message that opened the turn (#4399).
+#[tokio::test]
+async fn a_recovery_goes_on_after_the_follow_up_its_failure_named_was_refused() {
+    let now = now_ms().unwrap();
+    let reset_at_ms = now - 5 * 60 * 1000;
+    let (_root, state, runtime, agent_id) =
+        recovery_pool_fixture_with(&[], &[], |_, _| false, Some(reset_at_ms)).await;
+    let source = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = |id: &str, input: &str| AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        runtime: source.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new(format!("{id}-turn")).unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new(id).unwrap(),
+        input: input.into(),
+        requested_at_ms: now,
+    };
+    // The person's next turn, and a follow-up that joins it from the queue.
+    let opener = message("opener", "Publish the draft");
+    state
+        .store
+        .record_agent_turn_intent(&opener, None)
+        .await
+        .unwrap();
+    let follow_up = message("follow-up", "Also post it to the team");
+    state
+        .store
+        .enqueue_agent_turn(&follow_up, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    state
+        .store
+        .prepare_queued_agent_steer(&source.interaction_session_id, &source.runtime, now)
+        .await
+        .unwrap()
+        .unwrap();
+    refuse_at_limit(&state, &opener, 2, now - 9 * 60 * 1000, reset_at_ms).await;
+    let held = state
+        .store
+        .prepare_agent_recovery(&agent_id, now, None)
+        .await
+        .unwrap()
+        .and_then(AgentRecoveryAttemptV1::into_conversation)
+        .unwrap();
+    assert_eq!(held.input, follow_up.input);
+
+    state
+        .store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: follow_up.interaction_session_id.clone(),
+            runtime: follow_up.runtime.clone(),
+            client_message_id: follow_up.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_refused" })),
+            updated_at_ms: now,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .cancel_queued_agent_turn(
+            &dure_app::AgentCancelQueuedTurnV1 {
+                schema_version: 1,
+                interaction_session_id: follow_up.interaction_session_id.clone(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new(
+                    dure_app::refused_steer_queue_id(follow_up.client_message_id.as_str()),
+                )
+                .unwrap(),
+                notice_revision: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+    crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+        .await
+        .unwrap();
+    let inputs = runtime.commands.inputs.lock().unwrap().clone();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0].input, opener.input);
+    assert_eq!(inputs[0].runtime, source.runtime, "no account switch");
+}
+
 /// A Chat waiting for its limit's reset that takes a pick of its model and
 /// effort from its next turn keeps waiting, and at the reset the runtime
 /// that took the pick goes on, with no restart (#2718). The stored attempt still names the

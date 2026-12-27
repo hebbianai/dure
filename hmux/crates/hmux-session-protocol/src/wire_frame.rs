@@ -1,11 +1,12 @@
 use super::{
-    AgentIdentityProjection, AgentRuntimeStateProjection, AgentStateReport,
-    AgentStateReportReceipt, ControlReceipt, ControlRelease, ControlRequest, Detach, ErrorFrame,
-    Exit, Hello, HelloAck, Input, InputReceipt, ManagedAuthorizationGrantReceipt,
-    ManagedAuthorizationGrantRequest, ManagedProviderStop, ManagedProviderStopReceipt, OutputDelta,
-    ProtocolVersion, ProviderConversationIdentityProjection, ReplayGap, Resize, ResizeReceipt,
-    ScreenSnapshot, ScreenSnapshotRequest, SessionRetirementReceipt, SessionRetirementRequest,
-    StandaloneTerminate, StandaloneTerminateReceipt, WorkingDirectoryProjection,
+    AgentIdentityProjection, AgentQuestionWait, AgentQuestionWaitResult,
+    AgentRuntimeStateProjection, AgentStateReport, AgentStateReportReceipt, ControlReceipt,
+    ControlRelease, ControlRequest, Detach, ErrorFrame, Exit, Hello, HelloAck, Input, InputReceipt,
+    ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
+    ManagedProviderStopReceipt, OutputDelta, ProtocolVersion,
+    ProviderConversationIdentityProjection, ReplayGap, Resize, ResizeReceipt, ScreenSnapshot,
+    ScreenSnapshotRequest, SessionRetirementReceipt, SessionRetirementRequest, StandaloneTerminate,
+    StandaloneTerminateReceipt, WorkingDirectoryProjection,
 };
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,8 @@ pub enum FrameBody {
     ManagedAuthorizationGrantReceipt(ManagedAuthorizationGrantReceipt),
     AgentStateReport(AgentStateReport),
     AgentStateReportReceipt(AgentStateReportReceipt),
+    AgentQuestionWait(AgentQuestionWait),
+    AgentQuestionWaitResult(AgentQuestionWaitResult),
     ControlRequest(ControlRequest),
     ControlRelease(ControlRelease),
     ControlReceipt(ControlReceipt),
@@ -89,6 +92,8 @@ impl FrameBody {
             }
             Self::AgentStateReport(_) => FrameKind::AgentStateReport,
             Self::AgentStateReportReceipt(_) => FrameKind::AgentStateReportReceipt,
+            Self::AgentQuestionWait(_) => FrameKind::AgentQuestionWait,
+            Self::AgentQuestionWaitResult(_) => FrameKind::AgentQuestionWaitResult,
             Self::ControlRequest(_) => FrameKind::ControlRequest,
             Self::ControlRelease(_) => FrameKind::ControlRelease,
             Self::ControlReceipt(_) => FrameKind::ControlReceipt,
@@ -126,6 +131,8 @@ pub enum FrameKind {
     ManagedAuthorizationGrantReceipt,
     AgentStateReport,
     AgentStateReportReceipt,
+    AgentQuestionWait,
+    AgentQuestionWaitResult,
     ControlRequest,
     ControlRelease,
     ControlReceipt,
