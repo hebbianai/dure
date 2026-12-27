@@ -364,6 +364,30 @@ it("drops an old press's reason once the account menu's switch answered the fail
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
 });
 
+it.each([
+	{ from: "its card", failedAtMs: 11_020 },
+	{ from: "the account menu", failedAtMs: 11_021 },
+])("counts a switch pressed in $from as the answer once the agent arrives, though it ended in an error", async ({ from, failedAtMs }) => {
+	anotherAccount();
+	calls.move.mockRejectedValue(new Error("no answer in time"));
+	const view = failed("usage_limit", {}, agent, true, failedAtMs);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	if (from === "the account menu") {
+		const about = renderHook(() => useWorkAccountSwitch(agent));
+		await act(async () => about.result.current.switcher?.onSwitch("acc-spare"));
+		about.unmount();
+	}
+	expect(screen.getByText("no answer in time")).toBeTruthy();
+	view.unmount();
+	const arrived = { ...agent, credentialId: "acc-spare" };
+	useStore.setState({ agents: [arrived] });
+	failed("usage_limit", {}, arrived, true, failedAtMs);
+	await act(async () => {});
+	expect(screen.queryByText("no answer in time")).toBeNull();
+	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result).toEqual({ kind: "completed", continues: false });
+});
+
 it("leaves the account to the backend while its own recovery answers the failure", async () => {
 	anotherAccount();
 	const fixture = chatComposerSessionFixture("claude");

@@ -3,7 +3,7 @@ import { setLang } from "@/lib/i18n";
 import type { HmuxSessionSummary } from "@/lib/ipc";
 import {
 	hmuxPaneSessionLabel,
-	paneHealthChipTitle,
+	paneHealthFacts,
 } from "@/lib/workspace/pane/paneHealthDetail";
 
 const metadata: HmuxSessionSummary = {
@@ -27,11 +27,11 @@ describe("hmuxPaneSessionLabel", () => {
 	});
 });
 
-describe("paneHealthChipTitle", () => {
+describe("paneHealthFacts", () => {
 	beforeEach(() => setLang("en"));
 
 	it("lists identity, host build, policy and every health receipt it has", () => {
-		const title = paneHealthChipTitle({
+		const facts = paneHealthFacts({
 			sessionLabel: "web-dev",
 			metadata: {
 				...metadata,
@@ -47,26 +47,31 @@ describe("paneHealthChipTitle", () => {
 				receivedSequence: 5,
 			},
 		});
-		expect(title.split(" · ")).toEqual([
+		expect(
+			facts.map(({ label, value }) => (value ? [label, value] : label)),
+		).toEqual([
 			"web-dev",
 			"standalone",
-			"host 0.1.1+abcdef123456",
+			["host", "0.1.1+abcdef123456"],
 			"Auto-clean up after closing the last pane",
-			"Hmux error",
+			["Hmux", "error"],
 			"transport_closed",
-			"epoch 1",
-			"received 5",
+			["epoch", "1"],
+			["received", "5"],
 		]);
 	});
 
 	it("says only the state when there is nothing else to report", () => {
 		expect(
-			paneHealthChipTitle({
+			paneHealthFacts({
 				sessionLabel: "Hmux",
 				metadata: undefined,
 				healthState: "stale",
 				health: undefined,
 			}),
-		).toBe("Hmux · Hmux stale");
+		).toEqual([
+			{ id: "session", label: "Hmux" },
+			{ id: "state", label: "Hmux", value: "stale" },
+		]);
 	});
 });

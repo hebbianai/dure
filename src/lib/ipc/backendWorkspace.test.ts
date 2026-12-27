@@ -83,6 +83,29 @@ describe("a server's workspace", () => {
 		});
 	});
 
+	it("asks for newer versions only where that backend and this app both know them (#4573)", async () => {
+		const reads = ["messages.replace.v1"];
+		says({ ...OPEN, features: [...KEEPS, ...reads, "messages.other.v9"] });
+		for (const profile of ["local", "ssh-build"])
+			expect(await backendWorkspace(profile)).toMatchObject({ workspace: { organization: "org-build", person: "prn-me", reads } });
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ workspace: expect.not.objectContaining({ reads }) });
+		mocks.invoke.mockReset();
+		mocks.invoke.mockResolvedValue({});
+		for (const profile of ["local", "ssh-build"]) {
+			const calls = backendCalls(profile, "prn-me");
+			await calls.query({ read: "recent" }, reads);
+			await calls.watch(undefined, 50, reads);
+		}
+		const bodies = mocks.invoke.mock.calls.map(([, { body }]) => body);
+		expect(bodies).toEqual([
+			{ query: { read: "recent" }, reads },
+			{ limit: 50, reads },
+			{ query: { read: "recent" }, reads },
+			{ limit: 50, reads },
+		]);
+	});
+
 	it("says whether files go there", async () => {
 		says({ ...OPEN, features: [...KEEPS, "files.v1"] });
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", files: true });

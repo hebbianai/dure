@@ -20,6 +20,8 @@ import {
 	codexModelMeters,
 	type CodexMeter,
 	fmtReset,
+	type GroupRoom,
+	limitReached,
 	type NamedLimitMeter,
 	type ProviderUsage,
 } from "@/lib/usage/usageMeter";
@@ -49,6 +51,9 @@ export interface AccountUsageMeter extends CodexMeter {
 	separate: readonly NamedLimitMeter[];
 	resetWindows: readonly ResetWindow[];
 	unchecked: UncheckedUsage | null;
+	/** A group of models has no current reading: its windows reset since the
+	 * last one, so nothing says that it is used up. */
+	unreadGroup?: boolean;
 }
 
 function accountMeter(
@@ -294,28 +299,82 @@ export function registeredLoginMeter(
 				groups.indexOf(a.group) - groups.indexOf(b.group) ||
 				Number(a.window === "weekly") - Number(b.window === "weekly"),
 		)
-		.map((window) =>
-			limitMeter(
+		.map((window) => ({
+			...limitMeter(
 				window,
 				`${window.group}/${window.window}`,
 				window.group,
 				window.window as "5h" | "weekly",
 				nowSec,
 			),
-		);
-	return withSwitchLimit({ ...meter, separate: [...meter.separate, ...quotas] }, usage, model, nowSec);
+			group: window.group,
+			resetsAtMs: window.resetsAtMs,
+		}));
+	const unreadGroup = [...groups, ...usage.quotaGroups].some(
+		(name) => !quotas.some(({ group }) => group === name),
+	);
+	return withSwitchLimit(
+		{
+			...meter,
+			separate: [...meter.separate, ...quotas],
+			...(unreadGroup ? { unreadGroup } : {}),
+		},
+		usage,
+		model,
+		nowSec,
+	);
 }
 
-/** What sums up an account with no limit over every model, such as
- * Antigravity's, whose quotas each cover a group of models: its fullest
- * quota. Null for an account with such a limit, or with no quota read. */
-export function tightestSeparateLimit(
+const fuller = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	(b.pct ?? -1) > (a.pct ?? -1) ? b : a;
+
+/** Which of a group's windows holds it: the fullest, or of two full ones the
+ * one that resets last, as fullGroupWindow has it. */
+const holding = (a: NamedLimitMeter, b: NamedLimitMeter) =>
+	limitReached(a.pct) && limitReached(b.pct)
+		? (b.resetsAtMs ?? 0) > (a.resetsAtMs ?? 0)
+			? b
+			: a
+		: fuller(a, b);
+
+/** An account's separate limits, each group of models by the one window that
+ * decides whether the group runs. */
+export function limitsByGroup(meter: AccountUsageMeter): NamedLimitMeter[] {
+	const limits = new Map<string, NamedLimitMeter>();
+	for (const limit of meter.separate) {
+		const key = limit.group ?? limit.limitId;
+		const fullest = limits.get(key);
+		limits.set(key, fullest ? holding(fullest, limit) : limit);
+	}
+	return [...limits.values()];
+}
+
+/** Which groups of models have room; undefined for an account that has no
+ * limits per group. */
+export function groupRoom(meter: AccountUsageMeter): GroupRoom | undefined {
+	const groups = limitsByGroup(meter).filter(({ group }) => group !== undefined);
+	if (groups.length === 0) return undefined;
+	const full = groups.filter(({ pct }) => limitReached(pct)).length;
+	if (full === 0) return "all";
+	return full < groups.length ? "some" : "none";
+}
+
+/** What sums up an account with no limit over every model: its fullest
+ * limit. Quotas that each cover a group of models, such as Antigravity's,
+ * count by the group with the most room: the account runs on while one group
+ * has room. Null for an account with a general reading, with no limit read,
+ * or whose groups that were read are full while another was not. */
+export function separateLimitSummary(
 	meter: AccountUsageMeter,
 ): NamedLimitMeter | null {
-	if (meter.pct != null || meter.separate.length === 0) return null;
-	return meter.separate.reduce((tightest, limit) =>
-		(limit.pct ?? -1) > (tightest.pct ?? -1) ? limit : tightest,
+	const limits = limitsByGroup(meter);
+	if (meter.pct != null || limits.length === 0) return null;
+	const groups = limits.filter((limit) => limit.group !== undefined);
+	if (groups.length === 0) return limits.reduce(fuller);
+	const roomiest = groups.reduce((a, b) =>
+		(b.pct ?? -1) < (a.pct ?? -1) ? b : a,
 	);
+	return meter.unreadGroup && limitReached(roomiest.pct) ? null : roomiest;
 }
 
 type ProviderAccountMeterResolver = (

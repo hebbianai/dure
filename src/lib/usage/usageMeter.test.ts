@@ -8,8 +8,6 @@ import {
   fmtAgo,
   fmtReset,
   fmtTokens,
-  independentPoolUsage,
-  type NamedLimitMeter,
   type ProviderUsage,
 } from "@/lib/usage/usageMeter";
 
@@ -104,100 +102,22 @@ describe("compactUsageIndicator", () => {
     expect(compactUsageIndicator(140).pct).toBe(100);
   });
 
-  it("surfaces warning level and label below 60% when another pool is exhausted", () => {
-    expect(compactUsageIndicator(52, { partialLimitReached: true })).toEqual({
-      pct: 52,
-      level: "warning",
-      showLabel: true,
-    });
-    expect(compactUsageIndicator(0, { partialLimitReached: true })).toEqual({
-      pct: 0,
-      level: "warning",
-      showLabel: true,
-    });
-    expect(compactUsageIndicator(90, { partialLimitReached: true })).toEqual({
-      pct: 90,
-      level: "danger",
-      showLabel: true,
-    });
-    expect(compactUsageIndicator(null, { partialLimitReached: true })).toEqual({
-      pct: null,
-      level: "unknown",
-      showLabel: false,
-    });
-  });
-});
-
-describe("independentPoolUsage", () => {
-  const poolMeter = (
-    pool: string,
-    window: "5h" | "weekly",
-    pct: number,
-  ): NamedLimitMeter => ({
-    limitId: `${pool}/${window}`,
-    limitName: pool,
-    pct,
-    window,
-    resetLabel: null,
-    weeklyPct: window === "weekly" ? pct : null,
-    weeklyResetLabel: null,
-  });
-
-  it("reports the highest available pool with partialLimitReached when some pools are exhausted", () => {
-    expect(
-      independentPoolUsage([
-        poolMeter("Gemini Models", "5h", 2),
-        poolMeter("Gemini Models", "weekly", 52),
-        poolMeter("Claude and GPT models", "5h", 100),
-        poolMeter("Claude and GPT models", "weekly", 50),
-      ]),
-    ).toEqual({ pct: 52, partialLimitReached: true });
-  });
-
-  it("keeps partialLimitReached when the remaining pool is at 0%", () => {
-    expect(
-      independentPoolUsage([
-        poolMeter("Gemini Models", "5h", 0),
-        poolMeter("Gemini Models", "weekly", 0),
-        poolMeter("Claude and GPT models", "5h", 100),
-        poolMeter("Claude and GPT models", "weekly", 50),
-      ]),
-    ).toEqual({ pct: 0, partialLimitReached: true });
-  });
-
-  it("reports 100% without partialLimitReached when all pools or the only pool are exhausted", () => {
-    expect(
-      independentPoolUsage([
-        poolMeter("Gemini Models", "5h", 100),
-        poolMeter("Gemini Models", "weekly", 52),
-        poolMeter("Claude and GPT models", "5h", 100),
-        poolMeter("Claude and GPT models", "weekly", 50),
-      ]),
-    ).toEqual({ pct: 100, partialLimitReached: false });
-
-    expect(
-      independentPoolUsage([
-        poolMeter("Gemini Models", "5h", 100),
-        poolMeter("Gemini Models", "weekly", 40),
-      ]),
-    ).toEqual({ pct: 100, partialLimitReached: false });
-  });
-
-  it("keeps the highest peak without partialLimitReached when no pool is exhausted or no meters exist", () => {
-    expect(
-      independentPoolUsage([
-        poolMeter("Gemini Models", "5h", 20),
-        poolMeter("Gemini Models", "weekly", 52),
-        poolMeter("Claude and GPT models", "5h", 35),
-        poolMeter("Claude and GPT models", "weekly", 64),
-      ]),
-    ).toEqual({ pct: 64, partialLimitReached: false });
-
-    expect(independentPoolUsage([])).toEqual({
-      pct: null,
-      partialLimitReached: false,
-    });
-  });
+  it.each([
+    // One group is used up, another has room: a warning at any share.
+    [0, "some", "warning", true],
+    [52, "some", "warning", true],
+    [96, "some", "warning", true],
+    // Every group has room: never danger.
+    [52, "all", "normal", false],
+    [96, "all", "warning", true],
+    [100, "none", "danger", true],
+    [null, "some", "unknown", false],
+  ] as const)(
+    "a login limited per group at %s with room in %s is %s",
+    (pct, room, level, showLabel) => {
+      expect(compactUsageIndicator(pct, room)).toEqual({ pct, level, showLabel });
+    },
+  );
 });
 
 describe("codexMeter", () => {

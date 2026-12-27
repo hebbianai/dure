@@ -35,6 +35,15 @@ export function betaSetting(label: string) {
     ...titles("appearance", "splitter resourceMonitor"),
     t("settings.appearance.section.statusBar"),
     t("settings.terminal.finalResponseOnly.title"),
+    t("automations.title"),
+    "Automations",
+    t("settings.shortcuts.group.pinpoint"),
+    "Pinpoint",
+    t("settings.shortcuts.cmd.pinpointSelf"),
+    t("settings.shortcuts.cmd.pinpointBrowser"),
+    t("environments.title"),
+    t("environments.resume"),
+    "VM",
   ].includes(label);
 }
 
@@ -76,7 +85,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           ...titles("general", "autoSaveFiles autoSaveDelay defaultDiffView diffWordWrap diffFileTree minimap markdownReviewNotes")],
       }),
       page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
-        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), ...allShortcuts().map(s => t(s.command))],
+        shortcuts: [...labels("shortcuts"), t("app.quickMessage.title"), t("settings.shortcuts.group.pinpoint"), "Pinpoint", ...allShortcuts().map(s => t(s.command))],
       }),
       page("notifications", Bell, t("settings.notifications.title"), {
         notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
@@ -111,7 +120,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme splitter resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder confirmClosePinnedTab hiddenControls interfaceMode"),
-          ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro")],
+          ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro"), t("automations.title"), "Automations"],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),
