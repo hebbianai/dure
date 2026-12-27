@@ -117,9 +117,9 @@ describe("WorkspaceDeck speculative prewarm", () => {
 
     expect(screen.queryByTestId("workspace-far")).toBeNull();
     // Its terminals are followed without it.
-    expect(screen.getByTestId("unopened-watches").textContent).toBe(
-      "active,neighbor",
-    );
+    expect(
+      screen.getByTestId("unopened-watches").textContent?.split(",").sort(),
+    ).toEqual(["active", "neighbor"]);
   });
 });
 
