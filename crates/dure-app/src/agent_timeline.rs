@@ -413,6 +413,12 @@ pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
+mod cloud_result;
+pub use cloud_result::{
+    AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1,
+    AgentCloudPushRequestV1, AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+};
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,

@@ -1,3 +1,6 @@
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { nativeRehostApplying } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { useNativeRehostApplying } from "@/lib/agents/terminalLaunchPresentation";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
@@ -144,6 +147,7 @@ export function useAgentHostBuildReads(): void {
 export function useAgentUpdatingLine(
 	agentId: string,
 	paneId: string,
+	restartText: string | undefined,
 ): string | null {
 	const runTo = useSyncExternalStore(
 		subscribeAgentUpdateRun,
@@ -168,7 +172,8 @@ export function useAgentUpdatingLine(
 	// once the new Host is recorded, a moment before the request settles.
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
-	if (restarting && ended) return t("agents.restart.restarting");
+	if (ended && (restartText || restarting))
+		return restartText ?? t("agents.restart.restarting");
 	const version = runTo !== null && ended ? runTo : paneTo.current;
 	return version === null ? null : t("agents.update.paneUpdating", { version });
 }
@@ -220,6 +225,7 @@ export function useAgentRestart(agent: Agent): {
 		state.projects.find((one) => one.id === agent.projectId),
 	);
 	const { state: shown, observed } = useAgentDisplayState(agent);
+	const rehost = useNativeRehostApplying(agent);
 	const parked = useStore((state) => !!state.agentRuntimeRepair[agent.id]);
 	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
 		agentUpdateRowInHand(agent.id),
@@ -229,22 +235,26 @@ export function useAgentRestart(agent: Agent): {
 			? { cancel: () => cancelAgentRestart(agent.id) }
 			: {};
 	}
-	return (observed && shown === "exited") || parked
+	return rehost || (observed && shown === "exited") || parked
 		? {}
 		: { restart: agentRestart(agent, project, releases) };
 }
 
 /** The terminal agents whose Host, as their backend last listed it, runs an
  * older Dure than that backend starts Hosts on, by name; none until that is
- * known. */
-export function useOlderAgents(): AgentUpdateCandidate[] {
+ * known. Only the list includes restarting agents, for display. */
+export function useOlderAgents(includeRestarting = false): AgentUpdateCandidate[] {
 	const releases = useAgentUpdateReleases();
 	const reads = useAgentHostBuildStore((state) => state.backends);
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const presentations = useStore((state) => state.agentRuntimeLaunchPresentation);
 	return useMemo(
-		() => olderAgents(agents, projects, reads, releases),
-		[releases, reads, agents, projects],
+		() => olderAgents(
+			includeRestarting ? agents : agents.filter((agent) => !nativeRehostApplying(agent, presentations[agent.id])),
+			projects, reads, releases,
+		),
+		[releases, reads, agents, projects, presentations, includeRestarting],
 	);
 }
 
@@ -263,6 +273,9 @@ function useAgentUpdateOffer(
 				agentId === undefined
 					? undefined
 					: state.agents.find((one) => one.id === agentId);
+			if (found && nativeRehostApplying(found, state.agentRuntimeLaunchPresentation[found.id])) {
+				return [undefined, undefined] as const;
+			}
 			return [
 				found,
 				found && state.projects.find((one) => one.id === found.projectId),
@@ -306,16 +319,49 @@ function useRestingRows(
 export function useAgentUpdateRows(
 	run: AgentUpdateRunState,
 	older: readonly AgentUpdateCandidate[],
-): AgentUpdateRow[] {
+): Array<AgentUpdateRow & { restarting?: Agent }> {
 	const resting = useRestingRows(older);
 	const sshHosts = useStore((state) => state.sshHosts);
-	return useMemo(() => {
-		const listed = new Set(run.rows.map((row) => row.agentId));
+	const agents = useStore((state) => state.agents);
+	const presentations = useStore((state) => state.agentRuntimeLaunchPresentation);
+	// A Host can fall out of the build list before its operation ends.
+	// Retain its version labels for display only, never as update candidates.
+	const previous = useRef<readonly AgentUpdateRow[]>([]);
+	const rows = useMemo(() => {
+		const listed = new Map<string, AgentUpdateRow & { restarting?: Agent }>();
+		for (const row of resting) listed.set(row.agentId, row);
+		for (const row of run.rows) listed.set(row.agentId, row);
+		for (const agent of agents) {
+			if (!nativeRehostApplying(agent, presentations[agent.id])) continue;
+			const profileId = managedBackendProfileId(agent);
+			const matches = (row: AgentUpdateRow) =>
+				row.agentId === agent.id &&
+				row.sessionId === agent.sessionId &&
+				row.profileId === profileId;
+			const row =
+				run.rows.find(matches) ??
+				resting.find(matches) ??
+				previous.current.find(matches);
+			if (!row) continue;
+			listed.set(agent.id, {
+				...row,
+				restarting: agent,
+				state: {
+					kind: "waiting",
+					reason: null,
+					message: "",
+				},
+			});
+		}
 		return agentUpdateListOrder(
-			[...run.rows, ...resting.filter((row) => !listed.has(row.agentId))],
+			[...listed.values()],
 			(hostId) => sshHosts.find((host) => host.id === hostId)?.name ?? hostId,
 		);
-	}, [run.rows, resting, sshHosts]);
+	}, [run.rows, resting, sshHosts, agents, presentations]);
+	useEffect(() => {
+		previous.current = rows;
+	}, [rows]);
+	return rows;
 }
 
 /** Whether "Update agents after each update" is on, and how to set it. */

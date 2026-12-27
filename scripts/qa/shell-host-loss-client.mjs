@@ -50,7 +50,10 @@ const screenshot = (name) => {
   }
 };
 const typeLine = async (panelId, text) => {
-  await until(() => dure("client", "pane", "state", panelId).pane.actions?.includes("terminal.input"),
+  await until(() => {
+    const { pane } = dure("client", "pane", "state", panelId);
+    return pane.status === "attached" && pane.actions?.includes("terminal.input");
+  },
     `pane ${panelId} takes no input`, { timeoutMs: 60_000, intervalMs: 500 });
   dure("client", "pane", "act", panelId, "terminal.input", "--args-json", JSON.stringify({ text, appendEnter: true }));
 };

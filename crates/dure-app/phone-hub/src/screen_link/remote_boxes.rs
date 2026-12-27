@@ -168,9 +168,10 @@ impl RemoteBoxes for ScreenBoxes {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         self.open(host, writable, permission)
             .inspect_err(|why| other_host_not_opened(permission, None, why))
+            .map_err(Into::into)
     }
 }
 
@@ -259,17 +260,17 @@ impl RemoteBoxes for HubBoxes {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, String> {
+    ) -> Result<RemoteGateway, crate::host::GatewayError> {
         if self.screen.link.attached() {
             return self.screen.gateway(host, writable, asked);
         }
         let (own, host, asked) = (Arc::clone(&self.own), self.told(host), asked.clone());
         self.reach
             .wait_for(move || own.gateway(&host, writable, &asked))
-            .unwrap_or_else(|| Err(STOPPING.to_string()))
+            .unwrap_or_else(|| Err(STOPPING.to_string().into()))
             .and_then(|gateway| {
                 let opened = self.reach.opened(gateway);
-                opened.ok_or_else(|| STOPPING.to_string())
+                opened.ok_or_else(|| STOPPING.to_string().into())
             })
     }
 }
