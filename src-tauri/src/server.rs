@@ -1446,7 +1446,7 @@ fn serve_frontend_route(
             .state::<launch_queries::Published>()
             .answer(action, &params)
         {
-            answer.respond(app, req, awake);
+            answer.respond(app, req);
             return;
         }
     }
