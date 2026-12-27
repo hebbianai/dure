@@ -195,6 +195,77 @@ fn a_directly_launched_agent_keeps_what_it_reported_before_the_host_saw_it_start
     }
 }
 
+fn managed_shell() -> TerminalReplay {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            "antigravity",
+            "conversation-resumed",
+            ProviderConversationIdentitySource::LaunchRequest,
+        ))
+        .unwrap();
+    replay
+}
+
+#[test]
+fn the_first_managed_agent_keeps_its_only_idle_before_inspection() {
+    for sampled_after_probe in [false, true] {
+        let mut replay = managed_shell();
+        let now = Instant::now();
+        seen_without_an_agent(&mut replay, now);
+        replay.ingest_output(PROBE).unwrap();
+        replay
+            .ingest_output(b"\x1b]7501;state=idle:app=antigravity\x07")
+            .unwrap();
+        if sampled_after_probe {
+            seen_without_an_agent(&mut replay, now);
+        }
+        replay
+            .observe_agent_identity(AgentIdentityObservation::process_inspection(Some(
+                AgentProvider::Antigravity,
+            )))
+            .unwrap();
+        let seen = if sampled_after_probe {
+            now
+        } else {
+            now + Duration::from_secs(60)
+        };
+        let started = agent_starts(&mut replay, AgentRuntimeStateSource::ProcessLifecycle, seen);
+        assert_eq!(status_state(&started), Some(ProgramStatusState::Idle));
+        assert_eq!(
+            replay.agent_prompt_admission(&AgentPromptTarget::ExistingConversation {
+                expected_provider_id: "antigravity".into(),
+                expected_conversation_id: "conversation-resumed".into(),
+                accepts_input_while_working: true,
+                limit_hold_until_unix_ms: None,
+            }),
+            AgentPromptAdmission::Eligible,
+        );
+    }
+}
+
+#[test]
+fn a_second_agent_after_a_managed_launch_inherits_no_commands_idle() {
+    let mut replay = managed_shell();
+    let now = Instant::now();
+    let source = AgentRuntimeStateSource::ProcessLifecycle;
+    replay.ingest_output(PROBE).unwrap();
+    replay.ingest_output(STARTUP_DIALOG).unwrap();
+    replay.ingest_output(PROBE).unwrap();
+    assert_eq!(agent_starts(&mut replay, source, now).program_status, None);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap();
+    replay.ingest_output(PROBE).unwrap();
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=tool\x07")
+        .unwrap();
+    assert_eq!(
+        agent_starts(&mut replay, source, Instant::now()).program_status,
+        None
+    );
+}
+
 /// A shell or a script runs the agent, so the terminal may have run other
 /// programs first. A program that probed after no agent was seen, and
 /// reported after its probe, is taken as the agent.

@@ -28,7 +28,11 @@ fn silent_agy_fixture_provider() {
             println!("RECEIVED:{}", line.unwrap());
         }
     });
-    println!("\x1b]7501;?\x07STARTED");
+    if program.with_extension("probed").exists() {
+        println!("STARTED");
+    } else {
+        println!("\x1b]7501;?\x07STARTED");
+    }
     let mut shown = String::new();
     loop {
         let shows = fs::read_to_string(program.with_extension("shows")).unwrap_or_default();
@@ -48,14 +52,33 @@ struct Resumed {
 
 impl Resumed {
     fn start(label: &str) -> Self {
+        Self::launch(label, false)
+    }
+
+    fn launch(label: &str, early_idle: bool) -> Self {
         let programs = tempfile::tempdir().unwrap();
         // The Host sees an agent by its program's name.
         let program = programs.path().join("agy");
         std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &program).unwrap();
+        // The stand-in draws its first screen before process inspection
+        // can identify it. Read the nine-byte probe reply in raw mode, then
+        // hold the shell until an inspection has passed that screen.
+        let probed = program.with_extension("probed");
+        let start = if early_idle {
+            format!(
+                "stty raw -echo; printf '\\033]7501;?\\007'; \
+                 dd bs=1 count=9 >/dev/null 2>&1; stty sane -echo; \
+                 printf '{IDLE}EARLY_IDLE\\n'; \
+                 while [ ! -f '{}' ]; do sleep 0.05; done; ",
+                probed.display()
+            )
+        } else {
+            String::new()
+        };
         let fixture = UnixAgentPromptFixture::with_launch(
             label,
             &format!(
-                "exec '{}' --ignored --exact before_first_report::silent_agy_fixture_provider --nocapture",
+                "{start}exec '{}' --ignored --exact before_first_report::silent_agy_fixture_provider --nocapture",
                 program.display()
             ),
             std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
@@ -66,6 +89,30 @@ impl Resumed {
                     .unwrap()
             },
         );
+        if early_idle {
+            wait_for_screen_text(fixture.created.session(), &["EARLY_IDLE"]);
+            let deadline = Instant::now() + STATE_WAIT;
+            loop {
+                let observer = fixture.writer();
+                let through = observer
+                    .initial_agent_identity()
+                    .unwrap()
+                    .observed_through_output_seq
+                    .parse::<u64>()
+                    .unwrap();
+                let drawn = observer.current_frame().through_output_seq();
+                observer.detach().unwrap();
+                if through >= drawn {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no inspection after the idle report"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+            fs::write(probed, b"").unwrap();
+        }
         wait_for_screen_text(fixture.created.session(), &["STARTED"]);
         Self {
             _programs: programs,
@@ -160,6 +207,58 @@ fn conversation(id: &str) -> ProviderConversationIdentitySeed {
 
 fn refused(code: &str) -> Result<(), (String, &'static str)> {
     Err((code.to_string(), "not_written"))
+}
+
+#[test]
+fn three_waiting_work_messages_reach_the_resumed_shell_agent_after_one_idle() {
+    let label = "work-resume-early-idle";
+    let resumed = Resumed::launch(label, true);
+    let deadline = Instant::now() + STATE_WAIT;
+    while resumed.runtime().is_none() {
+        assert!(Instant::now() < deadline, "the agent was never seen");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let runtime = resumed.runtime().unwrap();
+    assert_eq!(
+        runtime.source,
+        hmux_client::AgentRuntimeStateSource::ProcessLifecycle
+    );
+    assert!(runtime.program_status.is_some(), "the one idle was lost");
+    let waiting = ["work-one", "work-two", "work-three"];
+    for word in waiting {
+        let mut surface = resumed.fixture.surface();
+        surface
+            .send_existing_agent_message_confirmed(
+                word.into(),
+                &conversation(CONVERSATION),
+                true,
+                None,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        surface.detach().unwrap();
+        wait_for_screen_text(
+            resumed.fixture.created.session(),
+            &[&format!("RECEIVED:{word}")],
+        );
+        // Only the first input makes the provider's hooks report.
+        let mut report = resumed.fixture.waiting_report(Some(CONVERSATION));
+        report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
+        report.turn_completed = true;
+        report.turn_completion_id = Some(word.into());
+        assert_eq!(
+            resumed.fixture.report(report),
+            AgentStateReportOutcome::Applied
+        );
+    }
+    let screen = resumed.screen();
+    let received: Vec<_> = screen
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("RECEIVED:"))
+        .collect();
+    assert_eq!(received, waiting);
+    resumed.fixture.stop(label);
 }
 
 #[test]
