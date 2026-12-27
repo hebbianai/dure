@@ -1163,15 +1163,16 @@ where
         let runtime = |binding: &AgentInteractionBindingV1| {
             self.runtime_registry
                 .resolve(binding)
+                .ok()
                 .map(|provider| crate::agent_conversation::queue_runtime(provider.as_ref()))
-                .unwrap_or_default()
         };
         let mut inspected = self
             .service
             .inspect_input(&request, form.input_wait.then_some(&runtime))
             .await?;
         // Only the original form echoes the message for idempotency checks.
-        // Status readers need the error code, never a free-form provider reply.
+        // Status readers need why the provider refused it, never the rest of
+        // a provider's reply.
         if form.input_wait
             && let Some(input) = &mut inspected.input
         {
@@ -1181,9 +1182,14 @@ where
                     receipt.intent.input.clear();
                     receipt.provider_receipt = receipt
                         .provider_receipt
-                        .as_ref()
-                        .and_then(|reply| reply["errorCode"].as_str())
-                        .map(|code| json!({"errorCode": code}));
+                        .take()
+                        .filter(|reply| reply["errorCode"].is_string())
+                        .map(|mut reply| {
+                            if let Some(reply) = reply.as_object_mut() {
+                                reply.retain(|key, _| key == "errorCode" || key == "errorDetail");
+                            }
+                            reply
+                        });
                 }
             }
         }

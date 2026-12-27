@@ -691,12 +691,15 @@ async fn input_wait_on(
     input: &AgentInputReceiptV1,
     runtime: &AgentQueueRuntimeRead<'_>,
 ) -> Result<Option<AgentInputWaitV1>, DomainStoreErrorV1> {
+    let Some(runtime) = runtime(binding) else {
+        return Ok(None);
+    };
     let id = &input.intent().client_message_id;
     let sequence = match input {
         AgentInputReceiptV1::Queued { receipt } => match receipt.state {
             AgentQueuedTurnStateV1::Canceled => return Ok(None),
             AgentQueuedTurnStateV1::Queued => {
-                return queued_wait_on(connection, binding, id, runtime(binding)).await;
+                return queued_wait_on(connection, binding, id, runtime).await;
             }
             AgentQueuedTurnStateV1::Dispatched => receipt.timeline_cursor.sequence,
         },

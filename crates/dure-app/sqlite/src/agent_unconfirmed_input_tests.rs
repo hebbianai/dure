@@ -509,7 +509,7 @@ async fn agent_queue_inspection_skips_a_stale_reservation_without_settling_it() 
         .inspect_agent_input_with_wait(
             session,
             &next.client_message_id,
-            Some(&|_| dure_app::AgentQueueRuntimeV1::default()),
+            Some(&|_| Some(dure_app::AgentQueueRuntimeV1::default())),
         )
         .await
         .unwrap();

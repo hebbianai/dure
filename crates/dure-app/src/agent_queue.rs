@@ -242,7 +242,9 @@ pub struct AgentInputInspectionV1 {
 }
 
 /// Live facts the queue cannot infer from its rows. A quiet turn is one
-/// the runtime permits the queue to probe for a new start.
+/// the runtime permits the queue to probe for a new start. A conversation
+/// whose provider isn't running has none: its turn and its requests can be
+/// left over from that provider, so no input waits for them.
 #[derive(Default)]
 pub struct AgentQueueRuntimeV1 {
     pub steers: bool,
@@ -250,7 +252,7 @@ pub struct AgentQueueRuntimeV1 {
 }
 
 pub type AgentQueueRuntimeRead<'a> =
-    dyn Fn(&crate::AgentInteractionBindingV1) -> AgentQueueRuntimeV1 + Sync + 'a;
+    dyn Fn(&crate::AgentInteractionBindingV1) -> Option<AgentQueueRuntimeV1> + Sync + 'a;
 
 pub trait AgentQueuedTurnStore: Send + Sync {
     fn inspect_agent_input<'a>(

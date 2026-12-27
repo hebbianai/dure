@@ -391,16 +391,14 @@ async function dormantCommandRefusal(agentId, text, scope) {
   return conversation && chatCommandRefusal(text, conversation);
 }
 
-/** How long a receipt waits to learn what its queued message waits on. */
+/** How long a receipt waits, in all, to learn what its message waits for. */
 const QUEUE_WAIT_READ_MS = 5_000;
 
 /** What the message `input` waits on when its backend queued it because the
  * agent's provider isn't running: the notice `dure wait --message` gives for
  * it (chat-queue-wait.mjs). The message is queued either way: a read that
- * fails, or that outlasts the time the two reads share, says nothing and
- * never holds the receipt. */
-async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions) {
-  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+ * fails, or that outlasts `signal`, says nothing and never holds the receipt. */
+async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions, signal) {
   const wait = await readQueueWait({ agentId, interactionSessionId }, { backend, requestBackend, listSessions, signal });
   return queueWaitNotice(wait, { agentId, backendId: backend.profile.id });
 }
@@ -409,9 +407,10 @@ async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backe
  * provider may hold even a message delivered straight into a turn. */
 async function chatDiagnostic(input, scope, listSessions) {
   const { agentId, providerGone, dispatched, receipt } = input;
-  const wait = providerGone ? await queueWaitOf(input, scope, listSessions) : undefined;
+  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+  const wait = providerGone ? await queueWaitOf(input, scope, listSessions, signal) : undefined;
   if (!wait && supportsInputWait(scope.backend)) {
-    const call = conversationRequest({ ...scope, signal: AbortSignal.timeout(QUEUE_WAIT_READ_MS) });
+    const call = conversationRequest({ ...scope, signal });
     const inspected = await inspectChatInput(call, scope.backend, input.sessionId, receipt.inputId).catch(() => undefined);
     if (inspected?.wait) receipt.wait = inspected.wait;
   }

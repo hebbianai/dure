@@ -25,20 +25,16 @@ pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
 
-impl Admission {
-    fn queued_start(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        let guard = self.serial.try_lock().ok()?;
-        self.delay().is_none().then_some(guard)
-    }
-}
-
+/// What the queue has to know of a running provider. It never takes the
+/// admission's lock: a start that met a reader there would give up, and
+/// nothing would try it again.
 pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::AgentQueueRuntimeV1 {
     dure_app::AgentQueueRuntimeV1 {
         steers: provider.steers(),
-        quiet: provider.admission(None).and_then(|admission| {
-            let _guard = admission.queued_start()?;
-            admission.quiet()
-        }),
+        quiet: provider
+            .admission(None)
+            .filter(|admission| admission.delay().is_none())
+            .and_then(Admission::quiet),
     }
 }
 
@@ -813,15 +809,13 @@ where
                 .map(Some);
         }
         let admission = provider.admission(None);
-        let _guard = match admission {
-            Some(a) => {
-                let Some(guard) = a.queued_start() else {
-                    return Ok(None);
-                };
-                Some(guard)
-            }
-            None => None,
+        let Ok(_guard) = admission.map(|a| a.serial.try_lock()).transpose() else {
+            // Completion publishes a timeline notification.
+            return Ok(None);
         };
+        if admission.is_some_and(|a| a.delay().is_some()) {
+            return Ok(None);
+        }
         let quiet = admission.and_then(Admission::quiet);
         let Some(prepared) = self
             .store

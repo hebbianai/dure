@@ -199,3 +199,51 @@ async fn prompt_take_up_tracks_the_turns_own_prompt_and_its_steer_until_the_turn
     chat.conversation.commit(&chat.state, vec![end]).await;
     assert!(inspect(&chat, "second", WAIT).await.get("wait").is_none());
 }
+
+/// A provider that died in its turn leaves the turn and its open request
+/// behind. Neither ends by itself, so the queued input waits for neither.
+#[tokio::test]
+async fn a_queued_input_waits_for_nothing_a_gone_provider_left_behind() {
+    let mut chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let binding = chat.conversation.binding.clone();
+    chat.state
+        .store
+        .enqueue_agent_turn(&chat.intent("target", TEXT), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        inspect(&chat, "target", WAIT).await["wait"],
+        json!({"kind":"turn"})
+    );
+    let ask = chat
+        .conversation
+        .ask("request", AgentPendingRequestKindV1::Question);
+    chat.conversation.commit(&chat.state, vec![ask]).await;
+    assert_eq!(
+        inspect(&chat, "target", WAIT).await["wait"],
+        json!({"kind":"question"})
+    );
+    assert!(
+        chat.state
+            .agent_conversation_runtimes
+            .retire(&binding.interaction_session_id, &binding.runtime)
+            .unwrap()
+    );
+    let answer = inspect(&chat, "target", WAIT).await;
+    assert_eq!(answer["input"]["receipt"]["state"], "queued");
+    assert!(answer.get("wait").is_none(), "{answer}");
+}
+
+#[tokio::test]
+async fn the_wait_form_keeps_why_the_provider_refused_the_input() {
+    let chat = Chat::idle().await;
+    *chat.provider.refusal.lock().unwrap() = Some("usage_limit");
+    assert_eq!(chat.delivered("refused").await, went("refused", "refused"));
+    let answer = inspect(&chat, "refused", WAIT).await;
+    assert_eq!(
+        answer["input"]["receipt"]["providerReceipt"],
+        json!({"errorCode": "usage_limit", "errorDetail": "the provider did not take it"})
+    );
+    assert!(!answer.to_string().contains(TEXT));
+}
