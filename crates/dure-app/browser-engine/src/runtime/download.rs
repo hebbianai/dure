@@ -305,13 +305,17 @@ async fn read_file(directory: &Path, id: &str, size: u64) -> Result<Vec<u8>, &'s
     let path = directory.join(id);
     let deadline = Instant::now() + Duration::from_secs(2);
     let file = loop {
-        match tokio::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-            .await
+        let path = path.clone();
+        match tokio::task::spawn_blocking(move || {
+            dure_private_files::open_without_following(
+                &path,
+                std::fs::OpenOptions::new().read(true),
+            )
+        })
+        .await
+        .map_err(|_| "browser_download_file_unavailable")?
         {
-            Ok(file) => break file,
+            Ok(file) => break tokio::fs::File::from_std(file),
             Err(error)
                 if error.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline =>
             {

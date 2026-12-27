@@ -1423,16 +1423,17 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs.windows;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
+    expect(job.strategy.matrix).toEqual({ os: ["windows-2025"], part: ["app", "private"] });
     expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default. Only the download of Node runs in
     // Git Bash.
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
-    expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
-    // It makes a local account and a drive, so never on a machine that stays.
-    const privateFiles = job.steps.find((step) => step.run === "pnpm private-files:windows");
-    expect(privateFiles.if).toBe("runner.environment == 'github-hosted'");
+    // Each part runs its own command, and the other's never.
+    const partOf = (run) => job.steps.find((step) => step.run === run).if;
+    expect(partOf("pnpm app:windows:check")).toBe("matrix.part == 'app'");
+    // It makes local accounts and a drive, so never on a machine that stays.
+    expect(partOf("pnpm private:windows")).toBe("matrix.part == 'private' && runner.environment == 'github-hosted'");
     // The program the installer builds; the app's tests don't build on Windows.
     expect(packageScripts["app:windows:check"]).toBe(
       "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
@@ -3020,7 +3021,7 @@ describe("Rust job inputs", () => {
   // The features a build turns on in each crate of `folders`, as Cargo unifies
   // what their path dependencies ask for. `roots` are built with their default
   // features and their dev-dependencies. An optional dependency counts once a
-  // feature turns it on.
+  // feature turns it on; a crate nothing takes in is left out of the answer.
   function enabledFeatures(read, folders, roots) {
     const manifests = new Map(folders.map((folder) => [folder, parseToml(read(`${folder}/Cargo.toml`))]));
     const enabled = new Map(folders.map((folder) => [folder, new Set()]));
@@ -3069,7 +3070,7 @@ describe("Rust job inputs", () => {
       enable(root, "default");
       build(root);
     }
-    return enabled;
+    return new Map([...enabled].filter(([folder]) => built.has(folder)));
   }
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
@@ -3122,7 +3123,7 @@ describe("Rust job inputs", () => {
           expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
           return crateFolders.get(name)[0];
         })
-      : pathClosure(workspace);
+      : [...enabledFeatures(read, pathClosure(workspace), [workspace]).keys()];
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     const roots = folders.filter((folder) => folder === workspace || folder.startsWith(`${workspace}/`));
     const features = enabledFeatures(read, folders, roots);

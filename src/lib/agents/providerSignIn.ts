@@ -55,12 +55,13 @@ export function providerSignIn(
 	provider: Provider,
 	name: string,
 	account?: AccountProfile,
+	first = false,
 ) {
 	return {
 		label: signInTitle(provider, name),
 		action: {
 			kind: "command" as const,
-			command: providerLoginCmd(provider, account),
+			command: providerLoginCmd(provider, account, first),
 		},
 		onSignedIn: () => noteProviderSignedIn(provider, account),
 	};
