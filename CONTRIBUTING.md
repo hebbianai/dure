@@ -40,6 +40,7 @@ it there; tell us what you find. **No** means it is not possible there yet.
 | Hmux core | `pnpm verify:push:hmux-core` | CI | No | [One crate at a time](#hmux-tests-on-linux), x86_64 | No |
 | Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
 | Desktop crate, compiled for Windows | `pnpm app:windows:check` | No | No | No | CI |
+| Private files on Windows (makes a local account and a drive) | `pnpm private-files:windows` | No | No | No | CI |
 | Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
 | iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
 | Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |

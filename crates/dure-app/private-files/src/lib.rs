@@ -1,7 +1,8 @@
 //! Saving the files a person hands to an agent, privately.
 //!
 //! A message's files go to a folder only its owner can read (`0700`), each
-//! file `0600` and never written over another. Either the folder is created
+//! file `0600` and never written over another. On Windows both have an access
+//! list that names only this account and the system ([`Entry`]). Either the folder is created
 //! for the message and never reused, its files numbered
 //! ([`PrivateFiles::create`]); or it is a folder kept for a conversation or a
 //! task, its files keeping the person's own names, a taken name getting the
@@ -12,8 +13,8 @@
 //!
 //! Each file is written under a hidden name of its own ([`PARTIAL_PREFIX`])
 //! and only then given its name, so a name never holds part of a file. The
-//! start-time pass ([`tighten`]) removes partial files a writer that stopped
-//! left behind.
+//! start-time pass (`tighten`, on macOS and Linux) removes partial files a
+//! writer that stopped left behind.
 //!
 //! [`LeftFolders`] removes the temporary folders another writer left the same
 //! way: the backend client's, which hold what one `ssh` is started with.
@@ -38,43 +39,40 @@
 //! ([`FREE_SPACE_FLOOR`]). Where a message's folder lives, and who may send one, is the
 //! caller's to decide.
 
-#[cfg(unix)]
 mod account_folder;
-#[cfg(unix)]
+mod entry;
 mod left_folders;
 pub mod names;
-#[cfg(unix)]
 mod open_under;
-#[cfg(unix)]
 mod owned_read;
-#[cfg(unix)]
 mod owner_only;
 mod space;
 #[cfg(unix)]
 mod tighten;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
 pub use account_folder::is_this_accounts_folder;
-#[cfg(unix)]
+pub use entry::{Entry, FileId, open_without_following};
 pub use left_folders::LeftFolders;
 pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,
 };
-#[cfg(unix)]
 pub use open_under::open_owned_file_under;
-#[cfg(unix)]
 pub use owned_read::read_owned_file;
 #[cfg(unix)]
+pub use owner_only::owner_only;
 pub use owner_only::{
     NotOwnerOnly, assert_owner_directory, assert_owner_regular_file, ensure_owner_subdirectory,
-    owner_only,
 };
 pub use space::{FREE_SPACE_FLOOR, free_space, has_room_for, leaves_the_floor};
 #[cfg(unix)]
@@ -112,36 +110,46 @@ fn unique_suffix() -> String {
     format!("{}-{nanos:x}-{sequence:x}", std::process::id())
 }
 
-/// Create `path` as a new directory only its owner can read (`0700` on Unix).
+/// Create `path` as a new directory only its owner can read: `0700`, and on
+/// Windows an access list set as it is made, which what is made in it later
+/// inherits.
 ///
 /// # Errors
-/// When it exists already or cannot be created.
+/// When it exists already or cannot be created, and on Windows when its drive
+/// can't keep other accounts out. Nothing is left then.
 pub fn create_private_directory(path: &Path) -> std::io::Result<()> {
-    private_directory_builder().create(path)
-}
-
-/// A `0700` directory builder (on Unix).
-fn private_directory_builder() -> fs::DirBuilder {
-    #[cfg(unix)]
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(path)
     }
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
-    builder
+    #[cfg(windows)]
+    {
+        entry::refuse_a_stream(path)?;
+        hmux_local_platform::private_storage::create_new_directory(path)?;
+        entry::kept_private(Entry::at(path)).inspect_err(|_| {
+            let _ = fs::remove_dir(path);
+        })
+    }
 }
 
 /// Create `path` and any missing folder above it, each new one private; one
 /// that exists keeps its mode.
 fn create_private_folders(path: &Path) -> Result<(), String> {
-    let mut builder = private_directory_builder();
-    builder
-        .recursive(true)
-        .create(path)
-        .map_err(|error| format!("dropped_files_directory_create_failed: {error}"))
+    let missing: Vec<&Path> = path
+        .ancestors()
+        .take_while(|folder| !folder.as_os_str().is_empty() && !folder.is_dir())
+        .collect();
+    for folder in missing.into_iter().rev() {
+        match create_private_directory(folder) {
+            Err(error) if !folder.is_dir() => {
+                return Err(format!("dropped_files_directory_create_failed: {error}"));
+            }
+            // Made here, or by another writer meanwhile.
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Create a new private directory under `root` whose name starts with
@@ -151,9 +159,31 @@ fn create_private_folders(path: &Path) -> Result<(), String> {
 /// # Errors
 /// When no new directory could be created.
 pub fn create_unique_directory(root: &Path, prefix: &str) -> Result<PathBuf, String> {
+    unique_directory(root, prefix, create_private_directory)
+}
+
+/// As [`create_unique_directory`], to prepare files that then take their place
+/// in `root` itself. On Windows a file's access list comes from the folder it
+/// is made in and stays with it, so this folder has the one of `root`, not a
+/// private one.
+///
+/// # Errors
+/// When no new directory could be created.
+pub fn create_unique_staging_directory(root: &Path, prefix: &str) -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    return create_unique_directory(root, prefix);
+    #[cfg(windows)]
+    unique_directory(root, prefix, |path| fs::create_dir(path))
+}
+
+fn unique_directory(
+    root: &Path,
+    prefix: &str,
+    create: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
     for _ in 0..32 {
         let path = root.join(format!("{prefix}{}", unique_suffix()));
-        match create_private_directory(&path) {
+        match create(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -164,19 +194,34 @@ pub fn create_unique_directory(root: &Path, prefix: &str) -> Result<PathBuf, Str
     Err("dropped_files_directory_collision: could not allocate a unique directory".to_string())
 }
 
-/// Create `path` as a new file only its owner can read (`0600` on Unix).
+/// Create `path` as a new file only its owner can read: `0600`, and on Windows
+/// an access list set as it is made.
 ///
 /// # Errors
-/// When it exists already or cannot be created.
+/// As [`create_private_directory`].
 pub fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
     }
-    options.open(path)
+    #[cfg(windows)]
+    {
+        entry::refuse_a_stream(path)?;
+        let file = hmux_local_platform::private_storage::create_new_file(path)?;
+        match entry::kept_private(Entry::of(&file)) {
+            Ok(()) => Ok(file),
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(path);
+                Err(error)
+            }
+        }
+    }
 }
 
 /// Write `data` whole under a hidden name in `folder`, to be linked to its
@@ -255,7 +300,8 @@ impl PrivateFiles {
     /// taken there gets the next free one (`shot-2.png`,
     /// [`names::numbered_name`]). The folder is created private if missing
     /// (with any folder above it). One that exists must be a real folder this
-    /// account owns, and is made private. It is never removed by a message.
+    /// account owns, and is made private, except on Windows, where the files
+    /// alone are. It is never removed by a message.
     /// Paths are given through the folder's canonical path.
     ///
     /// # Errors
@@ -433,16 +479,20 @@ fn keep_folder_private(directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Off Unix a kept folder must be a real folder.
-#[cfg(not(unix))]
+/// A kept folder that exists: a real folder (not a link) this account owns.
+/// Its access list stays as it is, since each file written there has its own.
+#[cfg(windows)]
 fn keep_folder_private(directory: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(directory)
-        .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
-    if metadata.is_dir() {
-        Ok(())
-    } else {
-        Err("dropped_files_destination_invalid: destination is not a directory".to_string())
+    let invalid =
+        |detail: &dyn std::fmt::Display| format!("dropped_files_destination_invalid: {detail}");
+    let folder = Entry::at(directory).map_err(|error| invalid(&error))?;
+    if folder.is_link() || !folder.metadata().is_dir() {
+        return Err(invalid(&"destination is not a directory"));
     }
+    if !folder.is_this_accounts() {
+        return Err(invalid(&"the folder belongs to another account"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
