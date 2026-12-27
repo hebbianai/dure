@@ -45,8 +45,9 @@ Its `refusals` section counts the starts, messages, account moves and restarts
 that a check stopped on this computer in the last 30 days, by first reason, and
 whether the next try got through. It reads the local backend's records without
 starting the backend, sends nothing and never changes the exit status.
-`coverage: partial` means that some refusals leave no record yet;
-`not_recorded` names them.
+`coverage: partial` means that some refusals aren't counted; `not_recorded`
+names them and says why. `--since 2026-12-28` counts from that day on, for example
+from the day this computer got a release that records more.
 
 A start stopped outside its recorded stages and a message the backend refused
 leave no other record, so the backend adds a line to

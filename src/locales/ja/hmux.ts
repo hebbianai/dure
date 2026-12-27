@@ -1,9 +1,9 @@
 export const hmux: Record<string, string> = {
 	"hmux.conversion.batchConfirm.deferredNote": " 現在変換できない {n} 個のセッションはそのままにします。",
-	"hmux.conversion.replacementStartFailed": "Hmux replacement を開始できませんでした",
+	"hmux.conversion.replacementStartFailed": "代替セッションを開始できませんでした",
 	"hmux.remote.openFailed": "{host} でリモートセッションを開けませんでした: {detail}",
-	"hmux.conversion.batchConfirm.message": "{n} 個のセッションを管理セッションに変換します。各 provider を順番に終了し、同じ会話を新しい terminal epoch で再開します。Pane の位置と会話 ID は維持されます。{deferred} 続行しますか？",
-	"hmux.conversion.confirm.message": "{target} に切り替えると、現在の provider を終了し、同じ会話を新しい terminal epoch で再開します。Pane の位置と会話 ID は維持されますが、実行中のコマンドは中断されます。続行しますか？",
+	"hmux.conversion.batchConfirm.message": "{n} 個のセッションを管理セッションに変換します。各プロバイダーを順番に終了し、同じ会話を新しいターミナルセッションで再開します。ペインの位置と会話 ID は維持されます。{deferred} 続行しますか？",
+	"hmux.conversion.confirm.message": "{target} に切り替えると、現在のプロバイダーを終了し、同じ会話を新しいターミナルセッションで再開します。ペインの位置と会話 ID は維持されますが、実行中のコマンドは中断されます。続行しますか？",
 	"hmux.conversion.eligibility.projectAmbiguous": "同じ作業フォルダを持つプロジェクトが複数あるため、変換できません。",
 	"hmux.conversion.target.managed": "管理セッション",
 	"hmux.conversion.target.standalone": "独立セッション",

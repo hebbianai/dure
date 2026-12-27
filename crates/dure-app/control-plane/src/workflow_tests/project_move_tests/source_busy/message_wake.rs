@@ -409,6 +409,7 @@ async fn a_message_written_in_work_wakes_a_resting_agent() {
         client_id: client("work-1"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     command(state, None, &post).await.unwrap();

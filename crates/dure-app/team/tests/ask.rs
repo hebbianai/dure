@@ -181,6 +181,7 @@ impl Workspace {
             client_id: ClientId::new(format!("c-{}", self.sent)).expect("a client id"),
             ask: ask.map(Box::new),
             answers: answers.map(Box::new),
+            replaces: None,
             signed: None,
         };
         match self.host.run(&self.policy, caller, &post)? {
@@ -221,6 +222,7 @@ impl Workspace {
             client_id: ClientId::new(format!("c-{}", self.sent)).expect("a client id"),
             ask: ask.map(Box::new),
             answers: answers.map(Box::new),
+            replaces: None,
             signed: None,
         };
         match self.host.run_held(&self.policy, caller, &post)? {
