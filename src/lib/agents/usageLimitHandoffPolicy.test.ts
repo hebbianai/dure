@@ -126,6 +126,17 @@ describe("decideUsageLimitHandoff", () => {
 	});
 });
 
+it("passes over an account that is known full until a reset, however old the reading (#4493)", () => {
+	const spare = { ...seen("acc-c", 10, 90 * 60), full: { model: "Opus" } };
+	for (const stopped of [spare, { ...spare, full: {} }]) {
+		expect(decide({ observations: [seen("acc-a", 100), seen("acc-b", 40), stopped] })).toMatchObject({
+			kind: "handoff",
+			targetCredentialId: "acc-b",
+		});
+	}
+	expect(decide({ observations: [seen("acc-a", 100), seen("acc-b", 100), spare] }).kind).not.toBe("handoff");
+});
+
 describe("observationAfterReportedLimit", () => {
 	it("makes a provider-reported limit outrank an older poll, but not a newer one", () => {
 		const polled = seen("acc-a", 40, 10 * 60);

@@ -260,6 +260,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.lifecycle.turn_completed": "Tour terminé",
 	"agents.chat.lifecycle.turn_failed": "Échec du tour",
 	"agents.chat.turnFailure.usageLimit": "Échec du tour : ce compte a atteint sa limite d'utilisation.",
+	"agents.chat.turnFailure.modelLimit": "Échec du tour : ce compte a atteint sa limite pour {model}. Les autres modèles restent disponibles.",
 	"agents.chat.turnFailure.rateLimit": "Échec du tour : le fournisseur limite les requêtes de ce compte.",
 	"agents.chat.turnFailure.authenticationFailed": "Échec du tour : la connexion de ce compte n'est plus valide.",
 	"agents.chat.turnFailure.contextWindowExceeded": "Échec du tour : la conversation dépasse la fenêtre de contexte du modèle.",

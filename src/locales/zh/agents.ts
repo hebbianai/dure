@@ -261,6 +261,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.lifecycle.turn_completed": "轮次已完成",
 	"agents.chat.lifecycle.turn_failed": "轮次失败",
 	"agents.chat.turnFailure.usageLimit": "轮次失败：此账户已达到使用上限。",
+	"agents.chat.turnFailure.modelLimit": "轮次失败：此账户的 {model} 已达到使用上限。其他模型仍可使用。",
 	"agents.chat.turnFailure.rateLimit": "轮次失败：提供方正在限制此账户的请求。",
 	"agents.chat.turnFailure.authenticationFailed": "轮次失败：此账户的登录已失效。",
 	"agents.chat.turnFailure.contextWindowExceeded": "轮次失败：对话超出了模型的上下文窗口。",
