@@ -144,7 +144,7 @@ function TerminalAgentAsks({
 			<TerminalAgentFailedTurn
 				agent={agent}
 				failure={failure}
-				fallbackResetAtMs={matchedLimit?.resetsAtMs}
+				terminalResetAtMs={matchedLimit?.resetsAtMs}
 			/>
 		);
 	}
@@ -254,11 +254,11 @@ function ChatAgentFailedTurn({
 function TerminalAgentFailedTurn({
 	agent,
 	failure,
-	fallbackResetAtMs,
+	terminalResetAtMs,
 }: {
 	agent: Agent;
 	failure: LatestTurnFailure;
-	fallbackResetAtMs?: number;
+	terminalResetAtMs?: number;
 }) {
 	const { launch } = useWorkLaunchSelection(agent);
 	const now = useAppAgentNow(agent.id, undefined);
@@ -267,7 +267,7 @@ function TerminalAgentFailedTurn({
 		failure,
 		undefined,
 		launch?.loaded ? launch.model : null,
-		fallbackResetAtMs,
+		terminalResetAtMs,
 	);
 	const goOnWithModel = useWorkGoOnWithModel(agent, move.recovery.limit, useTerminalGoOn(agent));
 	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery, goOnWithModel };

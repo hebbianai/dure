@@ -373,6 +373,12 @@ async fn allowed_logins(
     provider: &ProviderIdV1,
 ) -> Result<Vec<(AgentExecutionProfileV1, Option<ProviderRecoveryAccountV1>)>, String> {
     use crate::agent_spawn_support::store_error;
+    // The Grok catalog and usage reader cannot confirm which login a
+    // launch would use. Even a saved selection must stay out of the pool,
+    // before the single-login exception or any probes.
+    if provider.as_str() == "grok" {
+        return Ok(Vec::new());
+    }
     let policy = state
         .store
         .provider_recovery_policy(provider)
@@ -759,6 +765,42 @@ mod tests {
             used_percent,
             captured_at_ms: 100,
             resets_at_ms: Some(300),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_choice_grok_room_and_a_listed_model_do_not_prove_a_launch_login() {
+        let (_root, state) = without_programs().await;
+        let grok = ProviderIdV1::new("grok").unwrap();
+        let model = Some("listed-model");
+        let catalog = json!({"models":[{"value":"listed-model","supportedEffortLevels":["high"]}]});
+        assert!(offers(&catalog, model, Some("high"), false));
+        let mut login = ProviderLoginObservationV1::default();
+        login.usage.weekly = Some(window(5.0));
+        let (room, _) = included_room(&grok, None, &login, model, 200).unwrap();
+        assert!(room.reading.is_some());
+        assert!(login.signed_in.is_none());
+
+        // An older selection cannot turn this service into the only login
+        // or prevent a different service from being the only ordinary one.
+        let claude = ProviderIdV1::new("claude").unwrap();
+        for accounts in [vec![], vec![(grok.clone(), "saved".to_owned())]] {
+            state
+                .store
+                .put_app_selected_accounts(&dure_app::AppSelectedAccountsV1 {
+                    schema_version: 1,
+                    app_channel: crate::provider_extension::app_channel().unwrap(),
+                    accounts: accounts.into_iter().collect(),
+                })
+                .await
+                .unwrap();
+            let mut logins = allowed_logins(&state, &grok).await.unwrap();
+            assert!(logins.is_empty());
+            logins.extend(allowed_logins(&state, &claude).await.unwrap());
+            assert_eq!(
+                logins,
+                vec![(AgentExecutionProfileV1::ProviderDefault, None)]
+            );
         }
     }
 

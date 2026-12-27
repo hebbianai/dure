@@ -3153,3 +3153,322 @@ async fn a_steer_the_host_never_answered_says_so() {
     let not_sent = bridge.steer_turn(&binding, &steer).await.unwrap_err();
     assert_eq!(not_sent.code, "claude_dch1", "{not_sent:?}");
 }
+
+/// When a local Claude steer got no answer (leaving an unconfirmed line for
+/// someone's queued message, or a waiting copy for Dure's own input), the
+/// host's own `user_message_accepted` event settles the effect as accepted,
+/// takes back any waiting copy, and removes the unconfirmed line (#4301).
+#[tokio::test]
+async fn user_message_accepted_settles_unconfirmed_steer_and_waiting_copy() {
+    use dure_app::AgentQueuedTurnStore as _;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let binding = store
+        .agent_interaction(&interaction)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Start an active turn on this runtime.
+    let start = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("prompt-1").unwrap(),
+        input: "start".into(),
+        requested_at_ms: 10,
+    };
+    store.record_agent_turn_intent(&start, None).await.unwrap();
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction.clone(),
+            runtime: binding.runtime.clone(),
+            client_message_id: start.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({ "acceptedEventSequence": 1 })),
+            updated_at_ms: 11,
+        })
+        .await
+        .unwrap();
+
+    // 1. Person's queued steer gets no answer -> unconfirmed + error line.
+    let person = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-person").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("person-steer-1").unwrap(),
+        input: "check clippy too".into(),
+        requested_at_ms: 12,
+    };
+    store
+        .queue_agent_input(
+            &person,
+            Some(dure_app::AgentInputOriginV1::Person),
+            dure_app::AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    // 2. Dure's own queued input gets no answer -> fallback copy waits.
+    let own = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-own").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("own-steer-1").unwrap(),
+        input: "internal notice".into(),
+        requested_at_ms: 13,
+    };
+    store
+        .queue_agent_input(&own, None, dure_app::AgentQueuedInputRouteV1::Backend(None))
+        .await
+        .unwrap();
+
+    // Drain person's message and record unanswered failure.
+    let person_claim = store
+        .claim_queued_agent_steer(&interaction, &binding.runtime, 14)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(person_claim.sent);
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction.clone(),
+            runtime: binding.runtime.clone(),
+            client_message_id: person.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({
+                "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+            })),
+            updated_at_ms: 15,
+        })
+        .await
+        .unwrap();
+
+    // Drain Dure's own input and record steer_unanswered failure -> fallback waits.
+    let own_claim = store
+        .claim_queued_agent_steer(&interaction, &binding.runtime, 16)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!own_claim.sent);
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction.clone(),
+            runtime: binding.runtime.clone(),
+            client_message_id: own.client_message_id.clone(),
+            state: dure_app::AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({ "errorCode": "steer_unanswered" })),
+            updated_at_ms: 17,
+        })
+        .await
+        .unwrap();
+
+    let read_tail = || async {
+        let AgentTimelineReadV1::Page { page } = service
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: interaction.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 50,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("expected page");
+        };
+        page
+    };
+
+    let before = read_tail().await;
+    assert!(before.rows.iter().any(|row| {
+        row.item.client_message_id.as_ref() == Some(&person.client_message_id)
+            && matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    }));
+    assert_eq!(before.queued_inputs.inputs.len(), 1);
+
+    // Reconcile the host's events carrying `user_message_accepted` for both.
+    let transport = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 1,
+                    "kind": "user_message_accepted",
+                    "payload": { "clientMessageId": "person-steer-1" }
+                },
+                {
+                    "sequence": 2,
+                    "kind": "user_message_accepted",
+                    "payload": { "clientMessageId": "own-steer-1" }
+                }
+            ],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 2,
+            "nextAfterSequence": 2
+        })],
+        [json!({ "observedThroughSequence": 2, "requests": [] })],
+    );
+    let mut notices = service.subscribe();
+    let bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        transport,
+        interaction.clone(),
+        identity(),
+    )
+    .unwrap();
+    bridge.reconcile().await.unwrap();
+
+    // Both effects are now accepted, the waiting copy is taken back, the
+    // unconfirmed line is gone, and a Timeline notification fired.
+    for id in [&person.client_message_id, &own.client_message_id] {
+        let effect = store
+            .agent_input_effect(&interaction, id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            effect.state,
+            dure_app::AgentTurnEffectStateV1::Accepted,
+            "{id}"
+        );
+    }
+    let after = read_tail().await;
+    assert!(after.queued_inputs.inputs.is_empty());
+    assert!(!after.rows.iter().any(|row| {
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    }));
+    let notice = notices.try_recv().unwrap();
+    assert!(
+        notice
+            .kinds
+            .contains(&crate::agent_conversation::AgentConversationNotificationKindV1::Timeline)
+    );
+}
+
+/// If the host's `user_message_accepted` event settles the effect before a
+/// broken socket reports the steer unanswered, `steer_turn` succeeds as
+/// accepted instead of failing with an unconfirmed or conflict error (#4301).
+#[tokio::test]
+async fn steer_turn_returns_accepted_when_event_settles_before_unanswered_reply() {
+    struct EventBeatsUnansweredReply {
+        service: Arc<AgentConversationService<SqliteDomainStore>>,
+        interaction: AgentInteractionSessionIdV1,
+    }
+
+    impl crate::agent_conversation::AgentProviderCommands for EventBeatsUnansweredReply {
+        fn start_turn<'a>(
+            &'a self,
+            _binding: &'a AgentInteractionBindingV1,
+            _intent: &'a AgentStartTurnIntentV1,
+        ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+            Box::pin(async { Ok(json!({ "acceptedEventSequence": 1 })) })
+        }
+
+        fn steers(&self) -> bool {
+            true
+        }
+
+        fn steer_turn<'a>(
+            &'a self,
+            binding: &'a AgentInteractionBindingV1,
+            intent: &'a AgentStartTurnIntentV1,
+        ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+            let service = Arc::clone(&self.service);
+            let interaction = self.interaction.clone();
+            let runtime = binding.runtime.clone();
+            let client_message_id = intent.client_message_id.clone();
+            Box::pin(async move {
+                service
+                    .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+                        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                        interaction_session_id: interaction,
+                        event: dure_app::AgentProviderEventIdentityV1 {
+                            runtime,
+                            sequence: 1,
+                        },
+                        source_fingerprint: "accept-race-1".into(),
+                        mutations: vec![dure_app::AgentTimelineMutationV1::AcceptInput {
+                            client_message_id,
+                            accepted_at_ms: 30,
+                        }],
+                        recorded_at_ms: 30,
+                    })
+                    .await
+                    .unwrap();
+                Err(crate::agent_conversation::steer_unanswered("claude"))
+            })
+        }
+
+        fn answer_pending<'a>(
+            &'a self,
+            _binding: &'a AgentInteractionBindingV1,
+            _intent: &'a dure_app::AgentPendingAnswerIntentV1,
+            _request: &'a dure_app::AgentPendingRequestV1,
+        ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+            Box::pin(async { Ok(json!({})) })
+        }
+
+        fn interrupt_turn<'a>(
+            &'a self,
+            _binding: &'a AgentInteractionBindingV1,
+            _request: &'a dure_app::AgentInterruptTurnRequestV1,
+        ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+            Box::pin(async { Ok(json!({})) })
+        }
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+    let interaction = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let binding = store
+        .agent_interaction(&interaction)
+        .await
+        .unwrap()
+        .unwrap();
+    let provider = EventBeatsUnansweredReply {
+        service: Arc::clone(&service),
+        interaction: interaction.clone(),
+    };
+    let start = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: dure_app::AgentTurnIdV1::new("turn-1").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("prompt-1").unwrap(),
+        input: "start".into(),
+        requested_at_ms: 10,
+    };
+    service.start_turn(&provider, &start, None).await.unwrap();
+
+    let steer = AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: interaction.clone(),
+        runtime: binding.runtime.clone(),
+        turn_id: start.turn_id.clone(),
+        client_message_id: AgentClientMessageIdV1::new("race-steer-1").unwrap(),
+        input: "follow up".into(),
+        requested_at_ms: 20,
+    };
+    let receipt = service
+        .steer_turn(
+            &provider,
+            &steer,
+            Some(dure_app::AgentInputOriginV1::Person),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, dure_app::AgentTurnEffectStateV1::Accepted);
+}

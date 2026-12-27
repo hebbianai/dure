@@ -65,9 +65,9 @@ export interface AgentRecoveryFacts {
    *  nothing continues it by itself (agy's quota group or Claude's limit
    *  dialog, #4592), with when the limit resets (Unix ms). */
   readonly limitsReached?: Record<string, RecoveryLimitReached>;
-  /** agentId → when the usage limit that stopped the Chat Agent's last turn
-   *  resets (Unix ms), for the phone's rows alone. */
-  readonly chatLimits?: Record<string, number>;
+  /** agentId → the usage limit that stopped the Chat Agent's last turn: the
+   *  failed item (`attentionId`) and when the limit resets (Unix ms). */
+  readonly chatLimits?: Record<string, RecoveryLimitReached>;
   /** agentId → the passing fault it waits after (#4529), beside its wait. */
   readonly faults?: Record<string, RecoveryFault>;
   /** agentId → the error its backend goes on after no more, null while it
@@ -146,10 +146,9 @@ interface AgentAttentionStore extends AgentReadFacts {
    *  backend last listed, while nothing continues it. */
   limitMoves: readonly LimitMove[];
   recoveryLimits: Record<string, RecoveryLimitReached>;
-  /** agentId → when the limit that stopped a Chat Agent resets. Only the
-   *  phone's rows read it: this app's own card and rows of a Chat read the
-   *  limit themselves. */
-  chatLimits: Record<string, number>;
+  /** agentId → the limit that stopped a Chat Agent, for the phone's rows and
+   *  for this app's card of that failure. */
+  chatLimits: Record<string, RecoveryLimitReached>;
   /** agentId → since when it rests, as its backend last listed. */
   restingSince: Record<string, number>;
   /** The resting Agents whose last turn failed; the attention watcher reads
@@ -227,9 +226,9 @@ function sameLimitReached(
   );
 }
 
-/** Preserves object references for unchanged `recoveryLimits` entries so
- * per-agent selectors and `shallow` projections do not invalidate unrelated
- * agents when another agent enters or leaves `limitsReached`. */
+/** Preserves object references for unchanged `recoveryLimits` and
+ * `chatLimits` entries so per-agent selectors and `shallow` projections do not
+ * invalidate unrelated agents when another agent enters or leaves the list. */
 function stabilizeLimitsReached(
   previous: Readonly<Record<string, RecoveryLimitReached>>,
   next: Readonly<Record<string, RecoveryLimitReached>>,
@@ -315,7 +314,8 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (nextLimits) {
         next.recoveryLimits = nextLimits;
       }
-      if (!sameRecord(s.chatLimits, chatLimits)) next.chatLimits = chatLimits;
+      const nextChatLimits = stabilizeLimitsReached(s.chatLimits, chatLimits);
+      if (nextChatLimits) next.chatLimits = nextChatLimits;
       if (!sameRecord(s.restingSince, restingSince)) next.restingSince = restingSince;
       if (!sameRecord(s.restingAfterFailure, restingAfterFailure)) next.restingAfterFailure = restingAfterFailure;
       return Object.keys(next).length === 0 ? s : next;
