@@ -16,10 +16,11 @@
 use std::collections::BTreeSet;
 
 use super::{
-    AGENT_PROMPT_STATE_EVIDENCE_KIND_V1, AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1,
-    AgentPromptStateV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
-    AgentTimelineRowV1, InputShownOnce, prompt_take_up::prompt_state,
+    AGENT_INPUT_UNCONFIRMED_ERROR_CODE, AGENT_PROMPT_STATE_EVIDENCE_KIND_V1,
+    AGENT_PROVIDER_ERROR_CODE_V1, AgentConversationSummaryV1, AgentPromptStateV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1, AgentTimelineRowV1, InputShownOnce,
+    prompt_take_up::prompt_state,
 };
 use crate::AgentClientMessageIdV1;
 
@@ -82,9 +83,11 @@ pub fn failed_turn_only_message<'a>(
 }
 
 /// Whether `row` is none of a turn's work: a state of the session, the turn
-/// or the queue, what a provider's host recorded of the provider, or what the
-/// provider said about the failure of the turn `prompt` began. The end of a
-/// turn is none of these, and neither is a compaction's summary.
+/// or the queue, what a provider's host recorded of the provider, what the
+/// provider said about the failure of the turn `prompt` began, or Dure's
+/// word that the delivery of a message that joined that turn could not be
+/// confirmed (#4301). The end of a turn is none of these, and neither is a
+/// compaction's summary.
 fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) -> bool {
     match &row.item.body {
         AgentTimelineItemBodyV1::Lifecycle {
@@ -101,9 +104,15 @@ fn no_work(row: &AgentTimelineRowV1, prompt: Option<&AgentClientMessageIdV1>) ->
             AgentConversationSummaryV1::read(body).is_none()
         }
         AgentTimelineItemBodyV1::Error { code, .. } => {
-            (code == AGENT_PROVIDER_ERROR_CODE_V1 || code.starts_with("cloud_"))
-                && prompt.is_some()
-                && row.item.client_message_id.as_ref() == prompt
+            let of = row.item.client_message_id.as_ref();
+            let of_prompt = prompt.is_some() && of == prompt;
+            if code == AGENT_INPUT_UNCONFIRMED_ERROR_CODE {
+                // Under the message that began the turn it stays what it
+                // was: that turn may have run where Dure could not read it.
+                of.is_some() && !of_prompt
+            } else {
+                (code == AGENT_PROVIDER_ERROR_CODE_V1 || code.starts_with("cloud_")) && of_prompt
+            }
         }
         _ => false,
     }

@@ -95,6 +95,17 @@ pub struct AgentQueueReadRequestV1 {
     pub after_sequence: i64,
 }
 
+/// A queued input that a running turn claimed
+/// ([`AgentQueuedTurnStore::claim_queued_agent_steer`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentQueuedSteerV1 {
+    pub effect: AgentTurnEffectReceiptV1,
+    /// Whether someone sent the input: the person, or a client's request
+    /// such as an agent's `dure send` ([`AgentQueuedInputRouteV1::Sent`]).
+    /// The backend's own delivery has no sender to tell what became of it.
+    pub sent: bool,
+}
+
 /// Read-only admission evidence; never grants provider execution authority.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -328,15 +339,29 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         quiet: Option<&'a crate::AgentTimelineActiveTurnV1>,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
-    /// Claims the oldest queued input that can join the running turn. One
-    /// that carries the person's message takes the person's input, then what
-    /// was sent to the agent ([`AgentQueuedInputRouteV1::Sent`]), and no
-    /// other. Input already refused as a steer waits for a new turn.
-    /// The claim and steering intent commit together.
+    /// As [`Self::claim_queued_agent_steer`], for a caller that needs only
+    /// the claim's effect.
     fn prepare_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+        Box::pin(async move {
+            let claimed = self.claim_queued_agent_steer(session, runtime, dispatched_at_ms);
+            Ok(claimed.await?.map(|steer| steer.effect))
+        })
+    }
+
+    /// Claims the oldest queued input that can join the running turn. One
+    /// that carries the person's message takes the person's input, then what
+    /// was sent to the agent ([`AgentQueuedInputRouteV1::Sent`]), and no
+    /// other. Input already refused as a steer waits for a new turn.
+    /// The claim and steering intent commit together.
+    fn claim_queued_agent_steer<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentQueuedSteerV1>>;
 }

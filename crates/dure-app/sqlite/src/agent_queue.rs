@@ -643,12 +643,12 @@ async fn next_unclaimed_on(
 }
 
 impl AgentQueuedTurnStore for SqliteDomainStore {
-    fn prepare_queued_agent_steer<'a>(
+    fn claim_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,
         dispatched_at_ms: i64,
-    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
+    ) -> DomainStoreFuture<'a, Option<dure_app::AgentQueuedSteerV1>> {
         Box::pin(crate::agent_queued_steer::prepare(
             &self.pool,
             session,

@@ -751,6 +751,16 @@ async fn a_drain_left_unconfirmed_says_so_under_its_message_and_queues_nothing()
     let said = said_unconfirmed(&store).await;
     assert_eq!(said.len(), 1, "{said:?}");
     let (message, turn, sequence) = &said[0];
+    let words = tail(&store).await.rows.into_iter().find_map(|row| {
+        match (row.cursor.sequence == *sequence, row.item.body) {
+            (true, dure_app::AgentTimelineItemBodyV1::Error { message: words, .. }) => Some(words),
+            _ => None,
+        }
+    });
+    assert_eq!(
+        words.as_deref(),
+        Some(dure_app::AGENT_INPUT_UNCONFIRMED_WORDS)
+    );
     assert_eq!(message, input.client_message_id.as_str());
     assert_eq!(turn, start_turn().turn_id.as_str());
     assert!(*sequence > prepared.timeline_cursor.sequence);
@@ -779,4 +789,47 @@ async fn a_direct_steer_left_unconfirmed_adds_no_row() {
         .await
         .unwrap();
     assert!(said_unconfirmed(&store).await.is_empty());
+}
+
+/// The claim says whether someone sent the input it took, so that its caller
+/// knows what an unanswered steer of it is: the person's own and what a
+/// client sent are someone's, the backend's own delivery is not.
+#[tokio::test]
+async fn a_claimed_drain_says_whether_someone_sent_it() {
+    use dure_app::AgentQueuedInputRouteV1::{Backend, Sent};
+    let person = Some(dure_app::AgentInputOriginV1::Person);
+    let from = dure_app::AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    };
+    let notice = dure_app::AgentNoticeV1::remote_message(from);
+    for (origin, route, sent) in [
+        (person, Sent, true),
+        (None, Sent, true),
+        (person, Backend(None), true),
+        (None, Backend(None), false),
+        (None, Backend(Some(&notice)), false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("claimed-drain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let input = queued_input(1);
+        store
+            .queue_agent_input(&input, origin, route)
+            .await
+            .unwrap();
+        let claimed = store
+            .claim_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            claimed.effect.intent.client_message_id,
+            input.client_message_id
+        );
+        assert_eq!(claimed.sent, sent, "{origin:?} {route:?}");
+    }
 }

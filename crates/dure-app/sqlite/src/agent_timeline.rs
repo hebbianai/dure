@@ -3706,17 +3706,35 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    if completion.state == AgentTurnEffectStateV1::Failed
-        && !reserved
-        && !dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
-    {
-        crate::agent_queued_steer::requeue_refused_on(
-            connection,
-            &binding,
-            &receipt,
-            completion.updated_at_ms,
-        )
-        .await?;
+    if completion.state == AgentTurnEffectStateV1::Failed && !reserved {
+        if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
+            // Nobody waits for the answer to a drain, and nothing gives the
+            // input again: the conversation says so under the message
+            // (#4301). The effect keeps naming the message's own row.
+            let drained = crate::agent_queued_steer::drained_on(connection, &receipt.intent);
+            if drained.await?.is_some() {
+                append_admission_rows_on(
+                    connection,
+                    &binding,
+                    &receipt.intent,
+                    vec![AgentTimelineItemBodyV1::Error {
+                        code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+                        message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
+                    }],
+                    completion.updated_at_ms,
+                    false,
+                )
+                .await?;
+            }
+        } else {
+            crate::agent_queued_steer::requeue_refused_on(
+                connection,
+                &binding,
+                &receipt,
+                completion.updated_at_ms,
+            )
+            .await?;
+        }
     }
     turn_effect_on(
         connection,

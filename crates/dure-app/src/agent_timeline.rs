@@ -1512,6 +1512,13 @@ pub struct AgentTurnEffectReceiptV1 {
 /// This receipt never authorizes an automatic retry, regardless of provider.
 pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
 
+/// What a conversation says under a message whose delivery could not be
+/// confirmed and whose sender no longer waits for the answer (#4301): the
+/// sentence the desktop's composer has for the same state, in English. A
+/// client that knows the code says it in its own language.
+pub const AGENT_INPUT_UNCONFIRMED_WORDS: &str =
+    "Message delivery could not be confirmed. Check the conversation before sending again.";
+
 pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
     provider_receipt.is_some_and(|receipt| {
         receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
