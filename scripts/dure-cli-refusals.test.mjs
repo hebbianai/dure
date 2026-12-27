@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatRefusalLines, inspectLocalRefusals } from "../cli/lib/local-refusals.mjs";
+import { formatRefusalLines, inspectLocalRefusals, refusalsSince } from "../cli/lib/local-refusals.mjs";
 import { refusalLink } from "../cli/lib/refusal-records.mjs";
 import { createDiagnosticReport, evaluateDiagnosticCheck, formatDiagnosticReport } from "../cli/lib/runtime-diagnostics.mjs";
 
@@ -290,6 +290,39 @@ describe("counting refused moves, restarts and sleeps", () => {
     expect(counted.sleep).toEqual({ rawRefusals: 3, continuingRefusals: 2 });
     expect(counted.rows.map((row) => row.operation).sort()).toEqual(["reopen", "restart"]);
     expect(counted.reliability).toMatchObject({ eligible: 0, needsReview: 0 });
+  });
+});
+
+describe("counting from a day on", () => {
+  it("leaves out what was first asked before it, and never goes past 30 days", async () => {
+    const records = store();
+    records.start("before", "retry_required", [failed("workspace_git_timeout")], NOW - 3 * DAY);
+    records.start("after", "retry_required", [failed("workspace_git_timeout")], NOW - DAY);
+    records.start("too-old", "retry_required", [failed("workspace_git_timeout")], NOW - 31 * DAY);
+    records.transition("move-before", "source_retained", { at: NOW - 3 * DAY });
+    const since = NOW - 2 * DAY;
+    const counted = await records.count({ since });
+    expect(counted).toMatchObject({ blockedActions: 1, reliability: { eligible: 1 }, since: new Date(since).toISOString() });
+    expect(formatRefusalLines(counted)).toContain(`  window: last 30 days, from ${counted.since}`);
+    expect(await records.count({ since: NOW - 40 * DAY })).toMatchObject({ blockedActions: 3 });
+    expect(await records.count()).not.toHaveProperty("since");
+  });
+
+  it("takes a day, which begins at midnight here, or a time", () => {
+    expect(refusalsSince([])).toBeUndefined();
+    expect(refusalsSince(["--since", "2026-12-28"])).toBe(new Date(2026, 11, 28).getTime());
+    expect(refusalsSince(["--since", "2026-12-28T09:30Z"])).toBe(Date.UTC(2026, 11, 28, 9, 30));
+    for (const args of [["--since"], ["--since", "monday"], ["--since", "2026-13-40"], ["--since", "2026-12-28", "x"], ["x"]]) {
+      expect(() => refusalsSince(args)).toThrow("--since");
+    }
+  });
+
+  it("names each thing it doesn't count, and why", async () => {
+    const lines = formatRefusalLines(await store().count());
+    for (const gap of ["file_attachments", "server_connections", "disabled_buttons"]) {
+      expect(lines.some((line) => line.startsWith(`    - ${gap}: `) && line.length > gap.length + 20)).toBe(true);
+    }
+    expect(lines.join("\n")).not.toContain("undefined");
   });
 });
 
