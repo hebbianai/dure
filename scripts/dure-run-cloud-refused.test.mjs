@@ -136,8 +136,9 @@ describe("a cloud start that Dure chose and the cloud refused", () => {
   });
 
   it("leaves a key that has no room for a second one alone", async () => {
-    const { starts, steps } = await run([cloud, refused()], { results: [failed("cloud_usage_limit")], key: "k".repeat(128) });
+    const { starts, steps, warned } = await run([cloud, refused()], { results: [failed("cloud_usage_limit")], key: "k".repeat(156) });
     expect(starts).toHaveLength(1);
+    expect(warned).toContain("Run it again with a shorter --idempotency-key.");
     expect(steps).not.toContain("remove agent-cloud");
   });
 

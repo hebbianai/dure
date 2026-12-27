@@ -59,7 +59,10 @@ async fn a_start_that_codex_cloud_refused_may_go_on_here() {
             Some("First"),
         )
         .await;
-        assert_eq!(child.state, AgentSpawnJournalStateV1::RetryRequired);
+        assert_eq!(
+            child.state,
+            dure_app::AgentSpawnJournalStateV1::RetryRequired
+        );
         let key = child.plan.request.idempotency_key.clone();
         let answer = place(&state, &key, "codex", &login).await;
         assert_eq!(
