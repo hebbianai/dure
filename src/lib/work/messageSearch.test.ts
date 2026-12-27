@@ -84,6 +84,21 @@ describe("searching the messages of every computer (#3270)", () => {
 		expect(asked).toHaveLength(3);
 	});
 
+	it("searches again after a break that came and went during a search, and calls a server by its new name", async () => {
+		const { asked, search, shown } = searching();
+		const attic = (server: string, at: string) => ({ source: { profile: "attic", server }, at });
+		search.look("pool", [attic("Attic", "ready")]);
+		search.look("pool", [attic("Attic", "waiting")]);
+		search.look("pool", [attic("Attic", "ready")]);
+		await asked[0].answer("unreachable");
+		expect(asked).toHaveLength(2);
+		search.look("pool", [attic("Loft", "ready")]);
+		expect(shown()?.missed).toEqual([{ source: { profile: "attic", server: "Loft" }, why: "unreachable" }]);
+		await asked[1].answer(found(["a", 1]));
+		expect(shown()).toMatchObject({ missed: [], pending: false });
+		expect(asked).toHaveLength(2);
+	});
+
 	it("drops what a computer that left the list found, and every answer to other words or after a stop", async () => {
 		const { asked, told, search, keys } = searching();
 		search.look("pool", [source("local"), source("build")]);

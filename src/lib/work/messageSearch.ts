@@ -27,6 +27,8 @@ export interface SearchedSource {
 
 interface Held extends SearchedSource {
 	asking: boolean;
+	/** Something changed since it was asked. */
+	changed: boolean;
 	answer?: Exclude<DirectSearched, "reading">;
 }
 
@@ -57,8 +59,8 @@ export function createMessageSearch(
 		});
 	};
 	const run = async (each: Held) => {
-		const { at } = each;
 		each.asking = true;
+		each.changed = false;
 		const answer = await ask(each.source.profile, text);
 		// Stopped, or other words are searched for by now.
 		if (held.get(each.source.profile) !== each) return;
@@ -66,7 +68,7 @@ export function createMessageSearch(
 		// In a short break what it found before stays.
 		if (answer !== "reading") each.answer = answer;
 		tell();
-		if (each.at !== at) void run(each);
+		if (each.changed) void run(each);
 	};
 	return {
 		/** Searches `sources` for `words`: each that was not yet, or where
@@ -75,16 +77,20 @@ export function createMessageSearch(
 			if (words !== text) held.clear();
 			text = words;
 			const gone = new Set(held.keys());
+			let renamed = false;
 			for (const { source, at } of sources) {
 				gone.delete(source.profile);
 				const before = held.get(source.profile);
-				if (before?.at === at) continue;
-				const each = Object.assign(before ?? { asking: false }, { source, at });
+				renamed ||= before !== undefined && before.source.server !== source.server;
+				const same = before?.at === at;
+				const each = Object.assign(before ?? { asking: false, changed: false }, { source, at });
 				held.set(source.profile, each);
+				if (same) continue;
+				each.changed = true;
 				if (!each.asking) void run(each);
 			}
 			for (const profile of gone) held.delete(profile);
-			if (gone.size > 0 || held.size === 0) tell();
+			if (renamed || gone.size > 0 || held.size === 0) tell();
 		},
 		stop() {
 			held.clear();
