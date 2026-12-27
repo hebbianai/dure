@@ -272,6 +272,10 @@ export interface RecoveryWaits {
 	 * continues by itself, until the group runs again. Absent or empty from
 	 * a backend that predates the list. */
 	limitsReached?: RecoveryLimitReached[];
+	faults?: RecoveryFault[];
+	faultsOver?: RecoveryFaultOver[];
+	/** The providers whose agents it continues after a passing fault. */
+	faultProviders?: string[];
 }
 
 /** The organization a provider reports for a login (Claude's organization,
@@ -486,6 +490,86 @@ export function parseRecoveryLimitsReached(
 					},
 				]
 			: [];
+	});
+}
+
+/** Why a turn was cut off by a fault that passes by itself (#4529). */
+export type RecoveryFaultCause = "connection_lost" | "overloaded" | "server_error";
+
+/** The wait of an Agent that goes on by itself after such a fault. */
+export interface RecoveryFault {
+	readonly agentId: string;
+	readonly attemptId: string;
+	/** Absent when its backend doesn't know it, as after a restart. */
+	readonly cause?: RecoveryFaultCause;
+	/** The provider did not answer when the wait was over, so there is no time
+	 * to name. */
+	readonly unreached?: true;
+}
+
+const FAULT_CAUSES: ReadonlySet<unknown> = new Set<RecoveryFaultCause>([
+	"connection_lost",
+	"overloaded",
+	"server_error",
+]);
+
+/** A backend's `faults`, read as `parseRecoveryLimitsReached` reads its list.
+ * A cause that a newer backend adds reads as not known. */
+export function parseRecoveryFaults(value: unknown): RecoveryFault[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry): RecoveryFault[] => {
+		const fault = asRecord(entry);
+		if (!fault || !isDureDomainIdV1(fault.agentId) || !nonEmptyString(fault.attemptId)) return [];
+		return [
+			{
+				agentId: fault.agentId,
+				attemptId: fault.attemptId,
+				...(FAULT_CAUSES.has(fault.cause) ? { cause: fault.cause as RecoveryFaultCause } : {}),
+				...(fault.unreached === true ? { unreached: true } : {}),
+			},
+		];
+	});
+}
+
+/** How an Agent's error ended for its backend's recovery: the Agent was just
+ * told to go on and its turn has yet to start, nothing goes on after it by
+ * itself, or the person left the Agent stopped there, so it calls nobody. */
+type RecoveryFaultOutcome = "went_on" | "lasts" | "left";
+
+/** An Agent's error its backend's recovery is done with. */
+export interface RecoveryFaultOver {
+	readonly agentId: string;
+	readonly terminalEpoch: string;
+	readonly attentionId: string;
+	readonly outcome: RecoveryFaultOutcome;
+}
+
+const FAULT_OUTCOMES: ReadonlySet<unknown> = new Set<RecoveryFaultOutcome>(["went_on", "lasts", "left"]);
+
+/** A backend's `faultsOver`, read as `parseRecoveryLimitsReached` reads its
+ * list. */
+export function parseRecoveryFaultsOver(value: unknown): RecoveryFaultOver[] | undefined {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return;
+	return value.flatMap((entry): RecoveryFaultOver[] => {
+		const over = asRecord(entry);
+		if (
+			!over ||
+			!isDureDomainIdV1(over.agentId) ||
+			!nonEmptyString(over.terminalEpoch) ||
+			!nonEmptyString(over.attentionId) ||
+			!FAULT_OUTCOMES.has(over.outcome)
+		)
+			return [];
+		return [
+			{
+				agentId: over.agentId,
+				terminalEpoch: over.terminalEpoch,
+				attentionId: over.attentionId,
+				outcome: over.outcome as RecoveryFaultOutcome,
+			},
+		];
 	});
 }
 
