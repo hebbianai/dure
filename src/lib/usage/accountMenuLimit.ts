@@ -7,7 +7,7 @@ import {
 } from "@/lib/ui/clockMoment";
 import {
 	type AccountUsageMeter,
-	tightestSeparateLimit,
+	separateLimitSummary,
 } from "./accountUsageMeter";
 import {
 	type AccountLimitLine,
@@ -56,19 +56,19 @@ function fullUntilTime(language: Lang, ms: number, nowMs: number): string {
 }
 
 /** An account with quotas but no general reading shows just one line. */
-function tightestQuotaLine(
+function quotaSummaryLine(
 	meter: AccountUsageMeter,
 	fallbackName: string,
 ): MenuLine | null {
-	const limit = tightestSeparateLimit(meter);
+	const limit = separateLimitSummary(meter);
 	if (!limit) return null;
-	const tightest = separateLimitReading(limit);
-	const parts = usageDurationParts(tightest.resetLabel);
-	const period = usageWindowLabel(tightest.window);
+	const reading = separateLimitReading(limit);
+	const parts = usageDurationParts(reading.resetLabel);
+	const period = usageWindowLabel(reading.window);
 	const label = [
-		tightest.limitName ?? fallbackName,
+		reading.limitName ?? fallbackName,
 		period,
-		menuPercent(tightest.pct),
+		menuPercent(reading.pct),
 		parts.length
 			? t("usage.reset.inlineShort", { reset: parts.join(" ") })
 			: null,
@@ -79,7 +79,7 @@ function tightestQuotaLine(
 		id: "general",
 		label,
 		pct: null,
-		whole: period && tightest.window === "5h" ? [period, ...parts] : parts,
+		whole: period && reading.window === "5h" ? [period, ...parts] : parts,
 	};
 }
 
@@ -89,8 +89,8 @@ function menuLines(
 	nowSec: number,
 	language: Lang,
 ): MenuLine[] {
-	const tightest = tightestQuotaLine(meter, fallbackName);
-	if (tightest) return [tightest];
+	const summary = quotaSummaryLine(meter, fallbackName);
+	if (summary) return [summary];
 	const { generalReset, separate } = accountLimitLines(
 		meter,
 		fallbackName,
@@ -127,10 +127,10 @@ export function accountMenuLimit(
 
 	const time = fullUntilTime(language, full.resetsAtMs, nowSec * 1000);
 	const period = usageWindowLabel(full.window === "5h" ? "5h" : "weekly");
-	// A quota-only account has just the summary line. Beside a general
-	// reading, replace the matching model or group in its own period.
+	// An account summed up by one line has only that to replace. Otherwise
+	// replace the matching model or group in its own period.
 	const scoped =
-		full.scope && meter.pct != null
+		full.scope && !separateLimitSummary(meter)
 			? meter.separate.find(
 					(limit) =>
 						limit.limitName === full.scope && limit.window === full.window,

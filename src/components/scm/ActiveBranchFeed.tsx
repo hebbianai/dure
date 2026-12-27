@@ -151,7 +151,7 @@ export function ActiveBranchFeed({
         <ul className="pb-1">
           {state.commits.map((commit) => (
             <li key={commit.hash}>
-              <Titled title={`${commit.subject} — ${commit.author}`}>
+              <Titled title={commit.subject} description={commit.author}>
                 <button
                   type="button"
                   className="flex w-full items-center gap-2 px-3 py-0.5 text-left hover:bg-glass-tint-hover"

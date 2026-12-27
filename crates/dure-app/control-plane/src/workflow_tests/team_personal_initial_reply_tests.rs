@@ -624,6 +624,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         client_id: dure_team::id::ClientId::new("next-message").unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     team_personal_tests::command(&start.state, None, &next)
