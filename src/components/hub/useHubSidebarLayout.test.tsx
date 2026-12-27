@@ -826,6 +826,8 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			});
 		});
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBe(resetsAtMs);
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(presentation("hmux-1")).toMatchObject({ displayState: "error", limitResetsAtMs: resetsAtMs });
 		act(() => useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: failedAt("attention-2") } }));
 		expect(presentation("hmux-1")?.limitResetsAtMs).toBeUndefined();
 	});
@@ -836,7 +838,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const dialog = (attentionId: string, terminalEpoch = "terminal-1"): HmuxAgentRuntimeState => ({
 			...failedAt(attentionId), terminalEpoch, attention: "input_required", inputReason: "terminal_dialog",
 		});
-		const show = (runtime: HmuxAgentRuntimeState, displayState: "input" | "waiting" = "input") => act(() => {
+		const show = (runtime: HmuxAgentRuntimeState, displayState: "input" | "waiting" | "unknown" = "input") => act(() => {
 			useAgentAttention.setState({ displayStates: { [agent.id]: displayState } });
 			useStore.setState({ sessionAgentRuntimeState: { [agent.sessionId]: runtime } });
 		});
@@ -868,6 +870,9 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		// It went on before its backend's lists were read again.
 		show({ ...dialog("dialog-1"), attention: "none", attentionId: undefined, inputReason: undefined }, "waiting");
 		expect(says()).toEqual({ ...plain, displayState: "waiting", terminalDialog: undefined });
+		// The desktop lost sight of the session; the last reading is still kept.
+		show(dialog("dialog-1"), "unknown");
+		expect(says()).toMatchObject({ displayState: "unknown", limitResetsAtMs: undefined });
 		show(dialog("dialog-1"));
 		expect(says()).toEqual(limited);
 		limit(Date.now() - 1);
@@ -891,6 +896,9 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		// It went on before its backend's lists were read again.
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
 		expect(sent()).toBeUndefined();
+		// The desktop's own name for a failure at a limit, such as a resting agent's.
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));

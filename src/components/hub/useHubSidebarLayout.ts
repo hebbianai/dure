@@ -69,7 +69,11 @@ import {
 	type ShellRelationNodeIndex,
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
-import { presentedAgentDisplayState, shownAgentState } from "@/lib/agents/agentStateModel";
+import {
+	isFailedDisplayState,
+	presentedAgentDisplayState,
+	shownAgentState,
+} from "@/lib/agents/agentStateModel";
 import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
@@ -269,18 +273,25 @@ export function useHubSidebarLayoutForSpaces(
 	/** What the agent's backend recovery does and keeps for it, as the
 	 * desktop's rows read it: the backend's own wait, not the row's words. */
 	const recoveryOf = useMemo(
-		() => (agent: Agent) => ({
-			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs:
-				matchedLimitResetMs(runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now()) ??
-				(stateOf(agent).displayState === "error" ? chatLimits[agent.id] : undefined),
-			restingSinceMs: restingSince[agent.id],
-			waitsForLead: waitsForLead[agent.id],
-			switchingAccount: switchingAccount[agent.id],
-			heldReason: recoveryHeld[agent.id],
-			heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
-			recoveryPinned: recoveryKept[agent.id],
-		}),
+		() => (agent: Agent) => {
+			// The reading of a session the desktop lost sight of stays in the
+			// store; its state says that nobody knows it now.
+			const { displayState } = stateOf(agent);
+			const failed = isFailedDisplayState(displayState);
+			return {
+				continuesAtMs: recoveryWaits[agent.id],
+				limitResetsAtMs:
+					(failed || displayState === "input"
+						? matchedLimitResetMs(runtimeStates[agent.sessionId], recoveryLimits[agent.id], Date.now())
+						: undefined) ?? (failed ? chatLimits[agent.id] : undefined),
+				restingSinceMs: restingSince[agent.id],
+				waitsForLead: waitsForLead[agent.id],
+				switchingAccount: switchingAccount[agent.id],
+				heldReason: recoveryHeld[agent.id],
+				heldAccount: agentAccountName(agent, accounts, serverLoginsOf(agent)),
+				recoveryPinned: recoveryKept[agent.id],
+			};
+		},
 		[recoveryWaits, recoveryLimits, runtimeStates, chatLimits, stateOf, restingSince, waitsForLead, switchingAccount, recoveryHeld, recoveryKept, accounts, serverLoginsOf],
 	);
 
