@@ -131,9 +131,9 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.question", "talk.delivery.question"],
 	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 	// A first prompt its agent never got (#4363).
-	["delivery.person_prompt", "talk.delivery.personPrompt"],
-	["delivery.agent_exited", "talk.delivery.agentExited"],
-	["delivery.write_failed", "talk.delivery.writeFailed"],
+	["delivery.person_prompt", "team.notDelivered.personPrompt"],
+	["delivery.agent_exited", "team.notDelivered.agentExited"],
+	["delivery.write_failed", "team.notDelivered.writeFailed"],
 ]);
 
 /** The agent never got it, or may not have: "Sent" would say the opposite. */

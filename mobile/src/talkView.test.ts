@@ -619,9 +619,9 @@ describe("talkView", () => {
 	});
 
 	it.each([
-		["delivery.person_prompt", "talk.delivery.personPrompt"],
-		["delivery.agent_exited", "talk.delivery.agentExited"],
-		["delivery.write_failed", "talk.delivery.writeFailed"],
+		["delivery.person_prompt", "team.notDelivered.personPrompt"],
+		["delivery.agent_exited", "team.notDelivered.agentExited"],
+		["delivery.write_failed", "team.notDelivered.writeFailed"],
 		// What this app doesn't know reads as it always did.
 		["delivery.moon_phase", "talk.delivery.other"],
 	])("says why the agent never got a message: %s", async (limit, key) => {
