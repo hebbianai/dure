@@ -303,12 +303,14 @@ describe("Work conversations with an agent", () => {
 		});
 		useStore.setState({ agents, sessionAgentRuntimeState: {} });
 		const ids = agents.map(({ id }) => id);
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
 		rest(ids, 6 * DAY);
 		const early = renderHook(useList);
 		await act(async () => {});
 		expect(early.result.current.projected.finished).toHaveLength(0);
 		early.unmount();
-		rest(ids, 8 * DAY);
+		vi.setSystemTime(102 * DAY);
 		const { result } = renderHook(useList);
 		await act(async () => {});
 		expect(result.current.projected.finished).toHaveLength(3);
