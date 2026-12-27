@@ -607,6 +607,113 @@ fn one_unreadable_account_among_three_leaves_out_that_one_alone() {
     assert_eq!(left_out(&fixture), json!({}));
 }
 
+/// The home and both accounts, which share two servers and a trusted folder.
+fn sharing_three() -> Fixture {
+    let fixture = shared();
+    put_server(&fixture, "a", "second", server("second"));
+    fixture.converge(&fixture.a).unwrap();
+    fixture
+}
+
+fn assert_all_share(fixture: &Fixture, expected: &[&str]) {
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(fixture, source), expected, "{source}");
+        let document = fixture.read(source);
+        let trusted = &document["projects"]["/workspace"]["hasTrustDialogAccepted"];
+        assert_eq!(trusted, &json!(true), "{source}");
+    }
+}
+
+fn in_an_hour() -> String {
+    (chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        + chrono::TimeDelta::hours(1))
+    .to_rfc3339()
+}
+
+/// What Claude 2.1.358 leaves after a deleted file, or one it could not read
+/// and reset: a file without the person's servers and folders, or already with
+/// the first new ones, and with the time it was started.
+#[test]
+fn a_file_made_anew_removes_nothing_and_gets_what_the_others_have() {
+    for unreadable in [false, true] {
+        for (fresh, expected) in [
+            (json!({}), vec!["kept", "second"]),
+            (
+                json!({ "firstStartTime": in_an_hour() }),
+                vec!["kept", "second"],
+            ),
+            (
+                json!({ "firstStartTime": in_an_hour(), "mcpServers": { "new": server("new") } }),
+                vec!["kept", "new", "second"],
+            ),
+            // The person trusted the folder again before the next launch.
+            (
+                json!({
+                    "firstStartTime": in_an_hour(),
+                    "projects": { "/workspace": { "hasTrustDialogAccepted": true } }
+                }),
+                vec!["kept", "second"],
+            ),
+        ] {
+            let fixture = sharing_three();
+            if unreadable {
+                std::fs::write(fixture.path("b"), b"not-json").unwrap();
+                fixture.converge(&fixture.a).unwrap();
+                assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+            }
+            std::fs::remove_file(fixture.path("b")).unwrap();
+            fixture.write("b", fresh);
+            fixture.converge(&fixture.a).unwrap();
+            assert_all_share(&fixture, &expected);
+        }
+    }
+}
+
+#[test]
+fn what_a_person_removes_from_a_file_that_is_not_new_counts_everywhere() {
+    // All of it at once, from a file Claude started long ago.
+    let fixture = sharing_three();
+    fixture.edit("b", |document| {
+        document.insert("firstStartTime".into(), json!("2026-01-01T00:00:00.000Z"));
+        document.remove("mcpServers");
+        document.remove("projects");
+    });
+    fixture.converge(&fixture.a).unwrap();
+    for source in ["default", "a", "b"] {
+        assert!(servers(&fixture, source).is_empty(), "{source}");
+    }
+
+    // The only entry they share.
+    let fixture = Fixture::new();
+    for source in ["default", "a", "b"] {
+        fixture.write(source, json!({ "mcpServers": { "only": server("only") } }));
+    }
+    fixture.converge(&fixture.a).unwrap();
+    fixture.write("b", json!({ "firstStartTime": in_an_hour() }));
+    fixture.converge(&fixture.a).unwrap();
+    for source in ["default", "a", "b"] {
+        assert!(servers(&fixture, source).is_empty(), "{source}");
+    }
+}
+
+/// Also when nothing else changed since the file was made anew.
+#[test]
+fn removals_count_again_once_a_file_made_anew_took_part() {
+    let fixture = sharing_three();
+    std::thread::sleep(Duration::from_millis(20));
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    std::thread::sleep(Duration::from_millis(20));
+    fixture.write("b", json!({ "firstStartTime": now }));
+    fixture.converge(&fixture.a).unwrap();
+    assert_all_share(&fixture, &["kept", "second"]);
+
+    fixture.edit("b", |document| {
+        document.remove("mcpServers");
+    });
+    fixture.converge(&fixture.a).unwrap();
+    assert_all_share(&fixture, &[]);
+}
+
 /// Its older value must not win, and trust the person took back must not
 /// come back with it.
 #[test]

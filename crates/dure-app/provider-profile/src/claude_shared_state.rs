@@ -581,6 +581,41 @@ fn pretty(value: &Value) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Whether the file of `source`, which last shared `before`, was started anew
+/// since, as Claude does after a deleted or an unreadable one. What such a file
+/// lacks was not removed by the person. One missing entry always is.
+///
+/// Claude writes the time into each file it starts. One after `record`, the
+/// last record that this file took part in (`known`), proves it, whatever the
+/// file holds by now; one before it disproves it. A record of accounts that are
+/// left out can be younger than that, and a file can lack the time. Then only a
+/// file with nothing left of `before` is taken for a new one.
+fn is_made_anew(
+    source: &Source,
+    before: &SharedState,
+    record: Option<FileGeneration>,
+    known: bool,
+) -> bool {
+    let missing = before
+        .keys()
+        .filter(|key| !source.state.contains_key(*key))
+        .count();
+    if source.version.is_none() || missing < 2 {
+        return false;
+    }
+    let started = source
+        .document
+        .get("firstStartTime")
+        .and_then(Value::as_str)
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| (at.timestamp(), i64::from(at.timestamp_subsec_nanos())));
+    match (started, record.map(FileGeneration::order)) {
+        (Some(started), Some(record)) if started > record => true,
+        (Some(_), Some(_)) if known => false,
+        _ => missing == before.len(),
+    }
+}
+
 /// Works out what sharing the `sources` has to write.
 fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     let (manifest, manifest_version) = read_manifest(account_root)?;
@@ -594,6 +629,23 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
             left_out.get(id)
         }
     };
+    // A file made anew has nothing the person removed there. It counts as a new
+    // account's, and gets what the others have.
+    let made_anew: BTreeSet<&String> = sources
+        .iter()
+        .filter(|source| {
+            let known = manifest.sources.contains(&source.id);
+            let record = if known {
+                manifest_version
+            } else {
+                left_out_version
+            };
+            last_shared(&source.id)
+                .is_some_and(|before| is_made_anew(source, before, record, known))
+        })
+        .map(|source| &source.id)
+        .collect();
+    let last_shared = |id: &String| last_shared(id).filter(|_| !made_anew.contains(id));
     let mut authority = baseline.clone();
     let mut changed: Vec<_> = sources
         .iter()
@@ -659,7 +711,9 @@ fn plan(account_root: &Path, sources: &[Source]) -> Result<Plan, String> {
     }
     let next_manifest = manifest_value(&authority, &source_ids);
     let prior_manifest = manifest_value(&baseline, &manifest.sources);
-    if next_manifest != prior_manifest {
+    // Also after a file made anew: once the record is younger than that file,
+    // what the person removes there counts again.
+    if next_manifest != prior_manifest || !made_anew.is_empty() {
         writes.push(WritePlan {
             path: account_root.join(MANIFEST_FILE),
             bytes: pretty(&next_manifest)?,

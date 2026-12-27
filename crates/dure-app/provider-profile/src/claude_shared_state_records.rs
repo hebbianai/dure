@@ -20,11 +20,10 @@ pub(super) struct Manifest {
 /// What each account that is left out last shared with the others.
 pub(super) type LeftOut = BTreeMap<String, SharedState>;
 
+type Record = (Map<String, Value>, FileGeneration);
+
 /// Reads one of the records Dure keeps beside the accounts.
-fn read_record(
-    account_root: &Path,
-    name: &str,
-) -> Result<Option<(Map<String, Value>, FileGeneration)>, String> {
+fn read_record(account_root: &Path, name: &str) -> Result<Option<Record>, String> {
     let code = "credential_shared_state_storage_untrusted";
     let Some((bytes, version)) = read_file(&account_root.join(name), code)? else {
         return Ok(None);
