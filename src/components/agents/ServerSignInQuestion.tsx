@@ -4,6 +4,7 @@ import {
 	SessionMessage,
 	type SessionMessagePlacement,
 } from "@/components/terminal/structured/SessionRecoveryMessage";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { Button } from "@/components/ui/button";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
@@ -66,13 +67,24 @@ function ServerSignInQuestion({
 		<>
 			<SessionMessage
 				placement={placement}
-				text={t("agents.serverSignIn.question", {
-					account: account.name,
-					host: host.name,
-				})}
+				text={
+					<KeepWhole
+						text={t("agents.serverSignIn.question", {
+							account: account.name,
+							host: host.name,
+						})}
+						name={host.name}
+					/>
+				}
 				actions={
 					<Button size="xs" wrap disabled={busy} onClick={() => void run(signIn)}>
-						{t("agents.serverSignIn.signIn", { host: host.name })}
+						{/* One flex item, so its words wrap around the name. */}
+						<span>
+							<KeepWhole
+								text={t("agents.serverSignIn.signIn", { host: host.name })}
+								name={host.name}
+							/>
+						</span>
 					</Button>
 				}
 			>
