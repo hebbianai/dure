@@ -17,11 +17,10 @@ import { publishLayoutPush } from "@/lib/workspace/layout/layoutPushChannel";
 import { closePopoutWindow, openPopoutWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
-/** popout 데스크탑 이름 — pane 제목을 그대로 쓰되 데스크탑 바에 들어갈 길이로 자른다 */
+/** A popout Space is named after its one pane, in full: what shows the name
+ * shortens it to the room it has (#4663). */
 function popoutDesktopName(title: string | undefined): string | undefined {
-  const trimmed = title?.trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > 40 ? `${trimmed.slice(0, 39)}…` : trimmed;
+  return title?.trim() || undefined;
 }
 
 /** Stage an empty destination and observe native creation before retiring any
