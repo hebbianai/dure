@@ -947,7 +947,7 @@ async fn advance_locked(
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     if let (Some(failure), Some(group)) = (&native, group_limit) {
-        note_group_limit(state, agent_id, failure, group, prepared.as_ref());
+        note_group_limit(state, agent_id, failure, *group, prepared.as_ref());
     }
     let Some(mut record) = prepared else {
         return Ok(AgentRecoveryHoldV1::Released);
@@ -1280,7 +1280,7 @@ enum NativeObservationV1 {
         last_turn_finished_at_ms: Option<i64>,
         /// See `AgentNativeFailureObservationV1`.
         passes: bool,
-        group: Option<GroupLimitReadV1>,
+        group: Option<Box<GroupLimitReadV1>>,
     },
 }
 
@@ -1560,10 +1560,12 @@ async fn observe_native_failure(
         },
         last_turn_finished_at_ms,
         passes: false,
-        group: group.map(|used_up| GroupLimitReadV1 {
-            models: shown_limit_scope(used_up.group),
-            read_at_ms: used_up.captured_at_ms,
-            stamp,
+        group: group.map(|used_up| {
+            Box::new(GroupLimitReadV1 {
+                models: shown_limit_scope(used_up.group),
+                read_at_ms: used_up.captured_at_ms,
+                stamp,
+            })
         }),
     })
 }
