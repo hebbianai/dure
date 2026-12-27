@@ -520,7 +520,7 @@ describe("a failed turn in the conversation (#4290)", () => {
 		const timed = drawWithSwitch(withTime);
 		expect(timed.node?.classList).toContain("talk-ask--limit");
 		expect(timed.lines).toEqual([
-			t("agents.status.limitReached"),
+			t("agents.chat.turnFailure.usageLimit"),
 			t("agents.chat.turnFailure.resets", { time: dayAndClockIn("en", future, Date.now()) }),
 		]);
 		expect(timed.buttons).toEqual([t("account.action"), t("chat.openTerminal")]);
