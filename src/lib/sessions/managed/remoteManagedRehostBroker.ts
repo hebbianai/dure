@@ -1,4 +1,6 @@
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { PROVIDERS } from "@/types";
 import type {
 	RemoteHmuxCatalogTargetV1,
 	RemoteHmuxManagedRehostReceiptV1,
@@ -14,7 +16,7 @@ import {
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
-import type { Provider, TerminalEnvironment } from "@/types";
+import type { Agent, Provider, TerminalEnvironment } from "@/types";
 
 const REMOTE_REHOST_ROWS = 24;
 const REMOTE_REHOST_COLUMNS = 80;
@@ -59,12 +61,9 @@ function operationId(request: RemoteManagedRehostBrokerRoute): string {
 	return `${prefix}_${shortManagedRuntimeDigest(seed)}${shortManagedRuntimeDigest(`receipt\0${seed}`)}`;
 }
 
-/** The launch features of the SSH Agent whose pane this binding is
- * (`Agent.launchFeatures`): a rehost starts it with the same ones. */
-function agentLaunchFeatures(
-	binding: RemoteHmuxManagedPaneBindingV1,
-): readonly string[] {
-	const agent = useStore.getState().agents.find((candidate) => {
+/** The SSH Agent whose pane this binding is, if one owns it. */
+function agentOf(binding: RemoteHmuxManagedPaneBindingV1): Agent | undefined {
+	return useStore.getState().agents.find((candidate) => {
 		const own = candidate.runtimeBinding;
 		return (
 			own?.runtime === "hmux_managed_v1" &&
@@ -74,7 +73,6 @@ function agentLaunchFeatures(
 			own.sessionId === binding.sessionId
 		);
 	});
-	return agent?.launchFeatures ?? [];
 }
 
 function projectReceipt(
@@ -152,6 +150,7 @@ export async function executeRemoteManagedRehostBroker(
 	request: RemoteManagedRehostBrokerRequest,
 ): Promise<RemoteManagedRehostBrokerReceipt> {
 	const rehostOperationId = operationId(request);
+	const agent = agentOf(request.binding);
 	const reconcileRequest = {
 		target: request.target,
 		operationId: rehostOperationId,
@@ -170,7 +169,8 @@ export async function executeRemoteManagedRehostBroker(
 				throw new Error("remote managed conversation identity is required");
 			}
 			await request.prepareInitiate?.();
-			const launchFeatures = agentLaunchFeatures(request.binding);
+			// A rehost starts the Agent with the launch features it had.
+			const launchFeatures = agent?.launchFeatures ?? [];
 			receipt = await remoteHmuxManagedRehost({
 				...(launchFeatures.length > 0 ? { launchFeatures } : {}),
 				...reconcileRequest,
@@ -202,6 +202,9 @@ export async function executeRemoteManagedRehostBroker(
 			receipt = completed;
 		}
 	}
-	noticeSettingsNotKept(receipt);
+	noticeSettingsNotKept(
+		receipt,
+		agent ? agentDisplayName(agent) : PROVIDERS[request.providerId].label,
+	);
 	return projectReceipt(request, receipt);
 }

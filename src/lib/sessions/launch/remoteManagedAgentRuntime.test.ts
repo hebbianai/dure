@@ -42,6 +42,7 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 	openAgentPanel: mocks.openAgentPanel,
 }));
 
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
 import {
@@ -503,7 +504,7 @@ describe("remote managed create commit", () => {
 			ensureRemoteManagedAgentRuntime(agent, { columns: 100, rows: 40 }),
 		).resolves.toMatchObject({ sessionId: receipt().session.sessionId });
 		expect(said.mock.calls.map(([text]) => text)).toEqual([
-			t("agents.restart.settingsNotKept"),
+			t("agents.restart.settingsNotKept", { name: agentDisplayName(agent) }),
 		]);
 		said.mockRestore();
 	});

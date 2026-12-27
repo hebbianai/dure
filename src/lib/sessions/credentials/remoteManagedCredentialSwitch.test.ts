@@ -71,6 +71,7 @@ import {
 	requestRemoteManagedBuildRehost,
 	requestRemoteManagedCredentialSwitch,
 } from "@/lib/sessions/credentials/remoteManagedCredentialSwitch";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { t } from "@/lib/i18n";
 import * as toast from "@/lib/toast";
 import { useStore } from "@/store";
@@ -479,7 +480,7 @@ describe("remote managed credential switch", () => {
 		await requestRemoteManagedBuildRehost("agent-1");
 		expect(useStore.getState().agents[0].sessionId).toBe("session-replacement");
 		expect(said.mock.calls.map(([text]) => text)).toEqual([
-			t("agents.restart.settingsNotKept"),
+			t("agents.restart.settingsNotKept", { name: agentDisplayName(agent()) }),
 		]);
 		said.mockRestore();
 	});

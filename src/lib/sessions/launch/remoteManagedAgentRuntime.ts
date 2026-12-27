@@ -1,3 +1,4 @@
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { effectiveAgentSkipPermissions } from "@/lib/agents/agentPermissionMode";
 import { computePromptIdentity } from "@/lib/agents/promptIdentity";
@@ -310,7 +311,7 @@ export async function advanceRemoteManagedAgentRuntime(
 			default:
 				return assertNeverManagedCreateAdvanceResolution(resolution);
 		}
-		noticeSettingsNotKept(receipt);
+		noticeSettingsNotKept(receipt, agentDisplayName(agent));
 		const initialPromptDigest =
 			options.initialPrompt && receipt.initialPromptAccepted
 				? (await computePromptIdentity(options.initialPrompt)).promptDigest

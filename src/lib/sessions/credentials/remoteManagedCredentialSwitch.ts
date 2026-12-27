@@ -1,4 +1,5 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { effectiveAgentPermissionMode } from "@/lib/agents/agentPermissionMode";
 import { requireIndependentProviderConversationInputForAgent } from "@/lib/agents/providerConversationInputAuthority";
 import { remoteAccountDir } from "@/lib/agents/providers";
@@ -468,7 +469,7 @@ async function requestRemoteManagedRehost(
 	if (receipt.conversationId !== (conversationId ?? null)) {
 		throw new Error("remote_hmux_managed_rehost_conversation_conflict");
 	}
-	noticeSettingsNotKept(receipt);
+	noticeSettingsNotKept(receipt, agentDisplayName(agent));
 	const replacementFence: HmuxManagedStopFenceV1 = {
 		runnerPrincipal: receipt.replacement.runnerPrincipal,
 		runnerInstance: receipt.replacement.runnerInstance,
