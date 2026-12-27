@@ -1,6 +1,6 @@
 {
   "hostReadingsVersion": 1,
-  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A reading with background_work is a turn that ended while work its provider started runs or is scheduled: it is over and reads waiting, as dure ls reads it (waiting+background). A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case. chatCases are chat agents, which have no Host (#1246 S4 PR 5): each step is the backend feed's activity record (AgentActivityV1) and the committed rows of the agent's timeline, newest last, and shows the catalog's display state and activityAt, the time of the newest row that marks activity. Rows still streaming and requests still open, which only the desktop counts, are left out. Read by row_state_tests.rs and src/lib/agents/hostReadings.test.ts.",
+  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A reading with background_work is a turn that ended while work its provider started runs or is scheduled: it is over and reads waiting, as dure ls reads it (waiting+background). A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. So does a case with fault, recovery's record of a passing fault (#4529): whether it waits to go on after one, and the error it was last done with; faultAgeMs is how long the step's error was seen. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case. chatCases are chat agents, which have no Host (#1246 S4 PR 5): each step is the backend feed's activity record (AgentActivityV1) and the committed rows of the agent's timeline, newest last, and shows the catalog's display state and activityAt, the time of the newest row that marks activity. Rows still streaming and requests still open, which only the desktop counts, are left out. Read by row_state_tests.rs and src/lib/agents/hostReadings.test.ts.",
   "cases": [
     {
       "name": "an approval is told once",
@@ -1504,6 +1504,247 @@
           },
           "shows": {
             "displayState": "blocked",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a failed turn reads waiting while recovery has not said whether it passes",
+      "fault": {
+        "waits": false
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 44999,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 45000,
+          "shows": {
+            "displayState": "error",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an agent that waits to go on after a fault reads waiting",
+      "fault": {
+        "waits": true
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 900000,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an agent told to go on after a fault reads waiting until its turn starts",
+      "fault": {
+        "waits": false,
+        "over": {
+          "terminalEpoch": "e1",
+          "attentionId": "attention-1",
+          "wentOn": true
+        }
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an error nothing goes on after is an error at once",
+      "fault": {
+        "waits": false,
+        "over": {
+          "terminalEpoch": "e1",
+          "attentionId": "attention-1",
+          "wentOn": false
+        }
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "error",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an error that is over says nothing of a new one",
+      "fault": {
+        "waits": false,
+        "over": {
+          "terminalEpoch": "e1",
+          "attentionId": "attention-1",
+          "wentOn": false
+        }
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-2",
+            "turn_failure": "provider_error"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a usage limit is no fault that passes",
+      "fault": {
+        "waits": false
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "turn_failure": "usage_limit"
+          },
+          "faultAgeMs": 0,
+          "shows": {
+            "displayState": "error",
             "dated": false
           }
         }

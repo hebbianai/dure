@@ -10,14 +10,15 @@ import {
 } from "./client-command-tail.mjs";
 import { formatKeyWait, keyWaitExitCode, keyWaitTimeoutMs } from "./app-ssh-host-key-wait.mjs";
 import { unknownCommand } from "./command-help.mjs";
+import { formatAppSshHostLabel, printableHostText } from "./ssh-host-selection.mjs";
 
 const ADD_COMMAND =
   "dure client host add <SSH_CONFIG_ALIAS> (or --hostname HOST --user USER)";
 
-/** Where the host ID that `--host <APP_SSH_HOST_ID>` takes comes from. */
+/** Where the host selector that `--host <APP_SSH_HOST_ID>` takes comes from. */
 export const APP_SSH_HOST_ID_SOURCE =
   `<APP_SSH_HOST_ID> is the host.id that ${ADD_COMMAND} prints, ` +
-  "or a host in the Dure app's SSH hosts screen.";
+  "its display name or SSH config alias from the Dure app's SSH hosts screen.";
 
 /** What comes after a backend runs on the server: signing a provider in on
  * its host, from this computer. */
@@ -325,7 +326,7 @@ export function formatHostReport(report) {
 
 /** Each port on one line: what holds it there and where it opens here. */
 function formatHostPorts({ host, ports, listError, forwarded, stopped }) {
-  const lines = [`Ports on SSH host ${printable(host.id)}:`];
+  const lines = [`Ports on SSH host ${formatAppSshHostLabel(host)}:`];
   if (listError !== undefined) lines.push(`  Dure couldn't read the ports: ${printable(listError)}`);
   else if (ports.length === 0) lines.push("  Nothing of yours listens on a port there.");
   const width = Math.max(0, ...ports.map((row) => printable(row.process ?? "").length));
@@ -350,21 +351,17 @@ function formatHostPorts({ host, ports, listError, forwarded, stopped }) {
   return lines.join("\n");
 }
 
-/** Text from the app, on one terminal line, without the invisible marks that
- * would reorder or hide it: some comes from a remote host. */
-const printable = (text) => String(text)
-  .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
-  .replace(/\p{Cf}/gu, "");
+const printable = printableHostText;
 
-/** The `host add` receipt as text: the Host's ID and what its key check found.
- * What a route printed is quoted apart from Dure's own words. */
+/** The `host add` receipt as text: the Host's name/ID and what its key check
+ * found. What a route printed is quoted apart from Dure's own words. */
 function formatHostRegistration({ host, created, trust }) {
-  const added = `✓ SSH host ${created ? "registered" : "already registered"} → ${printable(host.id)}`;
+  const added = `✓ SSH host ${created ? "registered" : "already registered"} → ${formatAppSshHostLabel(host)}`;
   return [added, ...trustLines(trust)].join("\n");
 }
 
 function formatHostKey({ host, trust }) {
-  return [`SSH host ${printable(host.id)}:`, ...trustLines(trust)].join("\n");
+  return [`SSH host ${formatAppSshHostLabel(host)}:`, ...trustLines(trust)].join("\n");
 }
 
 function trustLines(trust) {

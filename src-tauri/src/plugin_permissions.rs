@@ -182,6 +182,8 @@ fn validate_control_root(path: &Path) -> StoreResult<PathBuf> {
 }
 
 fn open_owned_file(path: &Path, writable: bool) -> StoreResult<File> {
+    // Whatever is wrong with it is told by opening it.
+    let _ = Entry::kept_at(path);
     let file = open_without_following(path, OpenOptions::new().read(true).write(writable))
         .map_err(|error| io_error("open protected file", path, error))?;
     let entry =
