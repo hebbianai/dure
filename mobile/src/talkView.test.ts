@@ -157,6 +157,26 @@ describe("talkView", () => {
 			),
 		).toBe(true);
 	});
+	it("says which account Dure chose under the message that started the agent, and nowhere else", async () => {
+		query.mockResolvedValue(page([mine(1, "Fix it."), message(2, "On it."), mine(3, "Thanks.")]));
+		const first = { reason: "first", leftPercent: 43, name: "Home" };
+		for (const [notice, line] of [
+			[{ ...first, resetsAtMs: AT + 60_000 + 21.5 * 3_600_000 }, "Dure chose the account “Home”: 43% left this week, resets in 21 hr."],
+			[first, "Dure chose the account “Home”: 43% left this week."],
+			[{ ...first, resetsAtMs: AT }, "Dure chose the account “Home”."],
+			// A repeated start and one moved at a limit have no numbers of the chosen account.
+			[{ reason: "planned", name: "Home" }, "Dure chose the account “Home”."],
+		] as const) {
+			open({ launch: { seq: 1, notice } });
+			await settle();
+			// Dure says it, so it stands apart from the person's words.
+			const said = [...host.querySelectorAll(".talk__line")].filter((each) => each.textContent === line);
+			expect(said).toHaveLength(1);
+			expect(said[0].previousElementSibling?.textContent).toContain("Fix it.");
+			view?.dispose();
+			host.replaceChildren();
+		}
+	});
 	it("keeps the preceding message's receipt when the last message is waiting", async () => {
 		query.mockResolvedValue(page([
 			mine(1, "First"),
@@ -289,6 +309,18 @@ describe("talkView", () => {
 		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("changes just a pending step caption during compaction", async () => {
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		})]));
+		open();
+		await settle();
+		view?.agentWorks({ compactingSinceMs: AT });
+		expect(host.textContent).toContain("login-fix reads it once it has compacted.");
+		view?.agentWorks(true);
+		expect(host.textContent).toContain("Delivery pending · login-fix is working");
 	});
 
 	it("keeps following the original message from a hold through a confirmed answer", async () => {
@@ -467,6 +499,17 @@ describe("talkView", () => {
 		await settle();
 		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed, turnClock: turnClock(AT + 60_000, () => AT) });
 		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("switches to the compaction clock and back in one turn", async () => {
+		open();
+		await settle();
+		const turn = { workingSinceMs: AT - 600_000, turnClock: turnClock(AT, () => AT) };
+		view?.agentWorks(turn);
+		view?.agentWorks({ ...turn, compactingSinceMs: AT - 120_000 });
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Compacting its conversation · 2 min");
+		view?.agentWorks(turn);
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
 	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {

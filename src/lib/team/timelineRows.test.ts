@@ -155,6 +155,28 @@ describe("timelineRows and a message the host says was removed", () => {
 	});
 });
 
+describe("timelineRows and newer versions", () => {
+	const scope = { kind: "conversation", lastReadSeq: 0, viewer: "ray" } as const;
+	const versions = [
+		message(1, "theo", DAY, { replacedBy: 3 }),
+		message(2, "theo", DAY + MINUTE),
+		message(3, "theo", DAY + 2 * MINUTE, { replaces: { first: 1 } }),
+	];
+
+	it("shows the newest where it was sent, with the earlier one under it", () => {
+		const rows = timelineRows(versions, [], scope);
+		expect(shape(rows)).toEqual(["day", "unread", "2", "3+"]);
+		expect(rows[3]).toMatchObject({ versions: { messages: [{ seq: 1 }], partial: false } });
+	});
+
+	it("keeps an answered one in its place", () => {
+		const answer = message(4, "ray", DAY + 3 * MINUTE, { answers: { seq: 1 } });
+		const rows = timelineRows([...versions, answer], [], { ...scope, lastReadSeq: 9 });
+		expect(shape(rows)).toEqual(["day", "1", "2+", "3+", "4"]);
+		expect(rows[1]).toMatchObject({ newer: 3 });
+	});
+});
+
 describe("timelineRows in a thread", () => {
 	it("marks a day only for a reply on a later day than its root", () => {
 		const rows = timelineRows(

@@ -54,6 +54,7 @@ struct PiTimelineBridge<S> {
     projection: Mutex<Projection>,
     replies: crate::agent_conversation::TurnReplies,
     established: AtomicBool,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting: AtomicBool,
 }
@@ -142,6 +143,7 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         projection: Mutex::new(projection),
         replies: Default::default(),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
+        compaction: Default::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     });
@@ -254,6 +256,15 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
         if newest != NewestTurn::Running {
             self.settle_active_turn(projection, &history, newest)
                 .await?;
+        }
+        let compacting = state.is_compacting
+            && state.pending_ui.is_empty()
+            && projection
+                .active
+                .as_ref()
+                .is_some_and(|turn| projection.stopped.as_ref() != Some(&turn.client_message_id));
+        if self.compaction.observe(compacting) {
+            let _ = self.service.invalidate_runtime(&self.binding).await;
         }
         let mut pending = BTreeMap::new();
         let mut requests = Vec::new();
@@ -394,6 +405,9 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
             }
             rpc.disconnect();
             bridge.connected.store(false, Ordering::SeqCst);
+            if bridge.compaction.observe(false) {
+                let _ = bridge.service.invalidate_runtime(&bridge.binding).await;
+            }
         })
     }
 
@@ -559,6 +573,13 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
 }
 
 impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
+    fn compacting_since_ms(&self) -> Option<u64> {
+        self.connected
+            .load(Ordering::SeqCst)
+            .then(|| self.compaction.since())
+            .flatten()
+    }
+
     fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
         Some((&self.replies, self.client.rpc.request_timeout()))
     }
@@ -677,6 +698,9 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .request_with_timeout("abort", json!({}), rpc.request_timeout())
                 .await
                 .map_err(store_error)?;
+            if self.compaction.observe(false) {
+                let _ = self.service.invalidate_runtime(&self.binding).await;
+            }
             projection.stopped = Some(request.client_message_id.clone());
             Ok(receipt.result)
         })

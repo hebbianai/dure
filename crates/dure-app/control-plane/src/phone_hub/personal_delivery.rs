@@ -287,6 +287,45 @@ async fn settled(
     Ok(since)
 }
 
+/// Where the route handed a message that it took.
+pub(super) enum HandedTo {
+    Chat {
+        taken: bool,
+    },
+    Inbox(Vec<OrchestrationMessageProgressV1>),
+    /// Typed into a terminal that has no inbox, which keeps no other record
+    /// than a notice where nobody knows whether it arrived.
+    Terminal,
+}
+
+pub(super) async fn handed_to(
+    state: &ServiceState,
+    opened: &Opened,
+    agent: &AgentIdV1,
+    delivery: &Delivery,
+) -> Result<HandedTo, BackendDispatchError> {
+    let ids = mention_ids(&opened.organization, &delivery.id);
+    let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+    if let Some(taken) = state
+        .store
+        .agent_input_taken(agent, &input)
+        .await
+        .map_err(unreadable)?
+    {
+        return Ok(HandedTo::Chat { taken });
+    }
+    let progress = state
+        .store
+        .orchestration_message_progress(&ids.interaction_id)
+        .await
+        .map_err(unreadable)?;
+    Ok(if progress.is_empty() {
+        HandedTo::Terminal
+    } else {
+        HandedTo::Inbox(progress)
+    })
+}
+
 /// Whether the agent has a message, by the records that own its delivery,
 /// also once it runs no more: a start's by its journal, a Chat's by what its
 /// provider took, a terminal's by its inbox or what was typed into it.
@@ -336,44 +375,35 @@ async fn has(
     if delivery.state != DeliveryState::Taken {
         return Ok(Has::No);
     }
-    let ids = mention_ids(&opened.organization, &delivery.id);
-    let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
-    if let Some(taken) = state
-        .store
-        .agent_input_taken(agent, &input)
-        .await
-        .map_err(unreadable)?
-    {
-        // What the conversation says comes first. A provider that took an
-        // input and ended without reading it is given it again under a second
-        // ID, and what the first try proved says nothing of that one (#3633).
-        if chat_unconfirmed(state, opened, agent, delivery).await? {
-            return Ok(Has::Unconfirmed);
+    let progress = match handed_to(state, opened, agent, delivery).await? {
+        HandedTo::Chat { taken } => {
+            // What the conversation says comes first. A provider that took
+            // an input and ended without reading it is given it again under
+            // a second ID, and what the first try proved says nothing of
+            // that one (#3633).
+            if chat_unconfirmed(state, opened, agent, delivery).await? {
+                return Ok(Has::Unconfirmed);
+            }
+            return Ok(Has::or_unconfirmed(taken, false));
         }
-        return Ok(Has::or_unconfirmed(taken, false));
-    }
-    let progress = state
-        .store
-        .orchestration_message_progress(&ids.interaction_id)
-        .await
-        .map_err(unreadable)?;
-    if progress.is_empty() {
-        // Typed into a terminal that has no inbox, which keeps no other
-        // record than a notice where nobody knows whether it arrived.
-        let (unconfirmed, _) = opened
-            .still_unconfirmed(vec![delivery.clone()])
-            .await
-            .map_err(personal_error)?;
-        if unconfirmed.is_empty() {
-            return Ok(Has::Yes);
+        HandedTo::Terminal => {
+            let (unconfirmed, _) = opened
+                .still_unconfirmed(vec![delivery.clone()])
+                .await
+                .map_err(personal_error)?;
+            if unconfirmed.is_empty() {
+                return Ok(Has::Yes);
+            }
+            // The notice stands for an attempt. One that is being typed, that
+            // its Host holds or that it let go for a known reason waits.
+            let ids = mention_ids(&opened.organization, &delivery.id);
+            let attempt = state.typed_messages.attempt(&ids.input_id);
+            let unconfirmed = attempt != Attempt::Typing
+                && attempt_reason(state, delivery, attempt).await == Some(UNCONFIRMED);
+            return Ok(Has::or_unconfirmed(false, unconfirmed));
         }
-        // The notice stands for an attempt. One that is being typed, that
-        // its Host holds or that it let go for a known reason waits.
-        let attempt = state.typed_messages.attempt(input.as_str());
-        let unconfirmed = attempt != Attempt::Typing
-            && attempt_reason(state, delivery, attempt).await == Some(UNCONFIRMED);
-        return Ok(Has::or_unconfirmed(false, unconfirmed));
-    }
+        HandedTo::Inbox(progress) => progress,
+    };
     let queues = state
         .store
         .agent_runtime_selection(agent)

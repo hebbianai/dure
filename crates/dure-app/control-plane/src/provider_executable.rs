@@ -105,7 +105,7 @@ pub(super) fn resolve_provider_executable(
     resolve_on_path(executable, std::env::var_os("PATH").as_deref())
 }
 
-fn resolve_on_path(
+pub(crate) fn resolve_on_path(
     executable: &str,
     path: Option<&OsStr>,
 ) -> Result<PathBuf, BackendDispatchError> {

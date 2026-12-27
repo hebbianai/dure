@@ -1256,6 +1256,35 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
     chat.state.phone_hub.shutdown().await;
 }
 
+/// `dure diagnostics` counts it (#2891). One the conversation holds already
+/// was not stopped, whatever a later try is told.
+#[tokio::test]
+async fn only_a_refused_input_that_never_got_through_is_written_down() {
+    let chat = Chat::idle().await;
+    let refused = async |id: &str| {
+        let mut body = chat.body(id, "Secret words");
+        body["interactionSessionId"] = json!("no-such-conversation");
+        let state = Arc::clone(&chat.state);
+        let answer = request_over_test_connection(state, DELIVER, CAPABILITY, body).await;
+        assert_eq!(answer["error"]["code"], "agent_conversation_not_found");
+    };
+    chat.delivered("m-1").await;
+    let conflict = chat.refused("m-1", "Something else").await;
+    assert_eq!(conflict, "agent_conversation_conflict");
+    refused("m-2").await;
+    refused("m-2").await;
+    let lines = super::refused_start_tests::written(&chat.state, 2).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert_eq!(line["operation"], "send");
+        assert_eq!(line["stage"], "delivery");
+        assert_eq!(line["reason"], "agent_conversation_not_found");
+    }
+    assert_eq!(lines[0]["link"], lines[1]["link"]);
+    let text = format!("{lines:?}");
+    assert!(!text.contains("Secret") && !text.contains("m-2"), "{text}");
+}
+
 #[tokio::test]
 async fn an_input_without_a_conversation_or_with_an_unusable_id_is_refused() {
     let chat = Chat::idle().await;

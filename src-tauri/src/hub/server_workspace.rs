@@ -32,6 +32,7 @@ use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
+use dure_team::host::feature::MESSAGES_REPLACE;
 use dure_team::host::{Answer, Command, Event, Query, Recent, Refusal, Reply, MAX_PAGE_ITEMS};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
@@ -162,8 +163,10 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
             Ok(json!({}))
         }
         PersonalOperation::Query => {
-            let query = reading(strictly(only(body, "query")?.clone())?)?;
-            Ok(json!({ "query": query }))
+            let mut asked: QueryAsked = strictly(body.clone())?;
+            knows_features(&asked.reads)?;
+            asked.query = reading(asked.query)?;
+            Ok(json!(asked))
         }
         PersonalOperation::Command => {
             let command: Command = strictly(only(body, "command")?.clone())?;
@@ -173,6 +176,7 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
         }
         PersonalOperation::Watch => {
             let mut asked: WatchAsked = strictly(body.clone())?;
+            knows_features(&asked.reads)?;
             asked.limit = asked.limit.min(MAX_PAGE_ITEMS);
             Ok(json!(asked))
         }
@@ -222,10 +226,31 @@ fn sent(operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> 
 }
 
 #[derive(Deserialize, Serialize)]
+struct QueryAsked {
+    query: Query,
+    /// What the window reads of a message beyond what every backend sends.
+    /// It names only what that server's status lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
 struct WatchAsked {
     limit: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cursor: Option<Cursor>,
+    /// As [`QueryAsked::reads`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reads: Vec<String>,
+}
+
+/// Refuses a feature of messages this build does not check in what comes back.
+fn knows_features(reads: &[String]) -> Result<(), TeamError> {
+    match reads {
+        [] => Ok(()),
+        [only] if only == MESSAGES_REPLACE => Ok(()),
+        _ => Err(TeamError::not_allowed()),
+    }
 }
 
 /// A step of sending a file of the person's. Its beginning names the
@@ -316,6 +341,7 @@ fn answers(command: &Command) -> bool {
             client_id: _,
             ask: None,
             answers,
+            replaces: None,
             signed,
         } => {
             thread.is_none()
@@ -969,6 +995,25 @@ mod tests {
         }
         let watch = sent(PersonalOperation::Watch, &json!({ "limit": 100 })).expect("it goes");
         assert_eq!(watch["limit"], MAX_PAGE_ITEMS);
+    }
+
+    /// A window names what it reads of a message (#4573), and gets it: a
+    /// feature this build does not know is one it could not check.
+    #[test]
+    fn newer_versions_are_asked_for_and_given() {
+        let mut query = timeline(50);
+        let mut watch = json!({ "limit": 50 });
+        for (operation, body) in [
+            (PersonalOperation::Query, &mut query),
+            (PersonalOperation::Watch, &mut watch),
+        ] {
+            body["reads"] = json!([MESSAGES_REPLACE]);
+            assert_eq!(sent(operation, body).as_ref(), Ok(&*body));
+            for unknown in [json!(["messages.other.v9"]), json!([MESSAGES_REPLACE, "x"])] {
+                body["reads"] = unknown;
+                refused(operation, body);
+            }
+        }
     }
 
     /// The transport reads an empty name as the default profile, and while the

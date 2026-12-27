@@ -573,6 +573,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -587,6 +588,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
+        compacting_since_ms: _,
         progress_unconfirmed: _,
         program_report: _,
         waits_for_lead: _,
@@ -616,6 +618,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -733,7 +736,7 @@ mod tests {
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
                 "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
-                "workingSinceMs": 42, "progressUnconfirmed": true, "programReport": "Running tests",
+                "workingSinceMs": 42, "compactingSinceMs": 84, "progressUnconfirmed": true, "programReport": "Running tests",
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
@@ -741,6 +744,7 @@ mod tests {
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();
         assert_eq!(shown["workingSinceMs"], 42);
+        assert_eq!(shown["compactingSinceMs"], 84);
         assert_eq!(shown["progressUnconfirmed"], true);
         assert_eq!(shown["programReport"], "Running tests");
         let mut seat = placement("Dure", "repo", 2);
@@ -961,6 +965,7 @@ mod tests {
         let mut seat = placement("Workspace", "dure", 0);
         seat.presentation = Some(SessionPresentation {
             settled_at_ms: Some(5),
+            stopped_at_ms: Some(6),
             ..SessionPresentation::default()
         });
         state.set(SidebarLayout {
@@ -990,6 +995,7 @@ mod tests {
             assert_eq!(shown.display_state.as_deref(), Some(state));
             assert_eq!(shown.resting_since_ms, Some(7));
             assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
+            assert_eq!(shown.stopped_at_ms, (!after_failure).then_some(6));
         }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),

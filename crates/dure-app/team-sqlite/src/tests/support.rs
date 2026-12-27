@@ -225,6 +225,7 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
         client_id: client("post", body),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }
@@ -686,6 +687,10 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 /// indexes go with the table they are on, after the local deadlines, offers and
 /// local use time and step 15's decisions are removed.
 pub(super) const UNDO_13: &str = "
+    DROP INDEX message_replaced;
+    DROP INDEX message_version;
+    ALTER TABLE message DROP COLUMN replaced_by;
+    ALTER TABLE message DROP COLUMN replaces;
     DROP INDEX untold_secret_cards;
     DROP INDEX waiting_secret_cards;
     ALTER TABLE message DROP COLUMN secret_wait;

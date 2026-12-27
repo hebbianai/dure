@@ -50,7 +50,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.worktreeRecreateFailed": "워크트리를 다시 만들지 못했어요. 다른 항목은 변경하지 않았습니다.",
 	"terminal.retiredPane.title": "이 pane은 은퇴한 legacy 터미널의 것입니다",
 	"terminal.retiredPane.body":
-		"legacy PTY 런타임이 hmux 세션으로 대체되어 이 세션에는 더 이상 연결할 수 없습니다. pane을 닫고 새 터미널을 여세요.",
+		"이전 터미널 런타임은 더 이상 지원되지 않아 이 세션에 연결할 수 없습니다. 창을 닫고 새 터미널을 여세요.",
 	"terminal.commandPane.openFailed": "명령 pane을 열지 못했습니다: {detail}",
 	"terminal.chrome.kill": "종료",
 	"terminal.largeView.open": "큰 창에서 열기",

@@ -105,9 +105,10 @@ function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement
 		item.failedStart ? providerGlyph(item.failedStart.providerId) : view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
 	);
 	const state = item.failedStart && item.failedStart.stage !== "folder_not_trusted" ? "error" : view && !item.waits ? workRowState(view) : undefined;
-	if (state && AGENT_STATUS_MARK[state].onGlyph) {
+	const markState = state === "waiting" && view?.compactingSinceMs !== undefined ? "working" : state;
+	if (markState && AGENT_STATUS_MARK[markState].onGlyph) {
 		// Where the row's words name the state, the mark is not named again.
-		const badge = agentDot(state, { decorative: namesState });
+		const badge = agentDot(markState, { decorative: namesState });
 		badge.classList.add("session-row__badge");
 		mark.append(badge);
 	}
@@ -202,9 +203,9 @@ function limitSaid(item: WorkItem, now: number): boolean {
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
  * can't be reached, where that changes what the person should expect; and
- * that its turn failed (#4550). Where the row's state words say why it stopped
- * or that it goes on by itself, they stand alone. Before those, that nobody
- * knows whether it has the person's message (#4301). */
+ * that its turn failed (#4550) or was stopped (#4436). Where the row's state
+ * words say why it stopped or that it goes on by itself, they stand alone.
+ * Before those, that nobody knows whether it has the person's message (#4301). */
 function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (deliveryUnconfirmed(item)) return { text: t("work.conversations.deliveryUnconfirmed") };
@@ -212,11 +213,12 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	const stop = workItemStop(item, now);
 	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
 	if (stop) return undefined;
-	if (item.view && workItemWorks(item)) {
-		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
-			return { working: workingWords(item.view), namesState: true };
+	if (item.view && (workItemWorks(item) || (!item.waits && item.view.compactingSinceMs !== undefined))) {
+		if (item.view.compactingSinceMs !== undefined || item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
+			return { working: workingWords(item.view, "list"), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}
+	if (item.stopped) return { text: t("work.row.stopped"), namesState: true };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
@@ -322,7 +324,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
 		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
 	}
-	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
+	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits || item.stopped) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;

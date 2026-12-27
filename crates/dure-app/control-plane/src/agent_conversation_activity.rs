@@ -45,8 +45,9 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
 /// waits on (`wait`), which a subscriber asks for among its required
 /// capabilities (#3475). Other subscribers get today's records.
 pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
-/// The wait form whose records also say when the open request began
-/// (`attentionSinceUnixMs`, #4149), asked for the same way.
+const COMPACTION_CAPABILITY: &str = "agent_conversation.activity.compaction.v1";
+/// The wait form whose records also say when the open request began, or the
+/// turn failed (`attentionSinceUnixMs`, #4149), asked for the same way.
 pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
 /// The longest code a `wait` carries; a longer one is no code the clients
 /// word.
@@ -90,11 +91,16 @@ pub(crate) struct AgentActivityV1 {
     /// or the failed turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) attention_id: Option<String>,
-    /// When the open request `attention_id` names began, in Unix
-    /// milliseconds. The feed sends it only in its since form, as it does
-    /// `reason_code` in its wait form.
+    /// When the open request `attention_id` names began, or the turn it names
+    /// failed (#4550), in Unix milliseconds. The feed sends it only in its
+    /// since form, as it does `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
+    /// Start on the computer running the agent. The backend omits it after
+    /// 45 minutes even if compaction continues. Readers clamp elapsed time
+    /// at zero and never order by this observation.
+    #[serde(skip)]
+    pub(crate) compacting_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
@@ -283,11 +289,33 @@ impl ActivityFeed {
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
-            let announced = if self.unread.is_empty() {
-                Some(self.notifications.recv().await)
+            // Only a visible compaction needs a deadline. Expire lost
+            // ends once, without asking any provider for a status update.
+            let now = unix_ms();
+            let expiry = compaction_delay(self.sent.values(), now);
+            if expiry == Some(Duration::ZERO) {
+                let mut changes = Vec::new();
+                for agent in self.sent.values_mut() {
+                    if agent
+                        .compacting_since_ms
+                        .is_some_and(|since| now.saturating_sub(since) >= MAX_COMPACTION_MS)
+                    {
+                        agent.compacting_since_ms = None;
+                        changes.push(agent.clone());
+                    }
+                }
+                return Ok(ActivityEvent::Changes {
+                    changes,
+                    removed: vec![],
+                });
+            }
+            let retry = (!self.unread.is_empty()).then_some(READ_AGAIN);
+            let announced = if let Some(delay) = expiry.into_iter().chain(retry).min() {
+                tokio::time::timeout(delay, self.notifications.recv())
+                    .await
+                    .ok()
             } else {
-                let announced = self.notifications.recv();
-                tokio::time::timeout(READ_AGAIN, announced).await.ok()
+                Some(self.notifications.recv().await)
             };
             match announced {
                 Some(Ok(notification)) => absorb(&mut changed, notification),
@@ -412,6 +440,25 @@ pub(crate) async fn observe(
         .map(Some)
 }
 
+const MAX_COMPACTION_MS: u64 = 45 * 60_000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn compaction_delay<'a>(
+    agents: impl Iterator<Item = &'a AgentActivityV1>,
+    now: u64,
+) -> Option<Duration> {
+    let since = agents.filter_map(|a| a.compacting_since_ms).min()?;
+    Some(Duration::from_millis(
+        MAX_COMPACTION_MS.saturating_sub(now.saturating_sub(since)),
+    ))
+}
+
 async fn activity(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
@@ -429,9 +476,15 @@ async fn activity(
         let outcome = ConversationOutcome::read(&page, runtimes);
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
-            (ConversationAttention::Error, None) => outcome
-                .latest_failure
-                .map(|failure| failure.as_str().to_owned()),
+            (ConversationAttention::Error, None) => {
+                attention_since_ms = page
+                    .latest_failure
+                    .as_ref()
+                    .and_then(|failure| u64::try_from(failure.created_at_ms).ok());
+                outcome
+                    .latest_failure
+                    .map(|failure| failure.as_str().to_owned())
+            }
             _ => {
                 attention_since_ms = page
                     .pending_requests
@@ -457,6 +510,15 @@ async fn activity(
         .await
         .map_err(unavailable)?
         .unwrap_or(0);
+    let compacting_since_ms = if working && attention == ConversationAttention::None {
+        runtimes
+            .for_stop(&binding)
+            .ok()
+            .and_then(|commands| commands.compacting_since_ms())
+            .filter(|since| unix_ms().saturating_sub(*since) < MAX_COMPACTION_MS)
+    } else {
+        None
+    };
     Ok(AgentActivityV1 {
         agent_id: binding.agent_id,
         interaction_session_id: binding.interaction_session_id,
@@ -469,6 +531,7 @@ async fn activity(
         },
         attention: attention.as_str(),
         attention_id,
+        compacting_since_ms,
         attention_since_ms,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
@@ -492,12 +555,15 @@ enum Form {
     Plain,
     Wait,
     Since,
+    Compaction,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(SINCE_CAPABILITY) {
+        if asks(COMPACTION_CAPABILITY) {
+            Self::Compaction
+        } else if asks(SINCE_CAPABILITY) {
             Self::Since
         } else if asks(WAIT_CAPABILITY) {
             Self::Wait
@@ -590,9 +656,14 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// failed, if one did. A record without it waits on nobody, so a reader
 /// drops the wait it had. A code that isn't a plain token is left out, and
 /// the kind still says the prompt waits. The since form also says when the
-/// open request began (#4149).
+/// open request began (#4149), or the turn failed (#4550).
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
+    if form >= Form::Compaction
+        && let Some(since) = agent.compacting_since_ms
+    {
+        record["compactingSinceUnixMs"] = json!(since);
+    }
     if form >= Form::Since
         && let Some(since) = agent.attention_since_ms
     {
@@ -634,6 +705,7 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
@@ -691,6 +763,7 @@ mod tests {
             attention: "error",
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
@@ -738,6 +811,7 @@ mod tests {
             attention: "error",
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
@@ -840,6 +914,7 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
@@ -860,8 +935,38 @@ mod tests {
             let told = record(&asking, less);
             assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
         }
+        let working = AgentActivityV1 {
+            activity: "working",
+            attention: "none",
+            attention_id: None,
+            attention_since_ms: None,
+            compacting_since_ms: Some(1234),
+            ..asking.clone()
+        };
+        assert_eq!(
+            record(
+                &working,
+                form(&["agent_conversation.activity.compaction.v1"])
+            )["compactingSinceUnixMs"],
+            1234
+        );
+        assert!(
+            record(&working, Form::Since)
+                .get("compactingSinceUnixMs")
+                .is_none()
+        );
+        assert_eq!(
+            compaction_delay([&working].into_iter(), 1234),
+            Some(Duration::from_secs(45 * 60))
+        );
+        let ordinary = AgentActivityV1 {
+            compacting_since_ms: None,
+            ..working.clone()
+        };
+        assert_eq!(compaction_delay([&ordinary].into_iter(), 1234), None);
         let settled = AgentActivityV1 {
             attention_since_ms: None,
+            compacting_since_ms: None,
             ..asking
         };
         let told = record(&settled, Form::Since);

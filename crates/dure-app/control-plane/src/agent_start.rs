@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dure_app::{
-    AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentSpawnJournalReceiptV1,
-    AgentSpawnJournalStateV1, AgentSpawnJournalStore, AgentSpawnPromptDigestV1,
-    AgentTurnEffectStateV1,
+    AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
+    AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, AgentTurnEffectStateV1,
+    ProviderAccountNameV1,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};
@@ -46,6 +47,11 @@ struct Start {
     name: Option<String>,
     #[serde(default)]
     prepare_only: bool,
+    /// The caller knows that nobody is at this start to answer its provider:
+    /// `dure run` in a script (`agent_spawn.unattended.v1`). Never recorded,
+    /// so a start that goes on once a person trusted its folder is theirs.
+    #[serde(default)]
+    unattended: bool,
     #[serde(flatten)]
     launch: Map<String, Value>,
 }
@@ -340,11 +346,17 @@ pub(crate) async fn start(
         "includePresentationProject".into(),
         json!(project.projection().id != agent_id.as_str()),
     );
+    // The phone knows only this computer's accounts, not which one the app has
+    // selected. A person who picks none there leaves the choice to Dure, also
+    // on a phone too old to show why: no account it showed is left.
+    if matches!(source, Source::Phone) && !cloud && !preview.contains_key("executionProfile") {
+        preview.insert("accountChoice".into(), json!("automatic"));
+    }
     let preview = Value::Object(preview);
     if resolved.owned && !cloud && preview["worktree"] != json!({"kind":"project_root"}) {
         return Err(invalid());
     }
-    let planned = crate::agent_spawn_preview::preview_agent_spawn_at(
+    let mut planned = crate::agent_spawn_preview::preview_agent_spawn_at(
         state,
         authority,
         &preview,
@@ -355,6 +367,9 @@ pub(crate) async fn start(
     let receipt: AgentSpawnJournalReceiptV1 = serde_json::from_value(planned["receipt"].clone())
         .map_err(|_| BackendDispatchError::from("agent_spawn_plan_invalid"))?;
     drop(names);
+    if matches!(source, Source::Phone) {
+        name_account(state, &receipt.plan.request, &mut planned).await;
+    }
     if incoming.prepare_only {
         let mut result = planned;
         result["place"] = place_projection(&receipt, project.root());
@@ -456,16 +471,60 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
-        Attendance::Recorded,
+        if incoming.unattended {
+            Attendance::Nobody
+        } else {
+            Attendance::Recorded
+        },
     )
     .await?;
     let mut result = applied;
     result["place"] = place_projection(&receipt, project.root());
     result["conversation"] = note_projection(note);
-    if let Some(project) = planned.get("presentationProject") {
-        result["presentationProject"] = project.clone();
+    for field in ["presentationProject", "accountNotice"] {
+        if let Some(value) = planned.get(field) {
+            result[field] = value.clone();
+        }
     }
     Ok(result)
+}
+
+/// The phone knows accounts only by the names its offer gave, so the notice of
+/// an account Dure chose carries that name. The start stands without one.
+async fn name_account(
+    state: &ServiceState,
+    request: &AgentSpawnPreviewRequestV1,
+    planned: &mut Value,
+) {
+    let AgentExecutionProfileV1::CredentialReference {
+        reference_id,
+        credential_generation,
+    } = &request.execution_profile
+    else {
+        return;
+    };
+    if planned["accountNotice"].is_null() {
+        return;
+    }
+    let names = state
+        .store
+        .provider_account_names(&request.provider_id)
+        .await
+        .unwrap_or_default();
+    let name = account_label(&names, reference_id, credential_generation.as_deref());
+    planned["accountNotice"]["name"] = json!(name);
+}
+
+/// What the phone calls an account: the name a person gave its login, or its ID.
+pub(crate) fn account_label<'a>(
+    names: &'a [ProviderAccountNameV1],
+    reference_id: &'a str,
+    credential_generation: Option<&str>,
+) -> &'a str {
+    names
+        .iter()
+        .find(|name| Some(name.credential_generation.as_str()) == credential_generation)
+        .map_or(reference_id, |name| name.name.as_str())
 }
 
 /// Only an agent on another computer sends a parent client, in any place.

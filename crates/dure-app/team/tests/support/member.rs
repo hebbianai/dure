@@ -749,6 +749,7 @@ impl Team {
             client_id: self.client_id(),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         self.run(author, &command)
