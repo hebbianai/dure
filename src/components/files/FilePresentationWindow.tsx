@@ -21,6 +21,7 @@ import { requestFileReveal } from "@/lib/files/fileReveal";
 import { fileDraftKey } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
 import { useDurableWindowClose } from "@/lib/workspace/window/useDurableWindowClose";
+import { secondaryTitleInset } from "@/lib/workspace/window/windowShellShape";
 
 const PRESENTATION_VIEWER_ID = "file-presentation";
 
@@ -87,7 +88,11 @@ export function FilePresentationWindowRoot() {
 				className="z-10 flex h-[var(--app-chrome-bar-height)] shrink-0 items-center gap-2 border-b border-border/60 bg-sidebar pr-3 text-sidebar-foreground select-none"
 				onMouseDown={windowChromeDragHandler()}
 			>
-				<span className="w-[82px] shrink-0" aria-hidden="true" />
+				<span
+					className="shrink-0"
+					style={{ width: secondaryTitleInset() }}
+					aria-hidden="true"
+				/>
 				{file ? (
 					<Titled title={file.path}>
 						<span className="min-w-0 truncate text-xs font-medium">

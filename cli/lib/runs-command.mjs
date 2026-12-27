@@ -271,9 +271,10 @@ Automatic account recovery is separate: see dure recovery --help; it is opt-in.
 
 Notify shows, or with a mode sets, which outcomes of a child Run reach the agent that
 started it: all (the default: each finished turn, request for input or approval, error,
-exit and stop), attention (all of those but finished turns) or none. A change applies from
-the child's next reading; an outcome held back reaches the parent if a later policy covers
-it while it is still the child's current one. Only a Run with a parent has a policy.
+exit and stop), attention (all of those but finished turns and the stop of a child that
+rests with nothing open) or none. A change applies from the child's next reading; an
+outcome held back reaches the parent if a later policy covers it while it is still the
+child's current one. Only a Run with a parent has a policy.
 Recovery shows, or with on or off sets, whether automatic account recovery may move
 the Agent to another account. off keeps it on its account, as dure run --no-recovery
 does at launch: at its usage limit it stays there, waiting for the limit to reset when

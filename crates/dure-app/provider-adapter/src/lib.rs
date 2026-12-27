@@ -14,6 +14,7 @@ mod fixture_executable;
 mod launch_features;
 pub mod managed_environment;
 mod managed_input;
+pub mod program_files;
 mod recorded_resume;
 
 pub use managed_input::ManagedInput;

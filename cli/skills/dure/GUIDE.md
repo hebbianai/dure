@@ -369,6 +369,7 @@ later with `dure runs notify CHILD MODE`
 
 - `all` (the default): every outcome.
 - `attention`: input, approval, error, exit and stop, but no finished turns.
+  The stop of a child that rests with nothing open is held back too.
 - `none`: nothing.
 
 `dure runs notify CHILD` with no mode shows the current one. A change applies

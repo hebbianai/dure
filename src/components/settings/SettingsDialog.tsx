@@ -10,6 +10,7 @@ import { SshHostsSection } from "./SshHostsSection";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AccountsPage } from "@/components/settings/AccountsPage";
 import { AgentToolingPage } from "@/components/settings/AgentToolingPage";
+import { PluginsSettingsSection } from "@/components/settings/PluginsSettingsSection";
 import { PrivacyPage } from "@/components/settings/PrivacyPage";
 import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
 import { MobileConnectivityPage } from "@/components/settings/MobileConnectivityPage";
@@ -346,6 +347,7 @@ export function SettingsDialog({
                   <CloudPushes />
                   {([
                     ["agentTooling", t("settings.agentTooling.title"), () => <AgentToolingPage />],
+                    ["plugins", t("common.plugin"), () => <PluginsSettingsSection />],
                     ["usage", t("settings.stats.title"), () => <><UsageIndicators /><StatsPage /></>],
                   ] as const).map(([id, title, body]) => (
                     <Disclosure key={id} label={title} data-section={id}
