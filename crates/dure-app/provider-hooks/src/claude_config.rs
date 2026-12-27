@@ -63,8 +63,21 @@ pub(crate) fn read(path: &Path, owner: Option<u32>) -> Document {
     }
 }
 
-fn is_absent(path: &Path) -> bool {
+pub(crate) fn is_absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
+pub(crate) fn owned_by(metadata: &fs::Metadata, owner: Option<u32>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        owner.is_none_or(|owner| metadata.uid() == owner)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (metadata, owner);
+        true
+    }
 }
 
 /// The JSON document at `path`, when it is a regular file of at most
@@ -75,15 +88,9 @@ fn read_owned_document(path: &Path, owner: Option<u32>) -> Option<Value> {
     if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
         return None;
     }
-    #[cfg(unix)]
-    if let Some(owner) = owner {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != owner {
-            return None;
-        }
+    if !owned_by(&metadata, owner) {
+        return None;
     }
-    #[cfg(not(unix))]
-    let _ = owner;
     let file = fs::File::open(path).ok()?;
     // What was opened is the file checked above, not a link put in its place
     // since.

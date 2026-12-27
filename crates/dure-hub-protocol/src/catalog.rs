@@ -227,6 +227,36 @@ pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
         .filter(|ms| (1..=8_640_000_000_000_000).contains(ms)))
 }
 
+/// An offer this build can't read is none, and costs the phone nothing else.
+fn known_model_offer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelOffer>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
+}
+
+/// The model an agent that a limit stopped can go on with
+/// (`SessionPresentation::go_on_with_model`). The desktop chooses it; the
+/// phone draws it and sends `stop` and `model` back as they are.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelOffer {
+    /// The provider's name for the group of models whose limit is used up.
+    pub group: String,
+    /// The stop it goes on from, opaque to the phone.
+    pub stop: String,
+    pub model: String,
+    /// What the provider calls `model`.
+    pub name: String,
+    /// The agent changes its model now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moving: bool,
+    /// What the last press came to: `unchanged` (the model stayed),
+    /// `unconfirmed` (nobody knows) or `untold` (it changed, and the message
+    /// to go on didn't reach the agent). A word, so a phone reads one a newer
+    /// desktop adds as `unconfirmed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
 /// Desktop-owned display observations. Kept out of the persisted placement
 /// cache; absence means the desktop has not observed that field.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -372,6 +402,18 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub limit_resets_at_ms: Option<u64>,
+    /// The model of another group, with room on the same login, that the
+    /// Agent can go on with while it stands on a limit of its model's group
+    /// (#4621). It doubles as the capability for
+    /// `AgentSetting::GoOnWithModel`. Absent while no group is known to have
+    /// room, with no desktop client to make the change, and from older
+    /// desktops; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_model_offer"
+    )]
+    pub go_on_with_model: Option<ModelOffer>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
     /// wakes it. Its state then says `exited`. Absent for one that ended or
@@ -1396,6 +1438,41 @@ mod tests {
                 r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
             ));
             assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_model_offer_is_optional_and_an_unreadable_one_leaves_the_row_readable() {
+        let offer = serde_json::json!({
+            "group": "Claude and GPT models", "stop": "turn-4",
+            "model": "gemini-4-neon", "name": "Gemini 4 Neon",
+        });
+        let read = |offer: &serde_json::Value| {
+            serde_json::from_value::<SessionPresentation>(serde_json::json!({
+                "displayState": "error", "goOnWithModel": offer,
+            }))
+            .expect("the row reads")
+        };
+        let row = read(&offer);
+        let told = row.go_on_with_model.as_ref().expect("an offer");
+        assert_eq!((told.moving, told.failed.as_deref()), (false, None));
+        assert_eq!(serde_json::to_value(&row).unwrap()["goOnWithModel"], offer);
+
+        let mut pressed = offer.clone();
+        pressed["moving"] = true.into();
+        pressed["failed"] = "a_later_word".into();
+        let row = read(&pressed);
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["goOnWithModel"],
+            pressed
+        );
+
+        let mut unnamed = offer;
+        unnamed.as_object_mut().unwrap().remove("model");
+        for odd in [serde_json::Value::Null, 7.into(), unnamed] {
+            let row = read(&odd);
+            assert_eq!(row.display_state.as_deref(), Some("error"));
+            assert_eq!(row.go_on_with_model, None, "{odd}");
         }
     }
 

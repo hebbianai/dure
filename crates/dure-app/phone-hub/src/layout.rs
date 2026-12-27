@@ -569,6 +569,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.continues_at_ms = None;
     shown.recovery_fault = None;
     shown.limit_resets_at_ms = None;
+    shown.go_on_with_model = None;
     shown.resting_since_ms = None;
     shown.working_since_ms = None;
     shown.compacting_since_ms = None;
@@ -621,6 +622,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         continues_at_ms: _,
         recovery_fault: _,
         limit_resets_at_ms: _,
+        go_on_with_model: _,
         resting_since_ms: _,
         // The turn may finish while the screen is gone. Never keep its clock or report.
         working_since_ms: _,
@@ -779,6 +781,7 @@ mod tests {
                 "restingSinceMs": 9, "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "atLimit": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
+                "goOnWithModel": { "group": "Claude", "stop": "turn-4", "model": "neon", "name": "Neon" },
             }))
             .expect("every field reads");
         let shown = serde_json::to_value(&live).unwrap();

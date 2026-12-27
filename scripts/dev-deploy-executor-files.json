@@ -101,6 +101,7 @@
   "cli/lib/local-backend-error.mjs",
   "cli/lib/backend-records.mjs",
   "cli/lib/run-startup-gate.mjs",
+  "cli/lib/contracts/account-preparation-check.mjs",
   "cli/lib/contracts/agent-login-failures.mjs",
   "cli/lib/dure-command-line.mjs",
   "cli/lib/owner-record.mjs",

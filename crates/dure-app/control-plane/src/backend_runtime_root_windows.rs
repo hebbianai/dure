@@ -17,6 +17,17 @@ use super::{ControlPlaneError, private_record};
 const NAMES_FILE: &str = "local-names";
 const NAME_DIGEST_HEX: usize = 32;
 
+/// The pipe `name` of the runtime `directory` below an address root, which
+/// nobody but this account knows. The pipe's own name doesn't show it.
+pub(crate) fn endpoint_in(address_root: &Path, directory: &str, name: &str) -> PathBuf {
+    let mut digest = Sha256::new_with_prefix(address_root.as_os_str().as_encoded_bytes());
+    for part in [directory, name] {
+        digest.update([0]);
+        digest.update(part.as_bytes());
+    }
+    pipe_named(digest)
+}
+
 fn pipe_named(digest: Sha256) -> PathBuf {
     let digest = format!("{:x}", digest.finalize());
     format!("{BACKEND_PIPES}{}", &digest[..NAME_DIGEST_HEX]).into()

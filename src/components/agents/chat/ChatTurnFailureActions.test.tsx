@@ -14,7 +14,9 @@ import { useGoOn } from "@/components/agents/chat/useGoOn";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import { noteLoginSignedIn } from "@/lib/agents/loginIdentity";
 import { currentLang, t } from "@/lib/i18n";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
@@ -27,6 +29,12 @@ const mocks = vi.hoisted(() => ({
 	checkForAppUpdatesInSettings: vi.fn(),
 	openExternalUrl: vi.fn(async () => {}),
 	writeFirst: vi.fn(async () => ({ taken: true })),
+	readCloudStep: vi.fn(),
+}));
+
+vi.mock("@/lib/work/cloudPlace", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/work/cloudPlace")>()),
+	readCloudStep: mocks.readCloudStep,
 }));
 
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: mocks.writeFirst }));
@@ -776,6 +784,175 @@ describe("a failed turn's actions", () => {
 				t("common.retry"),
 				t("agents.chat.cloudQuestion.notNow"),
 			]);
+		});
+
+		describe("once its button was pressed", () => {
+			const mine = { id: "asenvcfg_mine", name: "Mine" };
+			const other = { id: "asenvcfg_other", name: "Other" };
+			const old = { id: "asenvcfg_old", name: "Old" };
+			const agent = { id: "agent-1", provider: "codex", projectId: "project-1" } as Agent;
+			let turns = 0;
+			const asked = (value = environment()) => {
+				// A failed turn of its own: what Dure waits for is kept by it.
+				const itemId = `cloud-step-${++turns}`;
+				value.page!.rows[value.page!.rows.length - 1]!.item.itemId = itemId;
+				value.page!.latestFailure = { ...value.page!.latestFailure!, itemId };
+				value.page!.binding = {
+					...value.page!.binding,
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "work",
+						credential_generation: "1",
+					},
+				};
+				return { ...value, draftIdentity: { ...value.draftIdentity, agentId: agent.id } };
+			};
+			const published = (...catalog: { id: string; name: string }[]) =>
+				mocks.readCloudStep.mockResolvedValue({ catalog, environmentId: mine.id });
+			const press = async (name: string) => {
+				await act(async () => void fireEvent.click(button(name)!));
+			};
+			const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+			const says = (key: string, vars?: Record<string, string>) =>
+				screen.queryByText(t(key, vars)) !== null;
+
+			beforeEach(() => {
+				vi.useFakeTimers({ now: 1_800_000_000_000 });
+				mocks.readCloudStep.mockReset();
+				useStore.setState({ agents: [agent] });
+			});
+			afterEach(() => {
+				cleanup();
+				vi.useRealTimers();
+			});
+
+			it("looks for nothing before the press, then sends the message once the environment is published", async () => {
+				published(old);
+				const value = asked();
+				const { rerender } = render(<AgentChatSurface session={value} />);
+				await pass(60_000);
+				expect(mocks.readCloudStep).not.toHaveBeenCalled();
+
+				await press(t("agents.chat.cloudStep.setUp"));
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+				await pass(15_000);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+
+				published(old, mine);
+				await act(async () => void window.dispatchEvent(new Event("focus")));
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+				rerender(
+					<AgentChatSurface session={{ ...value, resentFailureItemId: value.page!.latestFailure!.itemId }} />,
+				);
+				expect(says("agents.chat.cloudStep.sent")).toBe(true);
+				await pass(60_000);
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+
+				// The send failed: the question is there again, and nothing sends by itself.
+				rerender(<AgentChatSurface session={value} />);
+				expect(says("agents.chat.cloudStep.environment")).toBe(true);
+				await pass(60_000);
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+			});
+
+			it("doesn't send for an environment the cloud refused already", async () => {
+				published(mine);
+				const value = asked();
+				render(<AgentChatSurface session={value} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				await pass(60_000);
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+			});
+
+			it("names another environment that was published, and opens New with it", async () => {
+				published(old);
+				const value = asked();
+				render(<AgentChatSurface session={value} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				published(old, other);
+				await pass(15_000);
+				expect(says("agents.chat.cloudStep.other", { name: "Other" })).toBe(true);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+				await press(t("agents.chat.cloudStep.newAgent", { name: "Other" }));
+				expect(useWorkNewStore.getState()).toMatchObject({
+					open: true,
+					choices: {
+						projectId: "project-1",
+						provider: "codex",
+						accountId: "work",
+						hostId: null,
+						cloud: { kind: "cloud", environmentId: other.id },
+					},
+				});
+			});
+
+			it("stops after ten minutes, and at Not now", async () => {
+				published(old);
+				const value = asked();
+				render(<AgentChatSurface session={value} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				await pass(10 * 60_000);
+				expect(says("agents.chat.cloudStep.environment")).toBe(true);
+				await press(t("agents.chat.cloudStep.setUp"));
+				await press(t("agents.chat.cloudQuestion.notNow"));
+				published(old, mine);
+				await pass(60_000);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+			});
+
+			it("waits for the agent's own environment after another one was named", async () => {
+				published(old);
+				const value = asked();
+				render(<AgentChatSurface session={value} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				published(old, other);
+				await pass(15_000);
+				await press(t("agents.chat.cloudStep.setUp"));
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+				published(old, other, mine);
+				await pass(15_000);
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+			});
+
+			it("says that it waits only once it knows what was published before", async () => {
+				mocks.readCloudStep.mockRejectedValue(new Error("offline"));
+				render(<AgentChatSurface session={asked()} />);
+				await press(t("agents.chat.cloudStep.setUp"));
+				expect(says("agents.chat.cloudStep.environment")).toBe(true);
+				published(old);
+				await pass(15_000);
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+			});
+
+			it("sends nothing in a Chat that opens again after the ten minutes", async () => {
+				const value = asked(cloudSession("cloud_sign_in", "authentication_failed", "Fallback"));
+				const recovery = recoveryHandlers();
+				const { unmount } = render(<AgentChatSurface session={value} recovery={recovery} />);
+				await press(recovery.signIn!.label);
+				unmount();
+				act(() => noteLoginSignedIn({ provider: "codex" }));
+				await pass(10 * 60_000);
+				render(<AgentChatSurface session={value} recovery={recovery} />);
+				await pass(1_000);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+				expect(says("agents.chat.cloudStep.signIn")).toBe(true);
+			});
+
+			it("sends the message once the sign-in worked, not for an earlier one", async () => {
+				noteLoginSignedIn({ provider: "codex" });
+				await pass(1_000);
+				const value = asked(cloudSession("cloud_sign_in", "authentication_failed", "Fallback"));
+				const recovery = recoveryHandlers();
+				render(<AgentChatSurface session={value} recovery={recovery} />);
+				await press(recovery.signIn!.label);
+				expect(says("agents.chat.cloudStep.waiting")).toBe(true);
+				await pass(60_000);
+				expect(value.resendFailedTurn).not.toHaveBeenCalled();
+				act(() => noteLoginSignedIn({ provider: "codex" }));
+				expect(value.resendFailedTurn).toHaveBeenCalledOnce();
+				expect(mocks.readCloudStep).not.toHaveBeenCalled();
+			});
 		});
 
 		it("say only what failed once the cloud has the task", () => {

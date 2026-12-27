@@ -162,7 +162,7 @@ fn sole_login(logins: &[Value]) -> bool {
         .filter(|entry| {
             !matches!(
                 entry["reason"].as_str(),
-                Some("signed_out" | "not_installed")
+                Some("signed_out" | "not_installed" | "first_setup_open")
             )
         })
         .count()
@@ -201,6 +201,15 @@ async fn check(
     let unsupported = || json!({"reason":"unsupported"});
     if profile.reference_id().is_some() && account.is_none() {
         return Err(unconfirmed());
+    }
+    // In a terminal the task would wait behind the provider's own questions.
+    if candidate.settings.interaction_preference.is_some()
+        && state
+            .credential_profiles
+            .first_setup_open(provider, profile)
+            .await
+    {
+        return Err(json!({"reason":"first_setup_open"}));
     }
     let login = state
         .credential_profiles
@@ -630,16 +639,20 @@ mod tests {
     use super::*;
     use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
 
-    #[tokio::test]
-    async fn provider_choice_deadline_after_folder_checks_leaves_an_ordinary_login_inconclusive() {
+    /// The fixture's own home, where no check may run a provider program.
+    async fn without_programs() -> (tempfile::TempDir, ServiceState) {
         use crate::provider_credential_profile::{
             ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
             ProviderCredentialProfileRegistry,
         };
         use std::sync::Arc;
 
-        struct NoProgram;
+        struct NoProgram(std::path::PathBuf);
         impl ProviderCredentialProfileLaunchPreparer for NoProgram {
+            fn platform_home(&self) -> Option<&std::path::Path> {
+                Some(&self.0)
+            }
+
             fn prepare(
                 &self,
                 _: &ProviderIdV1,
@@ -666,16 +679,59 @@ mod tests {
             Arc::new(ProviderCredentialProfileRegistry::with_launch_preparer(
                 root.path().to_path_buf(),
                 state.store.clone(),
-                Arc::new(NoProgram),
+                Arc::new(NoProgram(root.path().to_path_buf())),
             ));
-        let mut candidate = Candidate {
-            provider_id: ProviderIdV1::new("codex").unwrap(),
+        (root, state)
+    }
+
+    fn default_login(provider: &str, settings: Value) -> Candidate {
+        Candidate {
+            provider_id: ProviderIdV1::new(provider).unwrap(),
             execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            settings: serde_json::from_value(json!({
-                "schemaVersion":1, "interactionPreference":"native_cli"
-            }))
-            .unwrap(),
+            settings: serde_json::from_value(settings).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_choice_leaves_out_a_terminal_login_whose_first_setup_is_open() {
+        let (root, state) = without_programs().await;
+        let cache = root.path().join(".gemini/antigravity-cli/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let answered = |done: bool| {
+            std::fs::write(
+                cache.join("onboarding.json"),
+                json!({"onboardingComplete":done}).to_string(),
+            )
+            .unwrap();
         };
+        let reason = async |settings: Value| {
+            let mut candidate = default_login("antigravity", settings);
+            check(&state, &mut candidate, None, 200, Instant::now())
+                .await
+                .unwrap_err()
+        };
+        let terminal = || json!({"schemaVersion":1, "interactionPreference":"native_cli"});
+        answered(false);
+        let open = reason(terminal()).await;
+        assert_eq!(open["reason"], "first_setup_open");
+        // It can't take the task, so the other login is the only one.
+        assert!(sole_login(&[open, json!({"reason":"unknown"})]));
+        // A Chat needs no setup, and a finished one no longer matters.
+        assert_eq!(
+            reason(json!({"schemaVersion":1})).await["reason"],
+            "unconfirmed"
+        );
+        answered(true);
+        assert_eq!(reason(terminal()).await["reason"], "unconfirmed");
+    }
+
+    #[tokio::test]
+    async fn provider_choice_deadline_after_folder_checks_leaves_an_ordinary_login_inconclusive() {
+        let (_root, state) = without_programs().await;
+        let mut candidate = default_login(
+            "codex",
+            json!({"schemaVersion":1, "interactionPreference":"native_cli"}),
+        );
         let (room, notice) = check(&state, &mut candidate, None, 200, Instant::now())
             .await
             .unwrap();
