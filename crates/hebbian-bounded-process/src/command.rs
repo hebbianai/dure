@@ -21,6 +21,7 @@ pub struct CommandSpec {
     capture_stderr: bool,
     output_limit_action: OutputLimitAction,
     background: bool,
+    leaves_a_service: bool,
 }
 
 impl fmt::Debug for CommandSpec {
@@ -41,6 +42,7 @@ impl fmt::Debug for CommandSpec {
             .field("capture_stderr", &self.capture_stderr)
             .field("output_limit_action", &self.output_limit_action)
             .field("background", &self.background)
+            .field("leaves_a_service", &self.leaves_a_service)
             .finish()
     }
 }
@@ -58,6 +60,7 @@ impl CommandSpec {
             capture_stderr: false,
             output_limit_action: OutputLimitAction::CloseStream,
             background: false,
+            leaves_a_service: false,
         }
     }
 
@@ -122,6 +125,20 @@ impl CommandSpec {
     pub fn background_priority(&mut self, background: bool) -> &mut Self {
         self.background = background;
         self
+    }
+
+    /// The command may start a service that stays when it ends normally. On
+    /// Unix such a service leaves the process group. Windows has no way for it
+    /// to leave this command's Job by itself, so there everything the command
+    /// started stays. A command that is stopped takes all of it along.
+    pub fn leaves_a_service(&mut self, leaves: bool) -> &mut Self {
+        self.leaves_a_service = leaves;
+        self
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn may_leave_a_service(&self) -> bool {
+        self.leaves_a_service
     }
 
     pub(crate) fn runs_in_background(&self) -> bool {

@@ -1811,6 +1811,7 @@ dependencies = [
 name = "dure-provider-adapter"
 version = "0.1.0"
 dependencies = [
+ "dunce",
  "dure-app",
  "hmux-runtime-contract",
  "hmux-session-protocol",

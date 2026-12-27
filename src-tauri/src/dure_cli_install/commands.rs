@@ -11,7 +11,18 @@ pub(super) fn startup_bundle(channel: &str, resource_dir: &Path) -> Option<PathB
         return None;
     }
     let bundle = resource_dir.join("resources/dure-cli/current");
+    if cfg!(windows) {
+        return only_version(&resource_dir.join("resources").join("dure-cli").join("versions"));
+    }
     (cfg!(target_os = "macos") || (cfg!(target_os = "linux") && bundle.exists())).then_some(bundle)
+}
+
+/// An installer for Windows can't carry the `current` link, so there the one
+/// version it holds is found by itself.
+fn only_version(versions: &Path) -> Option<PathBuf> {
+    let mut entries = std::fs::read_dir(versions).ok()?;
+    let version = entries.next()?.ok()?.path();
+    entries.next().is_none().then_some(version)
 }
 
 pub(crate) fn resolve_channel_dure_payload(
@@ -19,7 +30,10 @@ pub(crate) fn resolve_channel_dure_payload(
     home: &Path,
 ) -> Result<Option<PathBuf>, String> {
     let install_root = channel_install_root(channel, home);
-    let command = install_root.join("current").join("bin").join("dure");
+    let command = install_root
+        .join("current")
+        .join("bin")
+        .join(format!("dure{}", std::env::consts::EXE_SUFFIX));
     let Some(canonical_root) = canonicalize_optional(&install_root, "Dure CLI install root")?
     else {
         return Ok(None);

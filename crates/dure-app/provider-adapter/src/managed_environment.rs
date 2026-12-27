@@ -161,10 +161,23 @@ pub fn managed_launch_program(command: &[String]) -> Option<&str> {
 /// `current` maps to another one, rebuilt with that directory and otherwise
 /// unchanged. `None` when the launch has no directory in that layer, or
 /// `current` keeps it.
-pub fn unix_managed_launch_with_command_directory(
+pub fn managed_launch_with_command_directory(
     command: &[String],
     current: impl FnOnce(&Path) -> Option<PathBuf>,
 ) -> Option<Vec<String>> {
+    if let [launcher, name, launch @ ..] = command
+        && name == WINDOWS_LAUNCH_COMMAND
+        && let Some(launch) = WindowsLaunch::parse(launch)
+    {
+        let recorded = launch.command_directory?;
+        let directory = current(Path::new(recorded))?;
+        let directory = directory.to_str().filter(|current| *current != recorded)?;
+        let mut refreshed =
+            windows_managed_launch_prefix(launcher, launch.channel, Some(directory));
+        refreshed.push(launch.program.to_owned());
+        refreshed.extend_from_slice(launch.arguments);
+        return Some(refreshed);
+    }
     let (recorded, rest) = strip_wrapper_layer(command, |script| script == COMMAND_PATH_SCRIPT)
         .filter(|(directory, _)| !directory.is_empty())?;
     let directory = current(Path::new(recorded))?
@@ -288,7 +301,7 @@ mod tests {
         let mut recorded =
             unix_managed_launch_prefix("stable", Some(Path::new("/cli/versions/0.2.70/commands")));
         recorded.extend(strings(&["/opt/provider", "--resume", "id"]));
-        let refreshed = unix_managed_launch_with_command_directory(&recorded, |directory| {
+        let refreshed = managed_launch_with_command_directory(&recorded, |directory| {
             assert_eq!(directory, Path::new("/cli/versions/0.2.70/commands"));
             Some(PathBuf::from("/cli/bin"))
         })
@@ -306,11 +319,11 @@ mod tests {
         recorded.push("/opt/provider".into());
         let unchanged = |directory: &Path| Some(directory.to_path_buf());
         assert_eq!(
-            unix_managed_launch_with_command_directory(&recorded, unchanged),
+            managed_launch_with_command_directory(&recorded, unchanged),
             None
         );
         assert_eq!(
-            unix_managed_launch_with_command_directory(&recorded, |_| None),
+            managed_launch_with_command_directory(&recorded, |_| None),
             None
         );
         // No directory recorded, or no PATH layer at all: nothing to map.
@@ -320,7 +333,7 @@ mod tests {
         environment_only.push("/opt/provider".into());
         for command in [without_directory, environment_only] {
             assert_eq!(
-                unix_managed_launch_with_command_directory(&command, |_| {
+                managed_launch_with_command_directory(&command, |_| {
                     panic!("a launch without a recorded directory has nothing to map")
                 }),
                 None

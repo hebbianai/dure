@@ -19,14 +19,26 @@ use tokio::signal::windows::{ctrl_break, ctrl_c};
 pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
     let launch = WindowsLaunch::parse(arguments)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
-    let mut command = command(&launch)?;
-    // Ctrl+C reaches every program of the console, and is the agent's to
-    // answer. While someone listens for it, it doesn't end this process, and
-    // the agent doesn't inherit that.
-    let _left_to_the_agent = (ctrl_c()?, ctrl_break()?);
-    let status = command
-        .status()
-        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", launch.program)))?;
+    run_in_this_console(&mut command(&launch)?)
+}
+
+/// Runs `command` to its end as if it were this process, in the same console,
+/// and returns its exit code.
+///
+/// # Errors
+///
+/// The program doesn't start.
+pub fn run_in_this_console(command: &mut Command) -> io::Result<i32> {
+    // Ctrl+C reaches every program of the console, and is the
+    // program's to answer. While someone listens for it, it doesn't end this process, and
+    // the program doesn't inherit that.
+    let _left_to_the_program = (ctrl_c()?, ctrl_break()?);
+    let status = command.status().map_err(|error| {
+        io::Error::new(error.kind(), {
+            let program = command.get_program().to_string_lossy();
+            format!("{program}: {error}")
+        })
+    })?;
     Ok(status.code().unwrap_or(1))
 }
 

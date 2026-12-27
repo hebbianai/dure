@@ -119,6 +119,8 @@ mod launch_failures;
 mod limit_stop;
 mod listed_sign_ins;
 // Claude reads the error output of a hook.
+#[cfg(windows)]
+pub mod cli_command;
 #[allow(clippy::print_stderr)]
 pub mod managed_claude_hook;
 pub mod managed_conversation_identity;

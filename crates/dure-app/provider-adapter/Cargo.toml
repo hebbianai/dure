@@ -8,6 +8,7 @@ publish = false
 description = "Reviewed native coding-agent CLI launch adapters for Dure"
 
 [dependencies]
+dunce = "1.0.5"
 dure-app = { path = ".." }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }

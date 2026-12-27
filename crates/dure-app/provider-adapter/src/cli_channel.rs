@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::managed_environment::unix_managed_launch_with_command_directory;
+use crate::managed_environment::managed_launch_with_command_directory;
 
 /// A version's directory of user-facing commands, beside the `bin` directory
 /// that holds its executables. That `bin` also holds the version's private
@@ -17,6 +17,12 @@ use crate::managed_environment::unix_managed_launch_with_command_directory;
 /// toolchain, and package managers that derive a global prefix from `node`
 /// would then write into the immutable version.
 const AGENT_COMMAND_DIRECTORY: &str = "commands";
+
+/// The file name of the command.
+#[cfg(not(windows))]
+const COMMAND: &str = "dure";
+#[cfg(windows)]
+const COMMAND: &str = "dure.exe";
 
 /// The directories of a version that earlier launches put on PATH and a
 /// recorded recipe may still name: its command directory, and before that
@@ -37,7 +43,7 @@ pub fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
         return Some(command.directory);
     }
     let directory = executable.parent()?.parent()?.join(AGENT_COMMAND_DIRECTORY);
-    directory.join("dure").is_file().then_some(directory)
+    directory.join(COMMAND).is_file().then_some(directory)
 }
 
 /// A recorded managed launch with its `dure` PATH layer recomputed by
@@ -49,7 +55,7 @@ pub fn agent_command_directory(executable: &Path) -> Option<PathBuf> {
 /// the rule, names another directory, or its install has no channel command:
 /// such a launch is replayed as recorded.
 pub fn current_managed_launch(recorded: &[String]) -> Option<Vec<String>> {
-    unix_managed_launch_with_command_directory(recorded, |directory| {
+    managed_launch_with_command_directory(recorded, |directory| {
         let name = directory.file_name()?.to_str()?;
         if !RECORDED_VERSION_DIRECTORIES.contains(&name) {
             return None;
@@ -72,7 +78,8 @@ pub struct DureChannelCommand {
 }
 
 /// The command directory of the channel installed at `install_root`, when its
-/// `bin/dure` resolves to the channel's own launcher. `None` when the install
+/// `bin/dure` resolves to the channel's own launcher. On Windows `bin/dure.exe`
+/// is a program of its own that starts the launcher beside it. `None` when the install
 /// has no such command yet; an error when a link escapes the install or
 /// bypasses the launcher, which a caller must never follow.
 pub fn channel_dure_command(install_root: &Path) -> Result<Option<DureChannelCommand>, String> {
@@ -96,11 +103,16 @@ pub fn channel_dure_command(install_root: &Path) -> Result<Option<DureChannelCom
         return Err("Dure CLI launcher escaped its channel install".to_string());
     }
     let Some(executable) =
-        canonicalize_optional(&canonical_directory.join("dure"), "Dure CLI command")?
+        canonicalize_optional(&canonical_directory.join(COMMAND), "Dure CLI command")?
     else {
         return Ok(None);
     };
-    if executable != canonical_launcher {
+    let own = if cfg!(windows) {
+        canonical_directory.join(COMMAND)
+    } else {
+        canonical_launcher
+    };
+    if executable != own {
         return Err("Dure CLI command bypassed its verified channel launcher".to_string());
     }
     require_executable_file(&executable, "channel-pinned Dure launcher")?;
@@ -113,7 +125,7 @@ pub fn channel_dure_command(install_root: &Path) -> Result<Option<DureChannelCom
 /// The channel install an installed executable belongs to, read from its real
 /// path `<install root>/versions/<version>/bin/<executable>`.
 fn versioned_install_root(executable: &Path) -> Option<PathBuf> {
-    let executable = executable.canonicalize().ok()?;
+    let executable = dunce::canonicalize(executable).ok()?;
     install_root_of_version(executable.parent()?.parent()?)
 }
 
@@ -127,7 +139,7 @@ fn install_root_of_version(version: &Path) -> Option<PathBuf> {
 }
 
 fn canonicalize_optional(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
-    match path.canonicalize() {
+    match dunce::canonicalize(path) {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("resolve {label} failed: {error}")),

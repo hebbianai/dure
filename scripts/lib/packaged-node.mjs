@@ -7,6 +7,8 @@ const LINUX_SYSTEM_LIBRARY =
 const MACOS_SYSTEM_LIBRARY = /^\/(?:usr\/lib|System\/Library)\//;
 
 function linkageProblem(execPath, platform, run) {
+  // Node for Windows comes in one build, which links only what Windows has.
+  if (platform === "win32") return null;
   if (platform === "darwin") {
     const foreign = run("/usr/bin/otool", ["-L", execPath], { encoding: "utf8" })
       .split("\n")

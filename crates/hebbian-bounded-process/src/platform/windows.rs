@@ -36,7 +36,11 @@ pub(crate) fn spawn(
 ) -> Result<impl SupervisedProcess + Send, CommandFailure> {
     let job = WindowsJob::create(None).map_err(|_| CommandFailure::Spawn)?;
     let spawned = spawn_suspended(specification)?;
-    complete_handoff(OwnedWindowsProcess::new(spawned, job))
+    complete_handoff(OwnedWindowsProcess::new(
+        spawned,
+        job,
+        specification.may_leave_a_service(),
+    ))
 }
 
 trait SuspendedLaunch {
@@ -215,19 +219,21 @@ struct OwnedWindowsProcess {
     stdout: Option<File>,
     stderr: Option<File>,
     job: WindowsJob,
+    leaves_a_service: bool,
     assigned: bool,
     status: Option<ExitStatus>,
     finished: bool,
 }
 
 impl OwnedWindowsProcess {
-    fn new(spawned: SpawnedProcess, job: WindowsJob) -> Self {
+    fn new(spawned: SpawnedProcess, job: WindowsJob, leaves_a_service: bool) -> Self {
         Self {
             process: spawned.process,
             primary_thread: Some(spawned.primary_thread),
             stdout: Some(spawned.stdout),
             stderr: spawned.stderr,
             job,
+            leaves_a_service,
             assigned: false,
             status: None,
             finished: false,
@@ -370,9 +376,12 @@ impl SupervisedProcess for OwnedWindowsProcess {
     }
 
     fn finish(&mut self) -> Result<ExitStatus, CommandFailure> {
-        self.job
-            .terminate(JOB_TERMINATION_EXIT_CODE)
-            .map_err(|_| CommandFailure::Cleanup)?;
+        if self.leaves_a_service {
+            self.job.release()
+        } else {
+            self.job.terminate(JOB_TERMINATION_EXIT_CODE)
+        }
+        .map_err(|_| CommandFailure::Cleanup)?;
         self.finished = true;
         self.status.ok_or(CommandFailure::ProcessWait)
     }

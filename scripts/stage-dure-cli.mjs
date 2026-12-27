@@ -23,10 +23,11 @@ const untrackedPayload = execFileSync("git", [
 if (untrackedPayload.trim()) throw new Error("Dure packaging requires tracked payload sources");
 const host = execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)?.[1];
 const target = process.env.CARGO_BUILD_TARGET || host;
-const nativeTargets = { darwin: /-apple-darwin$/, linux: /^(?:x86_64|aarch64)-unknown-linux-gnu$/ };
+const nativeTargets = { darwin: /-apple-darwin$/, linux: /^(?:x86_64|aarch64)-unknown-linux-gnu$/, win32: /^x86_64-pc-windows-msvc$/ };
 if (!nativeTargets[process.platform]?.test(target) || target !== host) {
-  throw new Error("packaged Dure CLI staging requires a native macOS or Linux (x86_64, aarch64) target");
+  throw new Error("packaged Dure CLI staging requires a native macOS, Linux (x86_64, aarch64) or Windows (x86_64) target");
 }
+const suffix = process.platform === "win32" ? ".exe" : "";
 const nodeProblem = packagedNodeProblem(root);
 if (nodeProblem) throw new Error(nodeProblem);
 const resources = join(root, "src-tauri", "resources");
@@ -50,8 +51,8 @@ try {
       ...environment,
       DURE_APP_CHANNEL: "stable",
       DURE_CLI_SOURCE_REVISION: revision,
-      DURE_HMUX_BIN: join(root, "src-tauri", "binaries", `hmux-${target}`),
-      DURE_HMUX_RUNTIME_BIN: join(root, "src-tauri", "binaries", `hmux-runtime-${target}`),
+      DURE_HMUX_BIN: join(root, "src-tauri", "binaries", `hmux-${target}${suffix}`),
+      DURE_HMUX_RUNTIME_BIN: join(root, "src-tauri", "binaries", `hmux-runtime-${target}${suffix}`),
       DURE_HMUX_BUILD_ID: `release-${revision}`,
     },
   });

@@ -24,6 +24,14 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { validateControlPlaneBundleIdentity } from "./control-plane-contract.mjs";
 import { buildSequence, executableBits, parseMetadata } from "./dure-cli-channel-launcher.mjs";
+import {
+  installProgram,
+  moveInstalled,
+  pointAtFolder,
+  programName,
+  restoreFolderPointer,
+  WINDOWS,
+} from "./installed-paths.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { validateOrchestrationPayloadIdentity } from "./orchestration-integration.mjs";
 import {
@@ -33,13 +41,16 @@ import {
 
 const COMMAND = "dure";
 const COMMAND_SCRIPT = `${COMMAND}.mjs`;
-const CONTROL_PLANE_COMMAND =
-  process.platform === "win32" ? "dure-control-plane.exe" : "dure-control-plane";
-const CLAUDE_RELAY_COMMAND =
-  process.platform === "win32"
-    ? "dure-claude-process-relay.exe"
-    : "dure-claude-process-relay";
+/** The command's file: a link to the script, or on Windows a program that
+ * starts it (`cli_command.rs`). */
+const COMMAND_FILE = programName(COMMAND);
+const CONTROL_PLANE_COMMAND = programName("dure-control-plane");
+const CLAUDE_RELAY_COMMAND = programName("dure-claude-process-relay");
 const COMPATIBILITY_COMMANDS = ["hebbian-ade", "hebbian-ide"];
+/** Where the person's commands go when nobody names a folder. Windows has no
+ * usual folder for them, so there the installation's own one is it. */
+const defaultCommandDirectory = (installRoot) =>
+  WINDOWS ? join(installRoot, "bin") : join(homedir(), ".local", "bin");
 /** The commands an install links in the person's command directory. */
 const DURE_CLI_COMMANDS = Object.freeze([
   COMMAND,
@@ -62,7 +73,7 @@ function pathExists(pathname) {
 // backend refuses a provider file other users can change
 // (claude-structured-runtime.mjs), and a checkout or archive extracted under
 // umask 002 gives every file that access. Windows modes have no such bits.
-const OTHERS_WRITE = process.platform === "win32" ? 0 : 0o022;
+const OTHERS_WRITE = WINDOWS ? 0 : 0o022;
 
 // Settles the modes of the installed version at `targetPath`: no group or other
 // write access, and the executable bits of `sourcePath`, which the artifact
@@ -121,10 +132,11 @@ function validateOwnedVersion(sourceVersionDirectory) {
   ) {
     throw new Error("Dure CLI source metadata is invalid");
   }
-  const commandPath = join(source, "bin", COMMAND);
+  const commandPath = join(source, "bin", COMMAND_FILE);
   if (
-    !lstatSync(commandPath).isSymbolicLink() ||
-    readlinkSync(commandPath) !== COMMAND_SCRIPT
+    WINDOWS
+      ? !lstatSync(commandPath).isFile()
+      : !lstatSync(commandPath).isSymbolicLink() || readlinkSync(commandPath) !== COMMAND_SCRIPT
   ) {
     throw new Error(`Dure CLI source ${COMMAND} entrypoint is invalid`);
   }
@@ -132,7 +144,7 @@ function validateOwnedVersion(sourceVersionDirectory) {
   if (script.isSymbolicLink() || !script.isFile()) {
     throw new Error(`Dure CLI source ${COMMAND_SCRIPT} is not an immutable file`);
   }
-  for (const command of COMPATIBILITY_COMMANDS) {
+  for (const command of WINDOWS ? [] : COMPATIBILITY_COMMANDS) {
     const pathname = join(source, "bin", command);
     if (!lstatSync(pathname).isSymbolicLink() || readlinkSync(pathname) !== COMMAND) {
       throw new Error(`Dure CLI source ${command} alias is invalid`);
@@ -202,6 +214,12 @@ function validatePreparedVersion(sourceVersionDirectory) {
   return { metadata, source };
 }
 
+/** Whether `versionRoot` may hold an installation from before schema 3, which
+ * Windows never had. */
+function schemaTwoVersionOwnedByDure(versionRoot) {
+  return !WINDOWS && schemaTwoVersion(versionRoot);
+}
+
 function replaceSymlink(target, linkPath) {
   const temporaryLink = join(
     dirname(linkPath),
@@ -212,7 +230,7 @@ function replaceSymlink(target, linkPath) {
   renameSync(temporaryLink, linkPath);
 }
 
-function schemaTwoVersionOwnedByDure(versionRoot) {
+function schemaTwoVersion(versionRoot) {
   const metadataPath = join(versionRoot, "install.json");
   const metadataStat = lstatSync(metadataPath);
   if (
@@ -305,6 +323,15 @@ function commandUsesLauncher(commandPath, launcherPath) {
   }
 }
 
+function channelCommandIsCurrent(prepared, canonicalInstallRoot, launcherPath) {
+  const command = join(canonicalInstallRoot, "bin", COMMAND_FILE);
+  if (!WINDOWS) return commandUsesLauncher(command, launcherPath);
+  return (
+    pathExists(command) &&
+    readFileSync(command).equals(readFileSync(join(prepared.source, "bin", COMMAND_FILE)))
+  );
+}
+
 function installLauncher(prepared, canonicalInstallRoot) {
   const launcherDirectory = join(canonicalInstallRoot, "launcher");
   mkdirSync(launcherDirectory, { recursive: true });
@@ -328,15 +355,19 @@ function installLauncher(prepared, canonicalInstallRoot) {
   rmSync(temporaryLauncher, { force: true });
   copyFileSync(source, temporaryLauncher);
   chmodSync(temporaryLauncher, 0o755);
-  renameSync(temporaryLauncher, launcherPath);
+  moveInstalled(temporaryLauncher, launcherPath);
   return launcherPath;
 }
 
-function installChannelCommand(canonicalInstallRoot, launcherPath) {
+function installChannelCommand(prepared, canonicalInstallRoot, launcherPath) {
   const directory = join(canonicalInstallRoot, "bin");
   mkdirSync(directory, { recursive: true });
   if (lstatSync(directory).isSymbolicLink()) {
     throw new Error("refusing unsafe Dure CLI channel command directory");
+  }
+  if (WINDOWS) {
+    installProgram(join(prepared.source, "bin", COMMAND_FILE), join(directory, COMMAND_FILE));
+    return;
   }
   const commandPath = join(directory, COMMAND);
   if (pathExists(commandPath) && !lstatSync(commandPath).isSymbolicLink()) {
@@ -362,8 +393,7 @@ export function promoteDureCli({
   reconcileManaged = false,
   installRoot = process.env.DURE_CLI_INSTALL_ROOT ||
     join(homedir(), ".local", "share", "hebbian-ide-cli"),
-  commandDirectory = process.env.DURE_CLI_INSTALL_DIR ||
-    join(homedir(), ".local", "bin"),
+  commandDirectory = process.env.DURE_CLI_INSTALL_DIR || defaultCommandDirectory(installRoot),
   lockWaitMs = 15_000,
 }) {
   const prepared = validatePreparedVersion(sourceVersionDirectory);
@@ -371,6 +401,9 @@ export function promoteDureCli({
     installRoot: canonicalInstallRoot,
     commandDirectory: canonicalCommandDirectory,
   } = prepareInstallLocations(installRoot, commandDirectory, lockWaitMs);
+  if (WINDOWS && canonicalCommandDirectory !== join(canonicalInstallRoot, "bin")) {
+    throw new Error("on Windows the Dure CLI's command directory is the installation's own bin");
+  }
   const versionsDirectory = join(canonicalInstallRoot, "versions");
   mkdirSync(versionsDirectory, { recursive: true });
   if (lstatSync(versionsDirectory).isSymbolicLink()) {
@@ -381,8 +414,9 @@ export function promoteDureCli({
 
   let temporaryRoot;
   try {
+    const current = join(canonicalInstallRoot, "current");
+    restoreFolderPointer(current);
     if (reconcileManaged) {
-      const current = join(canonicalInstallRoot, "current");
       if (pathExists(current)) {
         const source = realpathSync(current);
         if (dirname(source) !== versionsDirectory) {
@@ -406,7 +440,7 @@ export function promoteDureCli({
         const sourceLauncher = join(prepared.source, "bin", "lib", "dure-cli-channel-launcher.mjs");
         if (
           JSON.stringify(installed.metadata) === JSON.stringify(prepared.metadata) &&
-          commandUsesLauncher(join(canonicalInstallRoot, "bin", COMMAND), launcher) &&
+          channelCommandIsCurrent(prepared, canonicalInstallRoot, launcher) &&
           readFileSync(launcher).equals(readFileSync(sourceLauncher))
         ) {
           return {
@@ -451,12 +485,12 @@ export function promoteDureCli({
         verbatimSymlinks: true,
       });
       settleInstalledModes(stagedVersion, prepared.source);
-      renameSync(stagedVersion, versionDirectory);
+      moveInstalled(stagedVersion, versionDirectory);
       rmdirSync(temporaryRoot);
       temporaryRoot = undefined;
     }
 
-    for (const command of DURE_CLI_COMMANDS) {
+    for (const command of WINDOWS ? [] : DURE_CLI_COMMANDS) {
       const commandPath = join(canonicalCommandDirectory, command);
       if (!existsSync(commandPath) || lstatSync(commandPath).isSymbolicLink()) continue;
       const rollbackRoot = join(canonicalInstallRoot, "rollback");
@@ -475,13 +509,10 @@ export function promoteDureCli({
       }
     }
 
-    replaceSymlink(
-      `versions/${prepared.metadata.buildId}`,
-      join(canonicalInstallRoot, "current"),
-    );
+    pointAtFolder(`versions/${prepared.metadata.buildId}`, current);
     const launcherPath = installLauncher(prepared, canonicalInstallRoot);
-    installChannelCommand(canonicalInstallRoot, launcherPath);
-    for (const command of DURE_CLI_COMMANDS) {
+    installChannelCommand(prepared, canonicalInstallRoot, launcherPath);
+    for (const command of WINDOWS ? [] : DURE_CLI_COMMANDS) {
       const target =
         command !== CONTROL_PLANE_COMMAND
           ? launcherPath
@@ -498,7 +529,7 @@ export function promoteDureCli({
       bundle: prepared.metadata.bundle,
       installRoot: canonicalInstallRoot,
       commandDirectory: canonicalCommandDirectory,
-      command: join(canonicalCommandDirectory, COMMAND),
+      command: join(canonicalCommandDirectory, COMMAND_FILE),
     };
   } finally {
     if (temporaryRoot) rmSync(temporaryRoot, { recursive: true, force: true });
@@ -513,11 +544,12 @@ export function reconcileDureCliLauncher({
   lockWaitMs = 15_000,
 }) {
   const prepared = validatePreparedVersion(sourceVersionDirectory);
-  if (!pathExists(installRoot) || !pathExists(commandDirectory)) {
+  // On Windows the promotion itself installs the one command there is.
+  if (WINDOWS || !pathExists(installRoot) || !pathExists(commandDirectory)) {
     return {
       schemaVersion: 1,
       status: "unmanaged",
-      command: join(commandDirectory, COMMAND),
+      command: join(commandDirectory, COMMAND_FILE),
     };
   }
   const {
@@ -548,7 +580,7 @@ export function reconcileDureCliLauncher({
       launcherSource,
       canonicalInstallRoot,
     );
-    installChannelCommand(canonicalInstallRoot, installedLauncher);
+    installChannelCommand(launcherSource, canonicalInstallRoot, installedLauncher);
     if (!current) replaceSymlink(installedLauncher, commandPath);
     for (const command of COMPATIBILITY_COMMANDS) {
       const compatibilityPath = join(canonicalCommandDirectory, command);

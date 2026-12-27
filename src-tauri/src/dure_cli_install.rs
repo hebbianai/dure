@@ -181,7 +181,9 @@ fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Resul
     let Some(bundle) = commands::startup_bundle(channel, resource_dir) else {
         return install_channel_cli(channel, home);
     };
-    let node = bundle.join("bin/node");
+    let node = bundle
+        .join("bin")
+        .join(format!("node{}", std::env::consts::EXE_SUFFIX));
     validate_executable_file(&node, "bundled Dure Node runtime")?;
     let mut command = CommandSpec::new(node);
     command.arg(bundle.join("bin/lib/dure-cli-bootstrap.mjs"));
@@ -373,7 +375,10 @@ fn backend_reconcile_command(
         }
         command.args(["--backend", profile_id]);
     }
-    command.arg("--json").capture_stderr(true);
+    command
+        .arg("--json")
+        .capture_stderr(true)
+        .leaves_a_service(true);
     command
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         // On a Mac a backend goes with the app process that started it
@@ -495,7 +500,7 @@ fn channel_install_root(channel: &str, home: &Path) -> PathBuf {
 }
 
 fn canonicalize_optional(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
-    match path.canonicalize() {
+    match dunce::canonicalize(path) {
         Ok(path) => Ok(Some(path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("resolve {label} failed: {error}")),

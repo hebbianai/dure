@@ -1,4 +1,4 @@
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMetadata } from "./dure-cli-channel-launcher.mjs";
 import { promoteDureCli, reconcileDureCliLauncher } from "./dure-cli-promotion.mjs";
@@ -10,7 +10,7 @@ function bootstrap() {
   const [home, channel] = process.argv.slice(2);
   const metadata = parseMetadata(sourceVersionDirectory);
   if (
-    !home || !home.startsWith("/") || channel !== "stable" ||
+    !home || !isAbsolute(home) || channel !== "stable" ||
     metadata.bundle.app.channel !== channel ||
     metadata.bundle.app.schemaVersion !== 2 ||
     metadata.bundle.hmux.schemaVersion !== 2 ||

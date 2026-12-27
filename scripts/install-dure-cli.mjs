@@ -12,7 +12,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -21,6 +20,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { moveInstalled, programName, WINDOWS } from "../cli/lib/installed-paths.mjs";
 import { corepackInstallInvocation } from "./lib/corepack-install.mjs";
 import { ensureHeadroom } from "./lib/build-storage-admission.mjs";
 import { resolveBuiltDureControlPlane } from "./lib/dure-cli-install-paths.mjs";
@@ -32,12 +32,10 @@ const cliSourceRoot = join(repositoryRoot, "cli");
 const canonicalCommand = "dure";
 const canonicalScript = `${canonicalCommand}.mjs`;
 const compatibilityCommands = ["hebbian-ade", "hebbian-ide"];
-const controlPlaneCommand =
-  process.platform === "win32" ? "dure-control-plane.exe" : "dure-control-plane";
-const claudeRelayCommand =
-  process.platform === "win32"
-    ? "dure-claude-process-relay.exe"
-    : "dure-claude-process-relay";
+const controlPlaneCommand = programName("dure-control-plane");
+const claudeRelayCommand = programName("dure-claude-process-relay");
+const hmuxCommand = programName("hmux");
+const hmuxRuntimeCommand = programName("hmux-runtime");
 const claudeDriverSourceRoot = join(
   repositoryRoot,
   "crates",
@@ -77,7 +75,7 @@ const commandDirectory =
   (bundleDirectory ? join(bundleDirectory, "bin") : undefined) ||
   process.env.DURE_CLI_INSTALL_DIR ||
   process.env.HEBBIAN_IDE_CLI_INSTALL_DIR ||
-  join(homedir(), ".local", "bin");
+  (WINDOWS ? join(installRoot, "bin") : join(homedir(), ".local", "bin"));
 const lockWaitMs = Number(
   process.env.DURE_CLI_LOCK_WAIT_MS ||
     process.env.HEBBIAN_IDE_CLI_LOCK_WAIT_MS ||
@@ -87,7 +85,7 @@ const lockWaitMs = Number(
 function bundleExecutable(pathname, label) {
   const path = realpathSync(pathname);
   const stat = statSync(path);
-  if (!stat.isFile() || (stat.mode & 0o111) === 0) {
+  if (!stat.isFile() || (!WINDOWS && (stat.mode & 0o111) === 0)) {
     throw new Error(`${label} must be an executable regular file`);
   }
   return {
@@ -106,7 +104,7 @@ function hmuxBundleIdentity(binaryDirectory) {
       ? join(homedir(), ".local", "share", "hmux")
       : join(homedir(), ".local", "share", "hmux", "channels", channel);
   const executable = bundleExecutable(
-    process.env.DURE_HMUX_BIN || join(root, "current", "bin", "hmux"),
+    process.env.DURE_HMUX_BIN || join(root, "current", "bin", hmuxCommand),
     "Hmux CLI",
   );
   const runtime = bundleExecutable(
@@ -115,7 +113,7 @@ function hmuxBundleIdentity(binaryDirectory) {
         root,
         "current",
         "bin",
-        process.platform === "win32" ? "hmux-runtime.exe" : "hmux-runtime",
+        hmuxRuntimeCommand,
       ),
     "Hmux runtime",
   );
@@ -127,18 +125,18 @@ function hmuxBundleIdentity(binaryDirectory) {
     throw new Error("Hmux build identity is invalid");
   }
   if (bundleDirectory) {
-    copyFileSync(executable.path, join(binaryDirectory, "hmux"));
-    copyFileSync(runtime.path, join(binaryDirectory, "hmux-runtime"));
-    chmodSync(join(binaryDirectory, "hmux"), 0o755);
-    chmodSync(join(binaryDirectory, "hmux-runtime"), 0o755);
+    copyFileSync(executable.path, join(binaryDirectory, hmuxCommand));
+    copyFileSync(runtime.path, join(binaryDirectory, hmuxRuntimeCommand));
+    chmodSync(join(binaryDirectory, hmuxCommand), 0o755);
+    chmodSync(join(binaryDirectory, hmuxRuntimeCommand), 0o755);
   }
   return {
     schemaVersion: bundleDirectory ? 2 : 1,
     channel,
     buildId,
-    executablePath: bundleDirectory ? "bin/hmux" : executable.path,
+    executablePath: bundleDirectory ? `bin/${hmuxCommand}` : executable.path,
     executableDigest: executable.digest,
-    runtimeExecutablePath: bundleDirectory ? "bin/hmux-runtime" : runtime.path,
+    runtimeExecutablePath: bundleDirectory ? `bin/${hmuxRuntimeCommand}` : runtime.path,
     runtimeExecutableDigest: runtime.digest,
   };
 }
@@ -208,6 +206,8 @@ if (claudeRelaySource) {
   });
 }
 bundleExecutable(claudeRelaySource, "Dure Claude process relay");
+const commandSource = WINDOWS ? join(dirname(controlPlaneSource), "dure-command.exe") : undefined;
+if (commandSource) bundleExecutable(commandSource, "Dure command");
 
 const requestedBuildId =
   process.env.DURE_CLI_BUILD_ID || process.env.HEBBIAN_IDE_CLI_BUILD_ID;
@@ -219,10 +219,10 @@ if (
 }
 const requestedSourceRevision = process.env.DURE_CLI_SOURCE_REVISION;
 if (bundleDirectory && (
-  !requestedSourceRevision || !["darwin", "linux"].includes(process.platform) ||
+  !requestedSourceRevision || !["darwin", "linux", "win32"].includes(process.platform) ||
   (process.env.DURE_APP_CHANNEL || "stable") !== "stable"
 )) {
-  throw new Error("Dure CLI packaging requires a source-bound macOS or Linux build");
+  throw new Error("Dure CLI packaging requires a source-bound macOS, Linux or Windows build");
 }
 if (
   requestedSourceRevision !== undefined &&
@@ -287,7 +287,8 @@ function stageSnapshotPayload(snapshotDirectory, preparedClaudeDriver) {
     join(binaryDirectory, canonicalScript),
   );
   chmodSync(join(binaryDirectory, canonicalScript), 0o755);
-  symlinkSync(canonicalScript, join(binaryDirectory, canonicalCommand));
+  if (WINDOWS) copyFileSync(commandSource, join(binaryDirectory, programName(canonicalCommand)));
+  else symlinkSync(canonicalScript, join(binaryDirectory, canonicalCommand));
   copyFileSync(controlPlaneSource, join(binaryDirectory, controlPlaneCommand));
   chmodSync(join(binaryDirectory, controlPlaneCommand), 0o755);
   copyFileSync(claudeRelaySource, join(binaryDirectory, claudeRelayCommand));
@@ -340,7 +341,7 @@ function stageSnapshotPayload(snapshotDirectory, preparedClaudeDriver) {
   cpSync(join(cliSourceRoot, "lib"), join(binaryDirectory, "lib"), {
     recursive: true,
   });
-  for (const command of compatibilityCommands) {
+  for (const command of WINDOWS ? [] : compatibilityCommands) {
     symlinkSync(canonicalCommand, join(binaryDirectory, command));
   }
   // Managed agent launches put only this directory on PATH. The bin directory
@@ -348,10 +349,14 @@ function stageSnapshotPayload(snapshotDirectory, preparedClaudeDriver) {
   // shadow the user's toolchain and let package managers write into the build.
   const agentCommandDirectory = join(snapshotDirectory, "commands");
   mkdirSync(agentCommandDirectory);
-  symlinkSync(
-    `../bin/${canonicalCommand}`,
-    join(agentCommandDirectory, canonicalCommand),
-  );
+  if (WINDOWS) {
+    copyFileSync(commandSource, join(agentCommandDirectory, programName(canonicalCommand)));
+  } else {
+    symlinkSync(
+      `../bin/${canonicalCommand}`,
+      join(agentCommandDirectory, canonicalCommand),
+    );
+  }
   cpSync(join(cliSourceRoot, "skills"), join(binaryDirectory, "skills"), {
     recursive: true,
   });
@@ -361,13 +366,17 @@ function stageSnapshotPayload(snapshotDirectory, preparedClaudeDriver) {
     { recursive: true },
   );
   if (bundleDirectory) {
-    copyFileSync(process.execPath, join(binaryDirectory, "node"));
-    chmodSync(join(binaryDirectory, "node"), 0o755);
-    useBundledNode(join(binaryDirectory, canonicalScript), "node");
-    useBundledNode(
-      join(binaryDirectory, "lib", "dure-cli-channel-launcher.mjs"),
-      "../current/bin/node",
-    );
+    const node = join(binaryDirectory, programName("node"));
+    copyFileSync(process.execPath, node);
+    chmodSync(node, 0o755);
+    // `dure.exe` finds the Node beside it by itself.
+    if (!WINDOWS) {
+      useBundledNode(join(binaryDirectory, canonicalScript), "node");
+      useBundledNode(
+        join(binaryDirectory, "lib", "dure-cli-channel-launcher.mjs"),
+        "../current/bin/node",
+      );
+    }
   }
   return binaryDirectory;
 }
@@ -424,8 +433,8 @@ async function describeSnapshot(generationDirectory, snapshotDirectory, packageV
     );
   const hmuxIdentity = bundleDirectory ? {
     ...sourceHmuxIdentity,
-    executableDigest: bundleExecutable(join(binaryDirectory, "hmux"), "Staged Hmux CLI").digest,
-    runtimeExecutableDigest: bundleExecutable(join(binaryDirectory, "hmux-runtime"), "Staged Hmux runtime").digest,
+    executableDigest: bundleExecutable(join(binaryDirectory, hmuxCommand), "Staged Hmux CLI").digest,
+    runtimeExecutableDigest: bundleExecutable(join(binaryDirectory, hmuxRuntimeCommand), "Staged Hmux runtime").digest,
   } : sourceHmuxIdentity;
   // Signing rewrites executables, so the listing is refreshed with the digest.
   channelLauncher.writeArtifactManifest(snapshotDirectory);
@@ -555,7 +564,7 @@ try {
   const versionsDirectory = join(stagingRoot, "versions");
   const versionDirectory = join(versionsDirectory, buildId);
   mkdirSync(versionsDirectory);
-  renameSync(snapshotDirectory, versionDirectory);
+  moveInstalled(snapshotDirectory, versionDirectory);
   writeFileSync(
     join(versionDirectory, "install.json"),
     `${JSON.stringify(
@@ -598,6 +607,8 @@ try {
     // User command links are created only by promotion at the destination home.
     rmSync(join(receipt.installRoot, "bin"), { recursive: true });
     rmSync(join(receipt.installRoot, "launcher"), { recursive: true });
+    // An installer for Windows would pack the files behind the link once more.
+    if (WINDOWS) rmSync(join(receipt.installRoot, "current"));
   }
   const canonicalGlobalInstallRoot = join(
     homedir(),
