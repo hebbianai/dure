@@ -11,6 +11,7 @@ import type { DureBackendIdentity } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { AgentProjectMovePlan } from "../../../cli/lib/contracts/agent-project-move.mjs";
 import type {
+	PendingNativeRehost,
 	ProviderPermissionMode,
 	RuntimeInteractionProfile,
 	RuntimeLaunchSelectionTarget,
@@ -190,6 +191,7 @@ export type DureAgentRuntimeInspectResultV1 =
 	| DureAgentRuntimeRepairRequiredV1
 	| ({
 			state: "stable";
+			pendingNativeRehost?: PendingNativeRehost;
 			/** The change the backend keeps for the agent's rest, or the one
 			 * that ended without applying (#3902). Absent when it keeps none:
 			 * every read this app makes is of the runtime projection, which

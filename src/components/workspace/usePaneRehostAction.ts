@@ -10,6 +10,7 @@ import { useCallback } from "react";
 import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
+import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { agentUpdateStateValue } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
@@ -90,7 +91,8 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	hmuxBinding: TerminalPaneBindingV1 | undefined;
 	paneParamsRef: MutableRefObject<Params>;
 }): PaneRehostAction {
-	const rehostBusy = usePaneActionPending(api.id, "rehost");
+	const restart = useNativeRehostState(agent);
+	const rehostBusy = usePaneActionPending(api.id, "rehost") || !!restart;
 	const localPaneRehost = agent
 		? undefined
 		: localHmuxRehostWorkflow(hmuxBinding);
@@ -295,13 +297,13 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	);
 
 	return {
-		rehostAvailable,
+		rehostAvailable: !restart && rehostAvailable,
 		rehostBusy,
 		rehostLabel: updateCandidate
 			? t("agents.update.paneAction", { version: updateCandidate.toVersion })
 			: t("workspace.rehost.action"),
 		rehostToCurrentBuild: () => void runFromUi("rehost"),
-		refreshConversation: refreshAvailable
+		refreshConversation: !restart && refreshAvailable
 			? () => void runFromUi("refresh")
 			: undefined,
 		refreshDisabled: !conversationId || runRestarts,

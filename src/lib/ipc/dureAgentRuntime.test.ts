@@ -196,6 +196,25 @@ describe("Dure Agent runtime client", () => {
 		expect(invokeCommand).toHaveBeenCalledOnce();
 	});
 
+	it.each([{ state: "applying", operationId: "held-1" }, { state: "unavailable" }])(
+		"reads native restart status %j from the backend",
+		async (pendingNativeRehost) => {
+			const source = envelope();
+			const invokeCommand = vi.fn().mockResolvedValue({
+				...source,
+				result: {
+					state: "stable",
+					schemaVersion: 1,
+					projectionContext: projectionContext(),
+					receipt: nativeRuntimeReceipt({ kind: "provider_default" }),
+					pendingNativeRehost,
+				},
+			});
+			const client = createDureAgentRuntimeClient({ invokeCommand });
+			await expect(client.inspect("agent-1")).resolves.toMatchObject({ pendingNativeRehost });
+		},
+	);
+
 	it("parses canonical context only from projection inspect", async () => {
 		const source = envelope();
 		const context = projectionContext();

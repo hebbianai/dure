@@ -5,6 +5,9 @@ import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import * as refreshTiming from "@/lib/hmux/managed/managedRefreshTiming";
+import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
+import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { t } from "@/lib/i18n";
 import { invokePaneAction } from "@/lib/workspace/pane/paneActionRegistry";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -53,6 +56,42 @@ afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 	useStore.setState({ agents: [] });
+});
+
+it("shows the backend restart and withdraws pane actions until the same selection clears", async () => {
+	const binding = managedBindingFixture();
+	const agent = agentFixture({ runtimeBinding: binding, conversationId: "conversation" });
+	const id = "agent:agent-1";
+	useStore.setState({ agents: [agent], agentRuntimeLaunchPresentation: {} });
+	const read = {
+		routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "local"),
+		selectionRevision: 1,
+		launchSelection: { model: null, effort: null, permissionMode: "default" as const },
+	};
+	const { result } = renderHook(() => ({
+		line: useAgentUpdatingLine(agent.id, id),
+		...usePaneRehostAction({
+			agent,
+			api: { id } as IDockviewPanelHeaderProps["api"],
+			commitWorkspaceLayout: undefined,
+			hmuxBinding: binding,
+			paneParamsRef: { current: { binding, sessionId: binding.sessionId } },
+		}),
+	}));
+	expect(result.current.refreshConversation).toBeDefined();
+	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", {
+		...read, pendingNativeRehost: { state: "applying", operationId: "held-1" },
+	}));
+	expect(result.current.line).toBe(t("agents.restart.restarting"));
+	expect(result.current.rehostBusy).toBe(true);
+	expect(result.current.rehostAvailable).toBe(false);
+	expect(result.current.refreshConversation).toBeUndefined();
+	for (const action of ["rehost", "refresh"] as const) {
+		expect(await invokePaneAction(id, action)).toMatchObject({ ok: false });
+	}
+	act(() => projectAgentRuntimeAtRest(agent.id, undefined, "local", read));
+	expect(result.current.line).toBeNull();
+	expect(result.current.refreshConversation).toBeDefined();
 });
 
 describe("exact Refresh recovery", () => {

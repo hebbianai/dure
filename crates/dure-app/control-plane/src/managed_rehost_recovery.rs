@@ -86,6 +86,8 @@ use crate::backend_log::{
 use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 
 mod before_stop;
+mod observation;
+pub(crate) use observation::{PendingNativeRehost, RehostWatches, pending_native_rehost};
 #[cfg(test)]
 mod tests;
 
@@ -289,6 +291,9 @@ impl CompletedRehosts {
 /// Publishes a rehost to the Agent its source belongs to. Production asks
 /// this backend; tests script the answer.
 pub(crate) trait RehostPublisher: Send + Sync {
+    /// A successful sweep can release readers without a journal read per Agent.
+    fn still_pending(&self, _pending: &HashSet<&str>) {}
+
     /// One this sweep ran to its receipt.
     fn publish<'a>(
         &'a self,
@@ -332,6 +337,10 @@ async fn source_owner(
 const SEVERAL_OWNERS: &str = "more than one Agent is bound to its source";
 
 impl RehostPublisher for ServiceState {
+    fn still_pending(&self, pending: &HashSet<&str>) {
+        self.rehost_watches.after_sweep(self, pending);
+    }
+
     fn publish<'a>(
         &'a self,
         operation: &'a PendingManagedRehostOperation,
@@ -653,22 +662,33 @@ pub(crate) async fn sweep(
             HashMap::new()
         }
     };
-    for operation in operations.pending {
+    let mut pending = HashSet::new();
+    for operation in &operations.pending {
+        pending.insert(operation.operation_id.as_str());
+        let mut retire = |expiry, cause| {
+            if matches!(
+                expiry,
+                ManagedRehostExpiry::Expired | ManagedRehostExpiry::NotPending
+            ) {
+                pending.remove(operation.operation_id.as_str());
+            }
+            report.retire(expiry, cause);
+        };
         if operation.age(now_unix_ms) < minimum_age {
             report.deferred += 1;
             continue;
         }
-        let predecessors = predecessors(&created_by, &operation);
+        let predecessors = predecessors(&created_by, operation);
         let rehost = RehostSource {
             predecessors: &predecessors,
-            ..RehostSource::from(&operation)
+            ..RehostSource::from(operation)
         };
         match records.agent_stopped(rehost).await {
             Ok(false) => {}
             Ok(true) => {
                 let cause = ManagedRehostExpiryCause::AgentStopped;
-                let expiry = expire(&discovery_root, &operation, minimum_age, cause).await?;
-                report.retire(expiry, cause);
+                let expiry = expire(&discovery_root, operation, minimum_age, cause).await?;
+                retire(expiry, cause);
                 continue;
             }
             // Nothing else would refuse to start a stopped Agent, so an
@@ -683,11 +703,11 @@ pub(crate) async fn sweep(
         match went_on {
             Ok(false) => {}
             Ok(true) => {
-                let expiry = expire(&discovery_root, &operation, minimum_age, WENT_ON).await?;
+                let expiry = expire(&discovery_root, operation, minimum_age, WENT_ON).await?;
                 // One that reserved or created its replacement is resumed as
                 // before: only finishing it releases what it holds.
                 if expiry != ManagedRehostExpiry::ProgressCheckpointed {
-                    report.retire(expiry, WENT_ON);
+                    retire(expiry, WENT_ON);
                     continue;
                 }
             }
@@ -704,6 +724,7 @@ pub(crate) async fn sweep(
         };
         match disposition(&outcome) {
             Disposition::Finished => {
+                pending.remove(operation.operation_id.as_str());
                 report.resumed += 1;
                 backend_log::record(move_completed_late());
                 // Only one this sweep ran: a vanished one was finished, and
@@ -713,14 +734,14 @@ pub(crate) async fn sweep(
                     backend_log::record(move_not_published(MoveUnpublished::ConversationWentOn));
                     completed.settle(&operation.operation_id);
                 } else if outcome.is_ok() {
-                    let published = publisher.publish(&operation).await;
+                    let published = publisher.publish(operation).await;
                     report.note_publication(published);
                 }
             }
             Disposition::Retry => report.retained += 1,
             Disposition::Retire(cause) => {
-                let expiry = expire(&discovery_root, &operation, minimum_age, cause).await?;
-                report.retire(expiry, cause);
+                let expiry = expire(&discovery_root, operation, minimum_age, cause).await?;
+                retire(expiry, cause);
             }
         }
     }
@@ -744,6 +765,7 @@ pub(crate) async fn sweep(
             }
         }
     }
+    publisher.still_pending(&pending);
     Ok(report)
 }
 

@@ -790,7 +790,7 @@ pub(crate) async fn advance(
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
     let resumes_attempt = owns_unfinished_attempt(state, agent_id).await?;
-    let mut result = advance_locked(state, agent_id).await;
+    let mut result = advance_locked(state, agent_id, resumes_attempt).await;
     // A pass that ends the attempt it resumed, because something newer
     // superseded it, leaves the Agent to that. A newer failure, such as one of
     // a turn Claude ran on its own (#2790), needs an attempt of its own, and
@@ -799,7 +799,7 @@ pub(crate) async fn advance(
         && matches!(result, Ok(AgentRecoveryHoldV1::Released))
         && !owns_unfinished_attempt(state, agent_id).await?
     {
-        result = advance_locked(state, agent_id).await;
+        result = advance_locked(state, agent_id, false).await;
     }
     if !result.is_ok_and(AgentRecoveryHoldV1::owns) {
         state.native_recovery_watches.settle(agent_id);
@@ -822,6 +822,7 @@ pub(crate) async fn advance(
 async fn advance_locked(
     state: &ServiceState,
     agent_id: &AgentIdV1,
+    resumes_attempt: bool,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
     let (native, last_turn_finished_at_ms, group_limit) =
@@ -835,12 +836,26 @@ async fn advance_locked(
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
-                if !owns_unfinished_attempt(state, agent_id).await? {
+                if !resumes_attempt {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
                 (None, None, None)
             }
         };
+    // Only a failure that could prepare work or an existing attempt needs
+    // the journal. Never consume the failure while its source is being moved.
+    if (native.is_some() || resumes_attempt)
+        && let AgentRuntimeObservedV1::Stable { authority, .. } = read_locked(state, agent_id)
+            .await
+            .map_err(|_| "agent_recovery_store_failed")?
+        && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = *authority
+        && crate::managed_rehost_recovery::pending_native_rehost(state, &authority)
+            .await
+            .is_some()
+    {
+        state.rehost_watches.wait(&authority);
+        return Ok(AgentRecoveryHoldV1::Owned);
+    }
     let prepared = state
         .store
         .prepare_agent_recovery(

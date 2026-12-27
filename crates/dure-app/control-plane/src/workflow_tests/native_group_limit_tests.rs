@@ -618,3 +618,82 @@ async fn a_groups_passed_reset_continues_the_same_conversation_once() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
+    use super::managed_rehost_sweep_tests::{reserve, start};
+    use crate::managed_rehost_recovery::{
+        CompletedRehosts, PendingRehostResumer, ResumeFailure, sweep,
+    };
+    struct Refused;
+    impl PendingRehostResumer for Refused {
+        fn resume(
+            &self,
+            _: &hmux_client::recovery_journal::PendingManagedRehostOperation,
+        ) -> Result<(), ResumeFailure> {
+            Err(ResumeFailure {
+                code: "hmux_managed_rehost_unavailable".into(),
+                message: "source gone".into(),
+            })
+        }
+    }
+
+    enum Outcome {
+        Expired,
+        Finished,
+        ReadableAgain,
+    }
+    for outcome in [Outcome::Expired, Outcome::Finished, Outcome::ReadableAgain] {
+        let mut agy = agy("gemini-4-neon").await;
+        let (now, reset) = now_and_an_hour();
+        agy.read_usage(now - 60, &[("Gemini Models", "weekly", 100.0, Some(reset))]);
+        agy.recover(true, true).await;
+        agy.show(error_without_a_reason("attention-3"));
+        let state = agy.state();
+        let root = &state.hmux_identity.discovery_root;
+        let source = ("g-session", "g-workspace");
+        let finish = match outcome {
+            Outcome::Expired => {
+                drop(reserve(root, source));
+                None
+            }
+            Outcome::Finished => Some(start(root, source, "g-replacement")),
+            Outcome::ReadableAgain => {
+                fs::write(root.join(".recovery"), "broken").unwrap();
+                None
+            }
+        };
+        let mut sent = BTreeSet::new();
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+        assert!(agy.attempts().await.is_empty());
+        assert_eq!(agy.scan(&mut sent).await, NOBODY);
+
+        if let Some(finish) = finish {
+            finish();
+        }
+        if matches!(outcome, Outcome::ReadableAgain) {
+            fs::remove_file(root.join(".recovery")).unwrap();
+        }
+        let report = sweep(
+            root.clone(),
+            Arc::new(Refused),
+            state.store.as_ref(),
+            state,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        if matches!(outcome, Outcome::Expired) {
+            assert_eq!(report.expired, 1);
+        }
+        // The failure is unchanged. No new turn or manual request wakes it.
+        assert_eq!(agy.scan(&mut sent).await, ["g"]);
+        assert!(matches!(
+            agy.advance().await,
+            Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+        ));
+        assert_eq!(agy.attempts().await.len(), 1);
+    }
+}

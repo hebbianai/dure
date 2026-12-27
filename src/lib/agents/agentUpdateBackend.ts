@@ -100,11 +100,13 @@ async function update({
 	const client = runtimeClient(agentId);
 	if (!client) return CANNOT_RESTART;
 	const source = await client.inspect(agentId);
-	if (source.state === "transitioning") {
+	if (source.state === "transitioning" || (source.state === "stable" && source.pendingNativeRehost)) {
 		return {
 			kind: "waiting",
 			reason: null,
-			message: t("agents.update.changing"),
+			message: source.state === "stable"
+				? t(source.pendingNativeRehost?.state === "applying" ? "agents.restart.restarting" : "common.unavailable")
+				: t("agents.update.changing"),
 		};
 	}
 	if (source.state !== "stable") return afterRestart(source, null, "");

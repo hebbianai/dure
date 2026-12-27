@@ -77,11 +77,20 @@ async fn bind(state: &ServiceState, agent: &str, (session, workspace): (&str, &s
 
 /// A rehost of `source` whose executor died after the source stopped: the
 /// shape the app reserved for the older records on 2026-12-17.
-fn strand(root: &Path, (session, workspace): (&str, &str)) {
+fn strand(root: &Path, source: (&str, &str)) {
+    reserve(root, source)
+        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
+        .unwrap();
+}
+
+pub(super) fn reserve(
+    root: &Path,
+    (session, workspace): (&str, &str),
+) -> hmux_client::recovery_journal::RecoveryReservation {
     let number = OPERATIONS.fetch_add(1, Ordering::SeqCst);
     let operation = format!("recovery4_{number:016x}_{}", "0".repeat(64));
     let replacement = format!("managed_rehost_{number:032x}");
-    let RecoveryReservationState::Pending(mut reservation) = reserve_prepared(
+    let RecoveryReservationState::Pending(reservation) = reserve_prepared(
         root,
         PreparedRecoveryIdentity {
             recovery_id: format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}"),
@@ -108,13 +117,19 @@ fn strand(root: &Path, (session, workspace): (&str, &str)) {
         panic!("a fresh rehost fixture must be pending")
     };
     reservation
-        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
-        .unwrap();
 }
 
 /// A rehost of `source` into `target` in the same workspace that ran to its
 /// receipts, while nobody published it. Returns its journal record's path.
-fn complete(root: &Path, (session, workspace): (&str, &str), target: &str) -> PathBuf {
+fn complete(root: &Path, source: (&str, &str), target: &str) -> PathBuf {
+    start(root, source, target)()
+}
+
+pub(super) fn start<'a>(
+    root: &'a Path,
+    (session, workspace): (&'a str, &'a str),
+    target: &'a str,
+) -> impl FnOnce() -> PathBuf + 'a {
     let number = OPERATIONS.fetch_add(1, Ordering::SeqCst);
     let operation = format!("recovery4_{number:016x}_{}", "0".repeat(64));
     let request = ManagedRehostRequest::new(
@@ -182,22 +197,24 @@ fn complete(root: &Path, (session, workspace): (&str, &str), target: &str) -> Pa
     reservation
         .checkpoint_replacement_receipt(checkpoint.replacement_receipt.clone().unwrap())
         .unwrap();
-    reservation
-        .complete(RecoveryCompletion {
-            target_session_id: target.into(),
-            target_workspace_id: workspace.into(),
-            target_build_id: "fixture-build".into(),
-            action: MANAGED_REHOST_RECOVERY_ACTION.into(),
-            outcome: "rehosted".into(),
-            resume_checkpoint: None,
-            operation_checkpoint: Some(checkpoint),
-        })
-        .unwrap();
-    let recovery_id = format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}");
-    root.join(".recovery").join(format!(
-        "operation_{}.json",
-        &format!("{:x}", Sha256::digest(recovery_id.as_bytes()))[..32]
-    ))
+    move || {
+        reservation
+            .complete(RecoveryCompletion {
+                target_session_id: target.into(),
+                target_workspace_id: workspace.into(),
+                target_build_id: "fixture-build".into(),
+                action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+                outcome: "rehosted".into(),
+                resume_checkpoint: None,
+                operation_checkpoint: Some(checkpoint),
+            })
+            .unwrap();
+        let recovery_id = format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}");
+        root.join(".recovery").join(format!(
+            "operation_{}.json",
+            &format!("{:x}", Sha256::digest(recovery_id.as_bytes()))[..32]
+        ))
+    }
 }
 
 #[tokio::test]
@@ -324,10 +341,7 @@ async fn a_rehost_of_a_session_an_unpublished_rehost_created_runs_for_the_agent_
     }
 }
 
-/// `dure stop <agent> --keep`, as the store records it once its session ended,
-/// here without the stop settling the Agent's restarts first: an older backend
-/// recorded it so, and so does a stop whose session ran until then.
-async fn stop_and_keep(state: &ServiceState, agent: &str) -> AgentIdV1 {
+async fn select_native(state: &ServiceState, agent: &str) -> AgentRuntimeSelectionV1 {
     let agent_id = AgentIdV1::new(agent).unwrap();
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
@@ -347,6 +361,15 @@ async fn stop_and_keep(state: &ServiceState, agent: &str) -> AgentIdV1 {
         .initialize_agent_runtime_selection(&source)
         .await
         .unwrap();
+    source
+}
+
+/// `dure stop <agent> --keep`, as the store records it once its session ended,
+/// here without the stop settling the Agent's restarts first: an older backend
+/// recorded it so, and so does a stop whose session ran until then.
+async fn stop_and_keep(state: &ServiceState, agent: &str) -> AgentIdV1 {
+    let source = select_native(state, agent).await;
+    let agent_id = source.agent_id.clone();
     let authority = state
         .store
         .agent_checkpoint_binding_authority(&agent_id)
@@ -509,4 +532,134 @@ async fn a_conversation_went_on_only_in_a_newer_binding_of_another_session() {
     // one holds, and the older binding is older than both.
     assert!(!went_on_from("claude", CONVERSATION, &[MIDDLE, CURRENT]).await);
     assert!(went_on_from("claude", CONVERSATION, &[MIDDLE, OLDER]).await);
+}
+
+async fn inspect_runtime(state: &ServiceState, operation: &str, agent: &str) -> Value {
+    let mut request = orchestration_backend_request(state, operation, "", Value::Null);
+    request.operation = operation.into();
+    request.expected.required_capabilities = vec![operation.into()];
+    request.body = json!({"schemaVersion": 1, "agentId": agent});
+    Box::pin(dispatch(state, &request)).await.unwrap()
+}
+
+#[tokio::test]
+async fn inspection_identifies_the_unfinished_restart_without_advancing_it() {
+    let (_root, state, launcher, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    select_native(&state, "agent-current").await;
+    let root = &state.hmux_identity.discovery_root;
+    strand(root, CURRENT);
+    let before = pending_managed_rehost_operations(root).unwrap();
+    for operation in ["agent_runtime.inspect", "agent_runtime.projection.inspect"] {
+        let observed = inspect_runtime(&state, operation, "agent-current").await;
+        assert_eq!(observed["state"], "stable");
+        assert_eq!(
+            observed["pendingNativeRehost"],
+            json!({"state": "applying", "operationId": before[0].operation_id}),
+            "{observed}"
+        );
+    }
+    assert_eq!(pending_managed_rehost_operations(root).unwrap(), before);
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
+async fn inspection_never_follows_a_completed_restart_to_a_pending_successor() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-older", OLDER, 10).await;
+    select_native(&state, "agent-older").await;
+    let root = &state.hmux_identity.discovery_root;
+    complete(root, OLDER, MIDDLE.0);
+    strand(root, MIDDLE);
+    strand(root, (OLDER.0, CURRENT.1));
+    let observed = inspect_runtime(&state, "agent_runtime.inspect", "agent-older").await;
+    assert_eq!(observed["state"], "stable");
+    assert!(observed.get("pendingNativeRehost").is_none());
+    // Only the exact workspace and session can own a finish command.
+    let current = reserve(root, CURRENT);
+    bind(&state, "agent-current", CURRENT, 20).await;
+    select_native(&state, "agent-current").await;
+    let read = || inspect_runtime(&state, "agent_runtime.inspect", "agent-current");
+    assert_eq!(read().await["pendingNativeRehost"]["state"], "applying");
+    drop(current);
+}
+
+#[tokio::test]
+async fn a_refused_restart_is_no_longer_pending() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    select_native(&state, "agent-current").await;
+    let mut changes = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
+    let mut reservation = reserve(&state.hmux_identity.discovery_root, CURRENT);
+    let read = || inspect_runtime(&state, "agent_runtime.inspect", "agent-current");
+    assert_eq!(read().await["pendingNativeRehost"]["state"], "applying");
+    reservation
+        .complete(RecoveryCompletion {
+            target_session_id: CURRENT.0.into(),
+            target_workspace_id: CURRENT.1.into(),
+            target_build_id: "precondition".into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+            outcome: "refused_precondition".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: None,
+        })
+        .unwrap();
+    // No binding changed. The desktop still needs to read again.
+    sweep(
+        state.hmux_identity.discovery_root.clone(),
+        Arc::new(WriterGone::default()),
+        state.store.as_ref(),
+        &state,
+        &mut CompletedRehosts::default(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), changes.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        crate::agent_change_feed::AgentChangeEvent::Changed(vec![
+            AgentIdV1::new("agent-current").unwrap()
+        ])
+    );
+    assert!(read().await.get("pendingNativeRehost").is_none());
+}
+
+#[tokio::test]
+async fn an_unreadable_journal_is_distinct_from_a_clear_source() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    select_native(&state, "agent-current").await;
+    let read = || inspect_runtime(&state, "agent_runtime.projection.inspect", "agent-current");
+    assert!(read().await.get("pendingNativeRehost").is_none());
+    std::fs::write(
+        state.hmux_identity.discovery_root.join(".recovery"),
+        "broken",
+    )
+    .unwrap();
+    assert_eq!(
+        read().await["pendingNativeRehost"],
+        json!({"state":"unavailable"})
+    );
+}
+
+#[tokio::test]
+async fn inspection_does_not_repair_a_missing_admission_lock() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    bind(&state, "agent-current", CURRENT, 10).await;
+    select_native(&state, "agent-current").await;
+    let root = &state.hmux_identity.discovery_root;
+    drop(reserve(root, CURRENT));
+    let lock = root.join(".recovery/journal_admission.lock");
+    std::fs::remove_file(&lock).unwrap();
+    let observed = inspect_runtime(&state, "agent_runtime.inspect", "agent-current").await;
+    assert!(!lock.exists());
+    assert_eq!(
+        observed["pendingNativeRehost"],
+        json!({"state":"unavailable"})
+    );
 }

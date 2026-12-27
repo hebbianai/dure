@@ -1,3 +1,4 @@
+import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { type ComponentProps, useEffect, useState } from "react";
@@ -179,8 +180,9 @@ export function NativeAgentPanel({
   const resuming = ownedResuming ?? false;
   useHoldLaunchPicks(agent, resuming);
   const chatHandoverInFlight = useChatHandoverInFlight(agentId);
+  const restart = useNativeRehostState(agent);
   const runtimeTransitioning =
-    resuming || launchSelection.switching || chatHandoverInFlight;
+    !!restart || resuming || launchSelection.switching || chatHandoverInFlight;
   useNamedPaneAction(
     props.api.id,
     "switch_runtime:chat",

@@ -1,3 +1,5 @@
+import { nativeRehostState } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
@@ -145,6 +147,7 @@ export function useAgentUpdatingLine(
 	agentId: string,
 	paneId: string,
 ): string | null {
+	const status = useNativeRehostState(agentId);
 	const runTo = useSyncExternalStore(
 		subscribeAgentUpdateRun,
 		() =>
@@ -168,7 +171,8 @@ export function useAgentUpdatingLine(
 	// once the new Host is recorded, a moment before the request settles.
 	const paneTo = useRef<string | null>(null);
 	paneTo.current = rehosting ? (offer?.toVersion ?? paneTo.current) : null;
-	if (restarting && ended) return t("agents.restart.restarting");
+	if (status === "unavailable") return t("common.unavailable");
+	if (status === "applying" || (restarting && ended)) return t("agents.restart.restarting");
 	const version = runTo !== null && ended ? runTo : paneTo.current;
 	return version === null ? null : t("agents.update.paneUpdating", { version });
 }
@@ -220,6 +224,7 @@ export function useAgentRestart(agent: Agent): {
 		state.projects.find((one) => one.id === agent.projectId),
 	);
 	const { state: shown, observed } = useAgentDisplayState(agent);
+	const rehost = useNativeRehostState(agent);
 	const parked = useStore((state) => !!state.agentRuntimeRepair[agent.id]);
 	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
 		agentUpdateRowInHand(agent.id),
@@ -229,7 +234,7 @@ export function useAgentRestart(agent: Agent): {
 			? { cancel: () => cancelAgentRestart(agent.id) }
 			: {};
 	}
-	return (observed && shown === "exited") || parked
+	return rehost || (observed && shown === "exited") || parked
 		? {}
 		: { restart: agentRestart(agent, project, releases) };
 }
@@ -242,9 +247,13 @@ export function useOlderAgents(): AgentUpdateCandidate[] {
 	const reads = useAgentHostBuildStore((state) => state.backends);
 	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const presentations = useStore((state) => state.agentRuntimeLaunchPresentation);
 	return useMemo(
-		() => olderAgents(agents, projects, reads, releases),
-		[releases, reads, agents, projects],
+		() => olderAgents(
+			agents.filter((agent) => !nativeRehostState(agent, presentations[agent.id])),
+			projects, reads, releases,
+		),
+		[releases, reads, agents, projects, presentations],
 	);
 }
 
@@ -263,6 +272,9 @@ function useAgentUpdateOffer(
 				agentId === undefined
 					? undefined
 					: state.agents.find((one) => one.id === agentId);
+			if (found && nativeRehostState(found, state.agentRuntimeLaunchPresentation[found.id])) {
+				return [undefined, undefined] as const;
+			}
 			return [
 				found,
 				found && state.projects.find((one) => one.id === found.projectId),

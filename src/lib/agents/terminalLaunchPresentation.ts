@@ -1,12 +1,22 @@
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
 import {
 	type AgentRuntimeLaunchPresentation,
+	nativeRehostState,
 	projectAgentRuntimeLaunchPresentation,
 } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+
+export function useNativeRehostState(target: Agent | string | undefined) {
+	return useStore((state) => {
+		const agent = typeof target === "string"
+			? state.agents.find((one) => one.id === target)
+			: target;
+		return agent && nativeRehostState(agent, state.agentRuntimeLaunchPresentation[agent.id]);
+	});
+}
 
 /** Reads of a runtime that is still changing before this one gives up. */
 const READ_LIMIT = 8;
@@ -69,5 +79,6 @@ export async function readTerminalLaunchPresentation(
 		routeAuthority: observed.routeAuthority,
 		selectionRevision: observed.selectionRevision,
 		launchSelection: observed.launchSelection,
+		pendingNativeRehost: observed.pendingNativeRehost,
 	});
 }

@@ -311,6 +311,7 @@ async function liveMatches(runs, inspect, { environment, ...scope }) {
  * to be woken `dormant`, as dure runtime get says. */
 export function runtimeStateLabel(observation) {
   if (!observation?.state) return "unavailable";
+  if (observation.pendingNativeRehost) return observation.pendingNativeRehost.state;
   if (agentRuntimeRestingSinceMs(observation) !== undefined) return "resting";
   if (agentRuntimeWakeTarget(observation)) return "dormant";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"

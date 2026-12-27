@@ -4,7 +4,7 @@ import { backendRequestFailure, isBackendRequestError } from "./backend-request-
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, nativeRehostLines } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
@@ -564,7 +564,7 @@ export async function collectRunsCommand({
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
-        runtime: runtime.result };
+        ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -801,7 +801,7 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-      ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
+      ...(runtime.pendingNativeRehost ? nativeRehostLines(report) : report.resumeRefusal ? [report.resumeRefusal.message] : [
         `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
         `Recover: ${runCommandLine(reference, "resume")}`,
       ]),

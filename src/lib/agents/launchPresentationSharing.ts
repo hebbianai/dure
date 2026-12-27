@@ -13,6 +13,7 @@ import {
 	hearWindows,
 	tellWindows,
 } from "@/lib/platform/windowBroadcast";
+import { isPendingNativeRehost } from "../../../cli/lib/contracts/agent-runtime.mjs";
 import { useStore } from "@/store";
 import {
 	isProviderEffortSelection,
@@ -41,6 +42,8 @@ export function readLaunchPresentation(
 		typeof presentation?.ownerKey !== "string" ||
 		!Number.isSafeInteger(presentation.selectionRevision) ||
 		!routeAuthority ||
+		(presentation.pendingNativeRehost !== undefined &&
+			!isPendingNativeRehost(presentation.pendingNativeRehost)) ||
 		!selection ||
 		!(selection.model === null || isProviderModelSelection(selection.model)) ||
 		!(
@@ -54,6 +57,7 @@ export function readLaunchPresentation(
 		agentId: told.agentId,
 		presentation: {
 			ownerKey: presentation.ownerKey,
+			pendingNativeRehost: presentation.pendingNativeRehost,
 			routeAuthority,
 			selectionRevision: presentation.selectionRevision as number,
 			launchSelection: {

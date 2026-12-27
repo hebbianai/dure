@@ -994,6 +994,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
+        rehost_watches: Default::default(),
         managed_rehost_recovery_wake: Notify::new(),
         goal_wakeup: Notify::new(),
         runtime_idle: idle::IdleRuntime::from_environment(),

@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { omitRemovedAgentRecords } from "@/lib/agents/removedAgentRecords";
 import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
 import { installAgentRuntimeProjectionReconciliationRuntime } from "@/lib/agents/agentRuntimeProjectionReconciliationRuntime";
-import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { projectAgentRuntimeAtRest, projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import type { HmuxControlPlaneCensus, HmuxSessionSummary } from "@/lib/ipc";
 import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { useStore } from "@/store";
@@ -738,6 +738,28 @@ it("adopts a successor published after an early read still named the retired sou
 	await vi.runAllTimersAsync();
 	expect(inspect).toHaveBeenCalledTimes(3);
 	expect(projectRuntime).toHaveBeenCalledOnce();
+	runtime.stop();
+});
+
+it("shows a journaled restart until an announcement, without polling it", async () => {
+	vi.useFakeTimers();
+	const agent = nativeAgent();
+	setAgents([agent]);
+	const { inspect, projectAtRest, runtime } = harness();
+	projectAtRest.mockImplementation(projectAgentRuntimeAtRest);
+	const pendingNativeRehost = { state: "applying", operationId: "held-1" };
+	inspect.mockResolvedValue({ ...stableNative(agent), pendingNativeRehost });
+	runtime.request({ agentId: agent.id, evidence: "retired", origin: "hmux" });
+	await vi.runAllTimersAsync();
+	const shown = () => useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost;
+	expect(shown()).toEqual(pendingNativeRehost);
+	expect(inspect).toHaveBeenCalledOnce();
+
+	inspect.mockResolvedValue(stableNative(agent));
+	runtime.request({ agentId: agent.id, evidence: "refused", origin: "backend" });
+	await vi.runAllTimersAsync();
+	expect(shown()).toBeUndefined();
+	expect(inspect).toHaveBeenCalledTimes(2);
 	runtime.stop();
 });
 

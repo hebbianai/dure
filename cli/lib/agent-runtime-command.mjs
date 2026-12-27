@@ -1,3 +1,4 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { randomUUID } from "node:crypto";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -11,6 +12,7 @@ import {
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
   AGENT_RUNTIME_AT_REST_CAPABILITY,
+  agentRuntimeTerminalSession,
   agentRuntimeTargetCheck,
   agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
@@ -376,6 +378,16 @@ export async function collectAgentRuntimeCommand({
           message: "The switch was saved, but the provider exited as it started, so nothing is running. " +
             `Restart its conversation with: dure runs resume ${agentId} --confirm-restart${backendOption}` } };
     }
+    const pending = result.pendingNativeRehost;
+    if (action === "get" && pending?.state === "applying") {
+      const source = agentRuntimeTerminalSession(result);
+      const local = backend.profile.transport?.kind === "local";
+      const finish = managedRehostFinishCommand({ agentId, operationId: pending.operationId,
+        sourceSessionId: source.sessionId, sourceWorkspaceId: source.workspaceId,
+        backendId: local ? backend.profile.id : undefined });
+      return { ...base, ok: true, backend: response.backend, result,
+        continuation: { finish, ...(!local && { onExecutionHost: true }) } };
+    }
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
     const failed = backendRequestFailure(error, backend.profile);
@@ -534,6 +546,13 @@ function formatLastWeek(week) {
     ? [`Last 7 days: ${counts[0]} rested · ${counts[1]} woken · ${counts[2]} failed to wake`] : [];
 }
 
+export function nativeRehostLines(report) {
+  const held = report.continuation;
+  return held?.finish
+    ? [`${held.onExecutionHost ? "Finish on the execution host" : "Finish"}: ${dureCommandLine(held.finish)}`]
+    : ["Restart status unavailable. Dure could not read the Hmux journal."];
+}
+
 export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   const labelFor = (agentId, explicitName) =>
@@ -570,8 +589,10 @@ export function formatAgentRuntimeCommand(report, { registry } = {}) {
   const repair = agentRuntimeRepairTarget(report.result);
   const failure = agentRuntimeTargetFailure(report.result);
   const label = labelFor(report.agentId, report.agentName ?? report.result.projectionContext?.agent?.name);
+  const restart = report.result.pendingNativeRehost;
   const lines = [
-    `${label}: ${restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
+    `${label}: ${restart?.state ?? (restingSinceMs !== undefined ? "resting" : wakeTarget ? "dormant" : report.result.state ?? "stable")}${profile ? ` (${profile})` : ""}`,
+    ...(restart ? nativeRehostLines(report) : []),
     ...(restingSinceMs === undefined ? [] : [`Resting since: ${new Date(restingSinceMs).toISOString()}`]),
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
     ...(report.result.closedBy ? [`Closed by: ${report.result.closedBy}`] : []),

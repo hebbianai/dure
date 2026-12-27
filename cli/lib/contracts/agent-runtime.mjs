@@ -148,6 +148,11 @@ export function parseAgentRuntimeWaitingEnvelope(value) {
   return atRest ? { atRest, reasonCode: value.reasonCode } : undefined;
 }
 
+export function isPendingNativeRehost(value) {
+  return value?.state === "unavailable" ||
+    (value?.state === "applying" && isDureDomainIdV1(value.operationId));
+}
+
 export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
   if (!record(value) || value.schemaVersion !== 1) return undefined;
   const context = value.projectionContext;
@@ -156,6 +161,8 @@ export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
     if (!validProjectionContext(context, agentId)) return undefined;
   }
   if (value.state === "stable") {
+    const pending = value.pendingNativeRehost;
+    if (pending !== undefined && (!agentRuntimeTerminalSession(value) || !isPendingNativeRehost(pending))) return undefined;
     return hasRequiredRuntimeFields(value, [
       "state", "schemaVersion", "receipt", "projectionContext",
     ]) && receiptEnvelope(value.receipt, agentId) &&

@@ -1,3 +1,4 @@
+import { managedRehostFinishCommand } from "./managed-rehost-identity.mjs";
 import { CLOUD_NOT_RESUMABLE } from "./run-launch.mjs";
 import { agentDisplayName, loadSessionClientProjection } from "./client-registry.mjs";
 import { withAgentId } from "./run-reference.mjs";
@@ -5,7 +6,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand, nativeSourceUnavailable, restartNowLines,
+  formatRecoveryOutcome, nativeSourceUnavailable, restartNowLines,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";

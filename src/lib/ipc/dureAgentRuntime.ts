@@ -801,12 +801,10 @@ function parseInspectResult(
 			routeAuthority,
 			false,
 		);
-		const stable = {
+		return {
 			state: "stable",
 			...receipt,
-		} as const;
-		return {
-			...stable,
+			...(result.pendingNativeRehost && { pendingNativeRehost: result.pendingNativeRehost }),
 			projectionContext: parseProjectionContext(result.projectionContext),
 			...atRestOf(result),
 		};

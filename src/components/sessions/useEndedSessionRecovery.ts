@@ -1,3 +1,4 @@
+import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { exitedAtSignIn, useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
@@ -73,9 +74,11 @@ export function useEndedSessionRecovery(
 	const panelId = paneId ?? `agent:${agent.id}`;
 	const awaitsFirstStart = managedAgentAwaitsFirstStart(agent);
 	const restingSinceMs = useAgentAttention((state) => state.restingSince[agent.id]);
+	const restart = useNativeRehostState(agent);
 	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
+		transitioning: !!restart,
 		...(resumable ? {} : { unresumable: true }),
 		remote: agent.runtimeBinding?.source === "ssh",
 		worktree: managedAgentWorktreeRecovery(agent, project),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
+import { useNativeRehostState } from "@/lib/agents/terminalLaunchPresentation";
 import { t } from "@/lib/i18n";
 import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { inspectAgentWorktree } from "@/lib/sessions/managed/agentWorktreeInspection";
@@ -28,6 +29,7 @@ export function resumeFailureText(cause: unknown, named: boolean): string {
  * that is gone leaves the choice to that end bar, as the reboot recovery
  * does. One at a time; a failure says why in a toast. */
 export function useWorkResume(agent: Agent | undefined): { resume?: () => void; resuming: boolean } {
+	const restart = useNativeRehostState(agent);
 	const continuation = useConversationContinuation(agent);
 	// Whether another session writes its conversation: asked once.
 	useEffect(() => {
@@ -53,5 +55,5 @@ export function useWorkResume(agent: Agent | undefined): { resume?: () => void; 
 			}
 		})();
 	}, [agent, resuming]);
-	return { ...(agent && continuation.state === "none" ? { resume } : {}), resuming };
+	return { ...(agent && !restart && continuation.state === "none" ? { resume } : {}), resuming };
 }

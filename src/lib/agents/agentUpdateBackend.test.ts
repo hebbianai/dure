@@ -97,6 +97,15 @@ beforeEach(() => {
 });
 
 describe("an agent's restart", () => {
+	it.each([{ state: "applying", operationId: "held-1" }, { state: "unavailable" }])(
+		"waits instead of sending a second restart when inspection says %j",
+		async (pendingNativeRehost) => {
+			mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost });
+			await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting" });
+			expect(mocks.hibernate).not.toHaveBeenCalled();
+		},
+	);
+
 	it("follows the committed runtime when the restart answers that it runs", async () => {
 		mocks.inspect.mockResolvedValueOnce(stable(4));
 		mocks.hibernate.mockResolvedValueOnce(stable(5));
