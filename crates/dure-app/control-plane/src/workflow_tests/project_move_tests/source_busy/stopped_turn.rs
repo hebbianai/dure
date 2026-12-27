@@ -170,7 +170,7 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
 /// The new session is told by name which process of the old one still runs
 /// (#4681): one in a process session of its own that outlived the provider,
 /// neither one that ended nor a helper that shares the provider's session.
-/// Its command goes to the terminal alone: nothing stored holds it.
+/// Its arguments are told nowhere.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {

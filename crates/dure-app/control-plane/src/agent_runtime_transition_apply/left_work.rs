@@ -76,6 +76,19 @@ impl LeftWorkNotes {
         self.keep(operation, Some(Vec::new()));
     }
 
+    /// For a round that sees no process of the source. It may have ended by
+    /// the stop an earlier note was taken for, so the processes named there
+    /// stand. That nothing ran does not: something may have started since.
+    fn keep_unseen(&self, operation: &OperationIdV1) {
+        if self
+            .of(operation)
+            .flatten()
+            .is_none_or(|noted| noted.is_empty())
+        {
+            self.keep(operation, None);
+        }
+    }
+
     fn of(&self, operation: &OperationIdV1) -> Option<Option<Vec<Noted>>> {
         let notes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, noted) = notes.iter().find(|(kept, _)| kept == operation)?;
@@ -164,15 +177,15 @@ fn program_of(command: &str) -> String {
 
 /// Notes what runs under `provider`, right before the stop `operation` makes
 /// of it. A reading that fails or takes too long is noted as such: the stop
-/// goes on. Without a process to look at, an earlier round's note stands: the
-/// source may have ended by the stop it was taken for.
-pub(crate) async fn note(state: &ServiceState, operation: &OperationIdV1, provider: Option<u32>) {
-    let noted = match provider {
-        Some(provider) => read(move || read_own_sessions(provider)).await,
-        None if state.left_work.of(operation).is_some() => return,
-        None => None,
-    };
-    state.left_work.keep(operation, noted);
+/// goes on.
+pub(super) async fn note(state: &ServiceState, operation: &OperationIdV1, provider: Option<u32>) {
+    match provider {
+        Some(provider) => {
+            let noted = read(move || read_own_sessions(provider)).await;
+            state.left_work.keep(operation, noted);
+        }
+        None => state.left_work.keep_unseen(operation),
+    }
 }
 
 /// What still runs of what the source of `committed` had left. A Resume goes
@@ -490,6 +503,20 @@ mod tests {
         notes.keep(&operation(1), None);
         assert_eq!(notes.of(&operation(1)), Some(None));
         assert_eq!(notes.of(&operation(2)), Some(Some(vec![noted(1, 2)])));
+    }
+
+    #[test]
+    fn a_round_that_sees_no_process_keeps_only_the_processes_named_before() {
+        let notes = LeftWorkNotes::default();
+        let operation = OperationIdV1::new("stop").unwrap();
+        notes.keep_unseen(&operation);
+        assert_eq!(notes.of(&operation), Some(None));
+        notes.keep(&operation, Some(vec![noted(1, 2)]));
+        notes.keep_unseen(&operation);
+        assert_eq!(notes.of(&operation), Some(Some(vec![noted(1, 2)])));
+        notes.keep(&operation, Some(Vec::new()));
+        notes.keep_unseen(&operation);
+        assert_eq!(notes.of(&operation), Some(None));
     }
 
     /// The same with real processes, which this test starts and ends by the

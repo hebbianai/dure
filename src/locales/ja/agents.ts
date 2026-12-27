@@ -1076,7 +1076,7 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "今すぐ更新",
 	"agents.update.restartAnyway": "そのまま再起動",
 	"agents.update.stopBackgroundConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれませんが、エージェントが始めたスクリプトは動き続けることがあります。",
-	"agents.update.stopAndUpdate": "止めて更新",
+	"agents.update.stopAndUpdate": "再起動して更新",
 	"agents.update.state.scheduledTasks": "予定済みのタスクがあるため、あなたを待っています。",
 	"agents.update.auto.title": "更新のたびにエージェントも更新",
 	"agents.update.auto.desc": "Dure を更新すると、エージェントは手が空いたときに新しいリリースで再起動します。予定済みのタスク、送信されていないテキスト、質問があるエージェントはあなたを待ちます。10 分たってもバックグラウンド作業が残っているエージェントには、終えるよう一度だけ依頼します。",

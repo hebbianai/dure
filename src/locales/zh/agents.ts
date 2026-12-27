@@ -1075,7 +1075,7 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "立即更新",
 	"agents.update.restartAnyway": "仍然重启",
 	"agents.update.stopBackgroundConfirm": "会立即重启。其后台任务不会延续，但它启动的脚本可能仍在运行。",
-	"agents.update.stopAndUpdate": "停止并更新",
+	"agents.update.stopAndUpdate": "重启并更新",
 	"agents.update.state.scheduledTasks": "有计划任务，所以在等你处理。",
 	"agents.update.auto.title": "每次更新后也更新代理",
 	"agents.update.auto.desc": "Dure 更新后，代理会在空闲时于新版本上重启。有计划任务、未发送文本或问题的代理会等你处理。10 分钟后仍有后台工作的代理，会收到一次结束该工作的请求。",

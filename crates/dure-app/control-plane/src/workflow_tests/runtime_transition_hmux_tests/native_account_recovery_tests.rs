@@ -947,7 +947,7 @@ exec sleep 300
 
 /// Recovery's own move, through the real stop of a real Host, leaves the
 /// server its provider had started running, and the new session is told of it
-/// by process ID and command, not of the helper that ended with the provider
+/// by process ID and program, not of the helper that ended with the provider
 /// (#4681).
 #[cfg(target_os = "linux")]
 #[tokio::test]

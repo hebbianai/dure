@@ -1077,7 +1077,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.updateNow": "Update now",
 	"agents.update.restartAnyway": "Restart anyway",
 	"agents.update.stopBackgroundConfirm": "Restarts it now. Its background work doesn't carry over, but a script it started may still run.",
-	"agents.update.stopAndUpdate": "Stop & update",
+	"agents.update.stopAndUpdate": "Restart & update",
 	"agents.update.state.scheduledTasks": "Has scheduled tasks, so it waits for you.",
 	"agents.update.auto.title": "Update agents after each update",
 	"agents.update.auto.desc": "After Dure updates, agents restart on the new release once they rest. An agent with scheduled tasks, unsent text or a question waits for you. An agent that still has background work after 10 minutes is asked once to end it.",

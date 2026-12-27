@@ -1990,14 +1990,7 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
             agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
         ));
         let parked = active_switch(&state).await.unwrap();
-        // What the stop noted stands when a later round finds no process.
         state.left_work.keep_empty(&admitted.intent.operation_id);
-        agent_runtime_transition_apply::left_work::note(
-            &state,
-            &admitted.intent.operation_id,
-            None,
-        )
-        .await;
         let launches = launcher.requests();
         assert_eq!(launches.len(), 1, "{provider}: {:?}", parked.target_failure);
         assert_eq!(launches[0].initial_prompt, None, "{provider}");
