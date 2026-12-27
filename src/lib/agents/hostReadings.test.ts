@@ -259,10 +259,13 @@ describe("the shared table of Host readings", () => {
 			for (const step of item.steps) {
 				const word = step.shows.displayState as AgentDisplayState;
 				expect(Object.keys(AGENT_STATUS_MARK)).toContain(word);
-				expect(["signedOut", "unknown"]).not.toContain(word);
+				expect(["signedOut", "limit", "unknown"]).not.toContain(word);
 				expect(
 					presentedDisplayState({
-						displayState: word as Exclude<AgentDisplayState, "signedOut">,
+						displayState: word as Exclude<
+							AgentDisplayState,
+							"signedOut" | "limit"
+						>,
 						...(step.shows.signedOut ? { signedOut: true } : {}),
 					}),
 				).toBe(step.shows.signedOut ? "signedOut" : word);

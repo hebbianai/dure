@@ -340,13 +340,19 @@ fn validate_projected_conversation_identity(
 
 #[cfg(test)]
 mod tests {
-    use super::{conversation_writer_in, validate_projected_conversation_identity, ConversationWriter};
+    use super::validate_projected_conversation_identity;
+    #[cfg(unix)]
+    use super::{conversation_writer_in, ConversationWriter};
+    #[cfg(unix)]
     use hmux_client::recovery_journal::managed_create_ledger::{
         reserve_with_rehost_recipe_and_conversation, ManagedCreateLedgerState,
     };
-    use hmux_client::ProviderConversationIdentitySeed;
+    #[cfg(unix)]
     use hmux_client::{
         ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, PermissionMode,
+        ProviderConversationIdentitySeed,
+    };
+    use hmux_client::{
         EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion,
         ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
         SessionDescriptor, SessionLifecycle, VersionRange,

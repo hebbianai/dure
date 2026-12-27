@@ -8,8 +8,8 @@ import {
   PERSON_WAIT_EPISODES,
 } from "@/lib/agents/agentStateModel";
 export const SPACES_STATUS_RANK = {
-  error: 0, blocked: 1, signedOut: 2, input: 3, working: 4,
-  connecting: 5, waiting: 6, exited: 7, unknown: 8,
+  error: 0, blocked: 1, limit: 2, signedOut: 3, input: 4, working: 5,
+  connecting: 6, waiting: 7, exited: 8, unknown: 9,
 } satisfies Record<AgentDisplayState, number>;
 
 type UnopenedAgentOrder = { unread: boolean; state: AgentDisplayState; name: string };

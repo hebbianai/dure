@@ -631,6 +631,6 @@ pub(super) async fn until_done<A, P>(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "removed_phones_tests.rs"]
 mod tests;

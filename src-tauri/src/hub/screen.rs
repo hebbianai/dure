@@ -101,7 +101,7 @@ impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTri
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;

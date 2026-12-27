@@ -114,7 +114,7 @@ export function useAppAgentNow(
 		}),
 	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
-	const restsAfterFailure = useAgentAttention((facts) => id !== undefined && facts.restingAfterFailure[id] === true);
+	const restsAfterFailure = useAgentAttention((facts) => (id === undefined ? undefined : facts.restingAfterFailure[id]));
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
@@ -135,13 +135,22 @@ export function useAppAgentNow(
 export function stopWords(
 	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
 	nowMs = Date.now(),
-): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
+	atLimit = false,
+): { text: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
 	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
 			? agentRecoveryText({ limitResetsAtMs }, nowMs)
 			: undefined;
-	if (limit) return { text: limit, recoveries: [] };
+	if (limit) return { text: limit, atLimit: true, recoveries: [] };
+	if (atLimit) {
+		return {
+			text: t("agents.status.limitReached"),
+			atLimit: true,
+			...(sinceMs === undefined ? {} : { atMs: sinceMs }),
+			recoveries: [],
+		};
+	}
 	return {
 		text: t("agents.chat.lifecycle.turn_failed"),
 		...(sinceMs === undefined ? {} : { atMs: sinceMs }),

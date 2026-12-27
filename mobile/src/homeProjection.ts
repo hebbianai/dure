@@ -3,6 +3,7 @@ import { compareWaitStart } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel, agentRowStatus } from "@/lib/agents/agentRowModel";
 import {
 	type AgentDisplayState,
+	isFailedDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
 	shownAgentState,
@@ -325,7 +326,7 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
 /** The agent rests, and its last turn had failed (#3928): it needs its person
  * as it did before the rest, and writing to it wakes it. */
 export function restsAfterFailure(view: Pick<HomeRow, "displayState" | "restingSinceMs">): boolean {
-	return view.restingSinceMs !== undefined && view.displayState === "error";
+	return view.restingSinceMs !== undefined && isFailedDisplayState(view.displayState);
 }
 
 /**
