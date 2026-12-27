@@ -8,7 +8,7 @@ use crate::agent_start;
 use crate::refusal_record::AskedStart;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 use dure_app::{
-    AgentExecutionProfileV1, AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
+    AgentIdV1, DomainStore, ProviderCredentialProfileStore, ProviderIdV1,
     ProviderLaunchPermissionOverrideV1,
 };
 use dure_hub_protocol::HubCatalog;
