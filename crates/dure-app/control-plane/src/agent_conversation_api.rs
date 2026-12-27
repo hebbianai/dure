@@ -1258,7 +1258,10 @@ where
                 .binding(&request.interaction_session_id)
                 .await?;
             if let Some(binding) = binding
-                && self.stops(&binding).await?
+                && self.stops(
+                    &binding,
+                    self.service.runs_in_cloud(&binding.agent_id).await?,
+                )
             {
                 self.service.keep_stop_asked(&request).await;
             }
@@ -1272,19 +1275,15 @@ where
 
     /// Whether a turn of `binding`'s agent can be stopped: its provider's own
     /// answer ([`AgentProviderCommands::stops`]), or, while none is registered
-    /// (the backend just started, or attaching fails), what where the
-    /// conversation runs says.
-    pub(crate) async fn stops(
-        &self,
-        binding: &AgentInteractionBindingV1,
-    ) -> Result<bool, AgentConversationApiErrorV1> {
-        if let Ok(provider) = self.runtime_registry.for_stop(binding) {
-            return Ok(provider.stops());
+    /// (the backend just started, or attaching fails), what `in_cloud`,
+    /// where the conversation runs, says.
+    pub(crate) fn stops(&self, binding: &AgentInteractionBindingV1, in_cloud: bool) -> bool {
+        match self.runtime_registry.for_stop(binding) {
+            Ok(provider) => provider.stops(),
+            Err(_) => {
+                !in_cloud || crate::managed_structured_runtime::cloud::stops(&binding.provider_id)
+            }
         }
-        Ok(
-            crate::managed_structured_runtime::cloud::stops(&binding.provider_id)
-                || !self.service.runs_in_cloud(&binding.agent_id).await?,
-        )
     }
 
     async fn commands(
@@ -1395,15 +1394,15 @@ pub(crate) async fn project_hints(
     else {
         return Ok(());
     };
-    if state
+    let in_cloud = state
         .store
         .agent_runs_in_cloud(&binding.agent_id)
         .await
-        .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
-    {
+        .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?;
+    if in_cloud {
         result["place"] = json!({"kind":"cloud"});
     }
-    if !state.agent_conversations.stops(&binding).await? {
+    if !state.agent_conversations.stops(&binding, in_cloud) {
         result["stops"] = json!(false);
     }
     Ok(())

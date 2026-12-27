@@ -776,7 +776,8 @@ async fn only_a_claude_cloud_turn_has_no_stop_while_its_runtime_is_away() {
         service.create(binding).await.unwrap();
         crate::timeline_bridge_test_support::leave_a_turn_running(&service, binding, "away").await;
         let api = AgentConversationApi::new(service, Default::default());
-        assert_eq!(api.stops(binding).await.unwrap(), stops, "{provider}");
+        let in_cloud = store.agent_runs_in_cloud(&binding.agent_id).await.unwrap();
+        assert_eq!(api.stops(binding, in_cloud), stops, "{provider}");
 
         let stop = dure_app::AgentInterruptTurnRequestV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
