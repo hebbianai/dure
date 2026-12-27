@@ -13,7 +13,7 @@ import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents
 import { restingText } from "@/lib/agents/restingWords";
 import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { presentTurnFailure, type TurnFailureRecovery } from "@/lib/agents/chat/turnFailureReason";
+import { presentTurnFailure, type TurnFailureRecovery, turnFailureRowCopy } from "@/lib/agents/chat/turnFailureReason";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
@@ -135,42 +135,27 @@ export function useAppAgentNow(
 export function stopWords(
 	{ sinceMs, limitResetsAtMs, promptWaits, reason, cause }: AgentStop,
 	nowMs = Date.now(),
-): { text: string; atMs?: number; recoveries: readonly TurnFailureRecovery[] } {
+): { text: string; atMs?: number; atLimit?: true; recoveries: readonly TurnFailureRecovery[] } {
 	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits"), recoveries: [] };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
 			? agentRecoveryText({ limitResetsAtMs }, nowMs)
 			: undefined;
-	if (limit) return { text: limit, recoveries: [] };
+	if (limit) return { text: limit, atLimit: true, recoveries: [] };
+	const failure = reason && presentTurnFailure(reason, cause);
 	return {
-		text: t(reason ? presentTurnFailure(reason, cause).copy : "agents.chat.lifecycle.turn_failed"),
+		text: t(failure?.copy ?? "agents.chat.lifecycle.turn_failed"),
+		...(failure?.atLimit && { atLimit: true }),
 		...(sinceMs === undefined ? {} : { atMs: sinceMs }),
 		recoveries: ["go_on"],
 	};
 }
 
-/** The same reasons in a row's few words, by their sentence. A reason that
- * says no more than that the turn failed has none. */
-const ROW_STOP_WORDS: Readonly<Record<string, string>> = {
-	"agents.chat.turnFailure.authenticationFailed": "work.conversations.failed.signIn",
-	"agents.chat.turnFailure.contextWindowExceeded": "work.conversations.failed.tooLong",
-	"agents.chat.turnFailure.modelUnavailable": "work.conversations.failed.noModel",
-	"agents.chat.turnFailure.requestRejected": "work.conversations.failed.refused",
-	"agents.chat.turnFailure.providerUnavailable": "work.conversations.failed.unavailable",
-	"agents.chat.turnFailure.connectionLost": "work.conversations.failed.connection",
-	"agents.chat.turnFailure.runtimeOutdated": "work.conversations.failed.update",
-	"agents.chat.turnFailure.runtimeReplaced": "work.conversations.failed.replaced",
-	"agents.chat.turnFailure.usageLimit": "work.conversations.failed.usageLimit",
-	"agents.chat.turnFailure.rateLimit": "work.conversations.failed.rateLimit",
-	"agents.chat.turnFailure.thisModelLimit": "work.conversations.failed.modelLimit",
-};
-
-/** Why an agent stopped, as its row says it. */
-export function rowStopWords(stop: AgentStop): string {
-	const { text, recoveries } = stopWords(stop);
-	// Only a failed turn can be gone on from; the other words are short already.
-	if (!stop.reason || recoveries.length === 0) return text;
-	return t(ROW_STOP_WORDS[presentTurnFailure(stop.reason, stop.cause).copy] ?? "agents.chat.lifecycle.turn_failed");
+/** Why an agent stopped, as its row says it: in a few words, and as the line
+ * under its conversation does where that is short already. */
+export function rowStopWords(stop: AgentStop, nowMs = Date.now()): string {
+	const { text, recoveries } = stopWords(stop, nowMs);
+	return stop.reason && recoveries.includes("go_on") ? t(turnFailureRowCopy(stop.reason, stop.cause)) : text;
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

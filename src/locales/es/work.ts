@@ -59,7 +59,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notRunningMessageWaits": "No está en ejecución · tu mensaje espera",
 	"work.conversations.restingMessageWaits": "En reposo · tu mensaje espera",
 	"work.conversations.stopped": "Se detuvo antes de terminar",
-	"work.conversations.failed.signIn": "El turno falló · sesión no válida",
+	"work.conversations.failed.signIn": "El turno falló · inicio de sesión no válido",
 	"work.conversations.failed.tooLong": "El turno falló · conversación demasiado larga",
 	"work.conversations.failed.noModel": "El turno falló · modelo no disponible",
 	"work.conversations.failed.refused": "El turno falló · solicitud rechazada",

@@ -34,8 +34,8 @@ use crate::agent_conversation_api::{
     AgentConversationRuntimeRegistry, serve_subscription, write_subscription_event,
 };
 use crate::agent_conversation_outcome::{
-    ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
-    read_tail,
+    ChatRuntime, ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, chat_runtime,
+    latest_turn_completed, read_tail,
 };
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
@@ -89,8 +89,8 @@ pub(crate) struct TurnFailure {
 }
 
 impl TurnFailure {
-    /// The failure `page` ends on. The rows of its cause stand right before
-    /// it, under the same prompt.
+    /// The conversation's latest failure, with its cause where `page` still
+    /// holds both: the cause's rows stand before it, under the same prompt.
     fn read(page: &AgentTimelinePageV1) -> Option<Self> {
         let failure = page.latest_failure.as_ref()?;
         let prompt = page
@@ -529,9 +529,8 @@ async fn activity(
     let mut attention_since_ms = None;
     let mut turn_failure = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
-        // A cloud turn's loss is two rows, committed together, and a failure
-        // with its cause and its provider's words three.
-        let page = read_tail(store, &binding, 3)
+        // A cloud turn's loss is two rows, committed together.
+        let page = read_tail(store, &binding, 2)
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
@@ -539,7 +538,12 @@ async fn activity(
         let attention_id = match (outcome.activity.attention, &outcome.activity.person_wait) {
             (ConversationAttention::Error, Some(wait)) => Some(wait.attention_id.clone()),
             (ConversationAttention::Error, None) => {
-                turn_failure = TurnFailure::read(&page);
+                // Its cause may stand behind a queued message or a restart.
+                turn_failure = read_tail(store, &binding, OUTCOME_TAIL_ROWS)
+                    .await
+                    .map_err(unavailable)?
+                    .as_ref()
+                    .and_then(TurnFailure::read);
                 attention_since_ms = page
                     .latest_failure
                     .as_ref()

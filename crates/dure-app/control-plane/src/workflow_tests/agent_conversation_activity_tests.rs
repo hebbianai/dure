@@ -1394,6 +1394,13 @@ async fn a_subscriber_that_asks_for_the_failure_form_hears_why_a_turn_failed() {
             ],
         )
         .await;
+    // Rows that follow without a new turn leave the reason as it was.
+    let restarted = [
+        ("exited-1", AgentTimelineLifecycleStateV1::SessionExited),
+        ("ready-1", AgentTimelineLifecycleStateV1::SessionReady),
+    ];
+    let restarted = restarted.map(|(id, state)| conversation.lifecycle(id, state));
+    conversation.commit(&chat.state, restarted.into()).await;
     let state = Arc::new(chat.state);
     let agent = &chat.binding.agent_id;
     let why = json!({ "reason": "provider_error", "error": "overloaded", "status": 529 });

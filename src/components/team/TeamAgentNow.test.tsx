@@ -259,6 +259,8 @@ describe("TeamAgentNow", () => {
 		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		// A limit waits for the person; red stays with real failures.
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		cleanup();
 		useAgentAttention.setState({ recoveryLimits: {} });
 		shows();

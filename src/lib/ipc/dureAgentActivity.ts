@@ -34,7 +34,7 @@ export interface DureAgentActivityWaitV1 {
 
 /** Why a turn failed: Dure's reason, and what the provider reported of it
  * where the backend knows that. Its words never come this way. */
-export interface DureAgentActivityFailureV1 {
+interface DureAgentActivityFailureV1 {
 	reason: TurnFailureReason;
 	cause?: TurnFailureCause;
 }

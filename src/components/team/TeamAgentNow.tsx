@@ -88,15 +88,15 @@ export function FailedTurnBar({
 }) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
-	const { text, atMs, recoveries } = failure
-		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, recoveries: failure.recoveries }
+	const { text, atMs, atLimit, recoveries } = failure
+		? { text: t(failure.copy, failure.vars), atMs: stop.sinceMs, atLimit: failure.atLimit, recoveries: failure.recoveries }
 		: stopWords(stop);
 	const detail = failure?.detail && resolveText(failure.detail);
 	// The sentence of a fault that may pass says it all; the provider's code
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={failure?.atLimit}>
+		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={atLimit}>
 			<Quote message={reported} emphasis />
 			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 			{children}
