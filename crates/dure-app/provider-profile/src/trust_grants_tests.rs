@@ -4,17 +4,17 @@ use serde_json::{Value, json};
 pub(crate) const AGY: &str = ".gemini/antigravity-cli/settings.json";
 
 pub(crate) struct Homes {
-    _root: tempfile::TempDir,
+    _root: crate::TrustRoot,
     pub(crate) home: PathBuf,
     folder: PathBuf,
 }
 
 impl Homes {
     pub(crate) fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().canonicalize().unwrap().join("home");
-        let folder = home.join("elsewhere/outside");
-        std::fs::create_dir_all(&folder).unwrap();
+        let root = crate::TrustRoot::new().unwrap();
+        let home = dunce::canonicalize(root.path()).unwrap().join("home");
+        let folder = home.join("elsewhere").join("outside");
+        crate::platform::private_folders(&folder).unwrap();
         let homes = Self {
             _root: root,
             home,
@@ -35,6 +35,14 @@ impl Homes {
                 &json!({"keepMe": 1, "projects": theirs}),
             );
         }
+        homes
+    }
+
+    pub(crate) fn for_project() -> Self {
+        let homes = Self::new();
+        // On Windows a project can only be trusted in the person's own home.
+        #[cfg(windows)]
+        std::fs::remove_dir_all(homes.dure().join("accounts")).unwrap();
         homes
     }
 
@@ -84,6 +92,17 @@ impl Homes {
         grant_folder_trust(&self.dure(), &self.home, grant, || Ok(()))
     }
 
+    fn refuses_registered(&self, grant: &FolderTrustGrant) -> bool {
+        if cfg!(windows) && grant.account.is_some() {
+            let refused = crate::require_multiple_accounts().unwrap_err();
+            assert_eq!(self.grant(grant), Err(refused.clone()));
+            assert_eq!(self.take_back(grant), Err(refused));
+            assert!(self.grants().is_empty());
+            return true;
+        }
+        false
+    }
+
     fn grants(&self) -> Vec<FolderTrustGrant> {
         folder_trust_grants(&self.dure(), &self.home).unwrap()
     }
@@ -106,6 +125,9 @@ fn an_answer_trusts_one_folder_for_one_provider_and_account_and_is_recorded() {
     };
     let others = all(&homes);
     let answer = homes.answer("antigravity", Some("antigravity-work"));
+    if homes.refuses_registered(&answer) {
+        return;
+    }
     assert_eq!(homes.grant(&answer), Ok(true));
     assert_eq!(
         homes.read("antigravity-work", AGY),
@@ -128,6 +150,9 @@ fn taking_an_answer_back_removes_only_what_it_wrote() {
     ] {
         let homes = Homes::new();
         let answer = homes.answer(provider, account);
+        if homes.refuses_registered(&answer) {
+            continue;
+        }
         assert_eq!(homes.grant(&answer), Ok(true), "{provider} {account:?}");
         let trusted = || {
             let root = homes.file(account.unwrap_or(""), "");
@@ -179,7 +204,7 @@ fn an_entry_the_person_makes_later_is_not_taken_for_dures() {
     assert!(homes.take_back(&answer).is_err());
     assert_eq!(homes.read("", AGY), theirs);
     // Or they made the folder a project.
-    let homes = Homes::new();
+    let homes = Homes::for_project();
     let answer = answered(&homes);
     crate::trust_project(&homes.dure(), &homes.home, &homes.folder).unwrap();
     assert!(homes.grants().is_empty());
@@ -203,21 +228,27 @@ fn an_answer_can_be_written_only_where_the_provider_has_a_record() {
     std::fs::hard_link(&settings, &kept).unwrap();
     assert!(!crate::takes_folder_trust("antigravity", &work));
     std::fs::remove_file(&kept).unwrap();
-    let folder = settings.parent().unwrap();
-    let moved = homes.home.join("dotfiles");
-    std::fs::rename(folder, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, folder).unwrap();
-    assert!(!crate::takes_folder_trust("antigravity", &work));
-    let mut answer = homes.answer("antigravity", Some("antigravity-work"));
-    assert!(homes.grant(&answer).is_err());
-    answer.account = None;
-    assert_eq!(homes.grant(&answer), Ok(true));
+    #[cfg(unix)]
+    {
+        let folder = settings.parent().unwrap();
+        let moved = homes.home.join("dotfiles");
+        std::fs::rename(folder, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, folder).unwrap();
+        assert!(!crate::takes_folder_trust("antigravity", &work));
+        let mut answer = homes.answer("antigravity", Some("antigravity-work"));
+        assert!(homes.grant(&answer).is_err());
+        answer.account = None;
+        assert_eq!(homes.grant(&answer), Ok(true));
+    }
 }
 
 #[test]
 fn copies_of_an_answer_go_with_it() {
     let homes = Homes::new();
     let answer = homes.answer("antigravity", Some("antigravity-work"));
+    if homes.refuses_registered(&answer) {
+        return;
+    }
     assert_eq!(homes.grant(&answer), Ok(true));
     let spare = homes.file("antigravity-spare", "");
     let carried = crate::carry_account_trust(
@@ -242,6 +273,9 @@ fn claude_accounts_share_an_answer_and_its_taking_back() {
         crate::workspace_trusted("claude", &homes.file(account, ""), &homes.folder).unwrap()
     };
     let answer = homes.answer("claude", Some("claude-work"));
+    if homes.refuses_registered(&answer) {
+        return;
+    }
     assert_eq!(homes.grant(&answer), Ok(true));
     converge();
     assert_eq!(trusted(""), Ok(true));
@@ -259,9 +293,13 @@ fn an_answer_given_meanwhile_in_another_claude_account_stays_the_persons() {
     let converge = || claude_shared_state::converge(&homes.home, &accounts, None, None).unwrap();
     converge();
     let mut own = homes.read("", ".claude.json");
-    own["projects"][homes.folder.to_str().unwrap()] = json!({"hasTrustDialogAccepted": true});
+    own["projects"][crate::claude_shared_state::project_key(homes.folder.to_str().unwrap())] =
+        json!({"hasTrustDialogAccepted": true});
     homes.put("", ".claude.json", &own);
     let answer = homes.answer("claude", Some("claude-work"));
+    if homes.refuses_registered(&answer) {
+        return;
+    }
     assert_eq!(homes.grant(&answer), Ok(false));
     assert!(homes.grants().is_empty());
 }
@@ -329,6 +367,7 @@ fn an_answer_given_where_only_a_later_version_knows_is_kept_as_written() {
     assert!(homes.grants().is_empty());
 }
 
+#[cfg(unix)]
 #[test]
 fn an_answer_for_anything_but_the_folder_itself_is_refused() {
     let homes = Homes::new();
@@ -373,6 +412,9 @@ fn a_codex_answer_is_written_in_that_home_and_taken_back() {
         let root = homes.file(account.unwrap_or_default(), "");
         assert!(crate::takes_folder_trust("codex", &root));
         let answer = homes.answer("codex", account);
+        if homes.refuses_registered(&answer) {
+            continue;
+        }
         assert_eq!(homes.grant(&answer), Ok(true));
         let trusted = || crate::workspace_trusted("codex", &root, &homes.folder).unwrap();
         assert_eq!(trusted(), Ok(true));
