@@ -1,6 +1,7 @@
 import { localFilePanePath } from "../../../cli/lib/contracts/local-file-pane.mjs";
 import { openFileViewerOn } from "@/lib/files/fileViewerPane";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
+import { commitExplicitDockviewMutation } from "@/lib/workspace/dock/explicitDockviewCommit";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 
@@ -25,7 +26,15 @@ export async function openLocalFilePane(spaceId: string, path: string) {
 			`Space ${spaceId} is not mounted; to show the file in front instead, use: dure client pane open file PATH --window`,
 		);
 	const existingIds = new Set(api.panels.map((pane) => pane.id));
-	const pane = openFileViewerOn(api, target);
+	const changed = `Space ${spaceId} changed before the file opened`;
+	// Saved here: the Space saves its own changes only while this window has the
+	// focus, and an agent opens files while the person is elsewhere.
+	const pane = commitExplicitDockviewMutation({
+		desktopId: spaceId,
+		api,
+		mutate: () => openFileViewerOn(api, target),
+		targetChangedError: () => new PaneCommandError("pane_changed", changed),
+	});
 	return {
 		panelId: pane.id,
 		component: pane.api.component,

@@ -146,7 +146,19 @@ export async function dispatchCliPaneActionRequest(
 	const opened = !snapshot;
 	if (opened) {
 		if (!(await dependencies.claim(reqId))) return true;
-		snapshot = await mountPane(paneId, dependencies);
+		try {
+			snapshot = await mountPane(paneId, dependencies);
+		} catch (error) {
+			// It is claimed, so no other window answers it.
+			const { error: refusal } = notMountedPayload(paneId, action === "pane.act");
+			const message = error instanceof Error ? error.message : String(error);
+			await dependencies.complete(
+				reqId,
+				{ ok: false, error: { ...refusal, code: "pane_open_failed", message } },
+				action,
+			);
+			return true;
+		}
 	}
 	if (!snapshot) {
 		await dependencies.complete(

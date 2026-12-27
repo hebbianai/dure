@@ -158,6 +158,7 @@ export const panels: Record<string, string> = {
 	"panels.fileViewer.draftNotRestored": "Dure a conservé une modification non enregistrée de ce fichier, mais n’a pas pu la lire : {error}",
 	"panels.fileViewer.draftTooLarge": "Cette modification non enregistrée est trop volumineuse pour être conservée si vous fermez le fichier ou si Dure redémarre. Enregistrez le fichier.",
 	"panels.fileViewer.editSource": "Modifier la source",
+	"panels.fileViewer.showSource": "Afficher le code source",
 	"panels.fileViewer.editVersion": "Votre modification non enregistrée",
 	"panels.fileViewer.fileGone": "Ce fichier n'est plus là — il a peut-être été déplacé ou supprimé",
 	"panels.fileViewer.htmlScriptsBlocked": "Cet aperçu n'exécute pas les scripts — les éléments interactifs peuvent ne pas fonctionner",
