@@ -355,6 +355,19 @@ export function createAccountRecoveryClient(
 			// waits list, so it never costs the moves beside it.
 			return { held: isRecoveryHold(held) ? held : null, moves };
 		},
+		/** The account a move of the Agent at its limit takes first, by the
+		 * order every automatic choice has. Null where the backend may not
+		 * choose; a backend that predates it fails with its capability. */
+		async suggestion(agentId: string): Promise<RecoveryProfile | null> {
+			const { result } = await request(
+				"agent_recovery.read",
+				{ schemaVersion: 1, agentId, suggest: true },
+				{ kind: "complete_selected_snapshot" },
+			);
+			return result.suggestion === null
+				? null
+				: (parseRecoveryProfile(result.suggestion) ?? invalid());
+		},
 		/** Whether a person kept the Agent on its account. A backend without
 		 * pins fails with `RECOVERY_BOUNDARY_CAPABILITY`. */
 		async pin(

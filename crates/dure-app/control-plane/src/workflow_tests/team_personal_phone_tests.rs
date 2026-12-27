@@ -558,7 +558,9 @@ async fn everything_a_phone_may_ask_is_answered_here() {
             assert_eq!(lost(&document, &read), [""; 0], "{document}");
         } else if !writes && document["read"] != "file" {
             let read: Query = serde_json::from_value(document.clone()).unwrap();
-            assert_eq!(lost(&document, &read), [""; 0], "{document}");
+            // The hub hands `reads` over beside the question, not in it.
+            let beside: Vec<_> = document.get("reads").map(|_| "reads").into_iter().collect();
+            assert_eq!(lost(&document, &read), beside, "{document}");
         }
         let (phones, asked) = (Arc::clone(&backend.phones), document.clone());
         let answered = tokio::task::spawn_blocking(move || {

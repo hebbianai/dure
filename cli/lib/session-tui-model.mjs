@@ -135,7 +135,7 @@ function agentRow(session, profileBackends = new Set()) {
     state: agentState(session),
     agent:
       agents
-        .map((agent) => agent.displayName ?? agent.name ?? agent.id)
+        .map((agent) => agent.givenName ?? agent.displayName ?? agent.name ?? agent.id)
         .filter(Boolean)
         .join(", ") || session.sessionId,
     provider: session.provider.id,

@@ -43,6 +43,8 @@ export interface PersonalWire {
 	personal_answers?: boolean;
 	secret_v1?: boolean;
 	secret_until_v1?: boolean;
+	/** It says which message is a newer version of which, to a question that names that. */
+	messages_replace_v1?: boolean;
 }
 
 /** Why a computer gave no document (`PersonalFailure`). With `unavailable` it
@@ -93,7 +95,11 @@ export type PersonalCommand =
 
 /** What a phone may ask (`PersonalQuery`). */
 export type PersonalQuery =
-	| Extract<TeamQuery, { read: "recent" | "timeline" }>
+	| Extract<TeamQuery, { read: "recent" }>
+	| (Extract<TeamQuery, { read: "timeline" }> & {
+			/** What the phone reads of a message beyond what every computer sends (`messageFeatures.ts`). */
+			readonly reads?: readonly string[];
+	  })
 	| {
 			readonly read: "file";
 			readonly conversation: string;
