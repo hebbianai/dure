@@ -1,4 +1,4 @@
-import { BreakableCode } from "@/components/common/BreakableCode";
+import { BreakableCode } from "@/components/ui/breakable-code";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentLang } from "@/lib/i18n";
 import { clockTimeLabel } from "@/lib/ui/clockTime";

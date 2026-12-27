@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { BreakableCode } from "@/components/common/BreakableCode";
+import { BreakableCode } from "@/components/ui/breakable-code";
 import type { HoverFact, HoverFactGroup } from "@/lib/ui/hoverFacts";
 import { cn } from "@/lib/utils";
 
