@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentChatController,
@@ -1720,8 +1722,8 @@ function watchable() {
 
 describe("a message whose delivery could not be confirmed (#4513)", () => {
   type Items = AgentChatTimeline["items"];
-  /** What the computer wrote, in words the phone never says itself. */
-  const WRITTEN = "Dure could not confirm it.";
+  /** What the computer writes, always in English. */
+  const WRITTEN = "Message delivery could not be confirmed. Check the conversation before sending again.";
   const CODE = "agent_conversation_turn_unconfirmed";
   const steered: Items[number] = { kind: "message", sequence: 3, role: "user", text: "Also run lint", client_message_id: "steered" };
   const unconfirmed: Items[number] = { kind: "error", sequence: 6, code: CODE, message: WRITTEN, client_message_id: "steered" };
@@ -1757,9 +1759,9 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
     const { container } = await openOn(timeline({ items: conversation, latest: 7 }));
     expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${words}`, "Looking.", "Read", "Fixed."]);
-    // What the computer wrote is said nowhere, and nothing reads as an error.
+    // It is said once, in this language alone, and nothing reads as an error.
     expect(times(container, words)).toBe(1);
-    expect(container.textContent).not.toContain(WRITTEN);
+    expect(times(container, WRITTEN)).toBe(language === "en" ? 1 : 0);
     expect(container.querySelector(".agent-chat__error-row")).toBeNull();
   });
 
@@ -1778,6 +1780,24 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     const { container } = await openOn(timeline({ items: [{ ...steered, held: true }, unconfirmed] }));
     expect(read(container)).toEqual([`Also run lint${line()}`]);
     expect(container.querySelector(".chat__row--queued")).toBeNull();
+  });
+
+  it("knows the sentence the computer writes", () => {
+    const source = readFileSync(join(import.meta.dirname, "../../crates/dure-app/src/agent_timeline.rs"), "utf8");
+    expect(/AGENT_INPUT_UNCONFIRMED_WORDS: &str =\s*"([^"]+)"/.exec(source)?.[1]).toBe(WRITTEN);
+  });
+
+  it("keeps a cloud's own words, which send the person to that cloud", async () => {
+    saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+    const cloud = "Claude did not confirm delivery. Check Claude before sending again.";
+    const said = { ...unconfirmed, message: cloud };
+    const { container } = await openOn(timeline({ items: conversation.map((item) => (item === unconfirmed ? said : item)), latest: 7 }));
+    expect(read(container)).toEqual(["Fix the build", "Bash", `Also run lint${cloud}`, "Looking.", "Read", "Fixed."]);
+    expect(container.querySelector(".agent-chat__error-row")).toBeNull();
+    controller?.dispose();
+    // The same words where its message is on an earlier page.
+    const alone = await openOn(timeline({ items: [said] }));
+    expect(alone.container.querySelector(".agent-chat__status-row")?.textContent).toBe(cloud);
   });
 
   it("stands under the notice of a message another agent sent", async () => {
@@ -1818,7 +1838,7 @@ describe("a message whose delivery could not be confirmed (#4513)", () => {
     await vi.waitFor(() => expect(read(container)).toEqual(["Looking.", "Read", line(), "Fixed."]));
     expect(container.querySelector(".agent-chat__status-row")?.textContent).toBe(line());
     expect(container.querySelector(".agent-chat__error-row")).toBeNull();
-    expect(container.textContent).not.toContain(WRITTEN);
+    expect(times(container, line())).toBe(1);
 
     container.querySelector<HTMLButtonElement>(".agent-chat__older")?.click();
     await vi.waitFor(() =>

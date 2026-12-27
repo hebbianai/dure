@@ -162,9 +162,26 @@ export function unconfirmedMessage(item: AgentChatItem): string | undefined {
   return row && isDeliveryUnconfirmedRow(row) ? (row.item.clientMessageId ?? undefined) : undefined;
 }
 
-/** Every message whose delivery could not be confirmed, by its client message ID. */
-export function unconfirmedMessages(items: readonly AgentChatItem[]): ReadonlySet<string> {
-  return new Set(items.flatMap((item) => unconfirmedMessage(item) ?? []));
+/** What the backend writes when a local agent never answered the hand-over
+ * (`AGENT_INPUT_UNCONFIRMED_WORDS` in `crates/dure-app/src/agent_timeline.rs`). */
+const UNCONFIRMED_WORDS = "Message delivery could not be confirmed. Check the conversation before sending again.";
+
+/** What to say of a delivery that could not be confirmed, as a locale key, for
+ * the backend's own words. None for other words: those of a cloud's agent send
+ * the person to that cloud, where this conversation would not show the message. */
+export function unconfirmedKey(written: string): string | undefined {
+  return written === UNCONFIRMED_WORDS ? "ipc.agentConversation.deliveryUnconfirmed" : undefined;
+}
+
+/** Every message whose delivery could not be confirmed, by its client message
+ * ID, with what the backend wrote about it. */
+export function unconfirmedMessages(items: readonly AgentChatItem[]): ReadonlyMap<string, string> {
+  return new Map(
+    items.flatMap((item): [string, string][] => {
+      const id = unconfirmedMessage(item);
+      return item.kind === "error" && id !== undefined ? [[id, item.message]] : [];
+    }),
+  );
 }
 
 /** The error rows right before `index`. That a delivery could not be

@@ -48,6 +48,7 @@ import {
   timelineFailure,
   toolRunCall,
   turnFailures,
+  unconfirmedKey,
   unconfirmedMessage,
   unconfirmedMessages,
 } from "./agentChat";
@@ -137,6 +138,12 @@ function detailText(detail: TurnFailureDetail): string {
   return typeof detail === "string" ? detail : t(detail.key, detail.vars);
 }
 
+/** The line of a delivery that could not be confirmed, from what the backend wrote. */
+function unconfirmedText(written: string): string {
+  const key = unconfirmedKey(written);
+  return key ? t(key) : written;
+}
+
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
   retry: "chat.retry",
@@ -178,12 +185,13 @@ function failureRow(
 }
 
 /** How one item draws. `failure`: the turn it ends failed, and the computer
- * said why. `unconfirmed`: it is a message nobody knows reached the agent. */
+ * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
+ * what the computer wrote about that. */
 interface ItemRowContext {
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
-  readonly unconfirmed: boolean;
+  readonly unconfirmed?: string;
   readonly recover: (recovery: AgentChatRecovery) => void;
   readonly onRemove?: () => void;
 }
@@ -217,8 +225,8 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
           : item.role === "user"
             ? personRow(item.text, item.truncated === true, copyText)
             : messageRow(item.role, item.text, item.truncated === true, copyText);
-        if (unconfirmed) {
-          return withMeta(message, element("span", "chat__meta-text", t("ipc.agentConversation.deliveryUnconfirmed")));
+        if (unconfirmed !== undefined) {
+          return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
         }
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
@@ -232,7 +240,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
       return row(() =>
         // Here only while its message is not (`shownItems`).
         unconfirmedMessage(item) !== undefined
-          ? element("p", "agent-chat__status-row", t("ipc.agentConversation.deliveryUnconfirmed"))
+          ? element("p", "agent-chat__status-row", unconfirmedText(item.message))
           : element("p", "agent-chat__error-row", detailText(turnErrorDetail(item))),
       );
     case "conversation_summary":
@@ -357,7 +365,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
-            unconfirmed: item.kind === "message" && unconfirmed.has(item.client_message_id ?? ""),
+            unconfirmed: item.kind === "message" ? unconfirmed.get(item.client_message_id ?? "") : undefined,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
             },
