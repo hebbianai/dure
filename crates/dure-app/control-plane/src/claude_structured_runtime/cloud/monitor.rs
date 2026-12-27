@@ -108,6 +108,25 @@ impl Monitor {
         Ok(watch)
     }
 
+    async fn turn(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+    ) -> Result<AgentTimelineActiveTurnV1, CommandError> {
+        let turn = self.journal.existing_rows().await?.active_turn;
+        turn.filter(|turn| turn.turn_id == intent.turn_id)
+            .ok_or_else(|| failure("cloud_claude_session"))
+    }
+
+    /// Says what Dure added to a message that Claude didn't confirm.
+    pub(super) async fn asked(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        added: AgentCloudPushRequestV1,
+    ) -> Result<(), CommandError> {
+        let turn = self.turn(intent).await?;
+        self.journal.commit(vec![push_request(&turn, added)?]).await
+    }
+
     pub(super) async fn sent(
         &mut self,
         intent: &AgentStartTurnIntentV1,
@@ -123,13 +142,7 @@ impl Monitor {
                 established_at_ms: now_ms()?,
             });
         }
-        let turn = self
-            .journal
-            .existing_rows()
-            .await?
-            .active_turn
-            .filter(|turn| turn.turn_id == intent.turn_id)
-            .ok_or_else(|| failure("cloud_claude_session"))?;
+        let turn = self.turn(intent).await?;
         changes.push(append(
             &turn,
             &format!("delivery-{}", intent.client_message_id),
@@ -140,7 +153,7 @@ impl Monitor {
             },
         )?);
         if let Some(added) = added {
-            changes.push(append(&turn, "push-request", added.into_body())?);
+            changes.push(push_request(&turn, added)?);
         }
         self.journal.commit(changes).await?;
         self.follow(turn, watch);
@@ -223,6 +236,13 @@ async fn record(
             append(turn, "result", TurnBoundary::Completed.body())?,
         ])
         .await
+}
+
+fn push_request(
+    turn: &AgentTimelineActiveTurnV1,
+    added: AgentCloudPushRequestV1,
+) -> Result<AgentTimelineMutationV1, CommandError> {
+    append(turn, "push-request", added.into_body())
 }
 
 fn append(

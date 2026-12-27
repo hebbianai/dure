@@ -432,6 +432,63 @@ fi
     );
 }
 
+/// Claude may have started all the same, so the conversation says what it was
+/// told. Others see this repository, so that is no push by default.
+#[tokio::test]
+async fn an_unconfirmed_start_still_says_what_dure_added() {
+    let (dir, service, binding) = conversation_with_reference("claude", None).await;
+    let cwd = dir.path().join("repo");
+    let head = repo(&cwd);
+    snapshot(dir.path(), &head, "", None, false);
+    let forge = Forge::at(fixture(
+        dir.path(),
+        "gh",
+        r#"case "$*" in *repos/sample/repo*) echo public;; *) cat ../snapshot;; esac"#,
+    ));
+    let program = fixture(
+        dir.path(),
+        "claude",
+        r#"
+if [ "$1" = --help ]; then echo '--cloud [description|session_id|url]'; exit; fi
+shift 3
+printf '%s\n' "$2" > ../launch
+"#,
+    );
+    let journal = Journal::new(service.clone(), &binding).await.unwrap();
+    journal.start_session().await.unwrap();
+    let monitor = Monitor::new(journal, cwd, forge, &binding);
+    let branch = monitor.branch.clone();
+    let first = intent(&binding, "first");
+    let provider = ClaudeCloud {
+        program,
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            Arc::new(
+                SqliteDomainStore::open(dir.path().join("domain.sqlite"))
+                    .await
+                    .unwrap(),
+            ),
+        )),
+        first_message: first.client_message_id.clone(),
+        monitor: Mutex::new(monitor),
+    };
+    let _ = service.start_turn(&provider, &first, None).await;
+    let launch = fs::read_to_string(dir.path().join("launch")).unwrap();
+    assert!(
+        launch.starts_with("Only publish what the user asks for."),
+        "{launch}"
+    );
+    let added = AgentCloudPushRequestV1 {
+        branch,
+        repository: AgentCloudRepositoryV1::Public,
+        allowed: false,
+    }
+    .into_body();
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(page.binding.provider_conversation_ref, None);
+    assert!(page.rows.iter().any(|row| row.item.body == added));
+}
+
 /// A cloud Agent's next turn on an account the person forgot still runs on
 /// its folder (#3202).
 #[tokio::test]
