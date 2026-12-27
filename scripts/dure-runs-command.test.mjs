@@ -3900,6 +3900,20 @@ describe("Run account switching", () => {
     const busyText = formatRunsCommand(busy);
     expect(busyText).toContain(`To schedule this switch for when this turn ends: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
     expect(busyText).not.toContain("Retry once the session is idle");
+    // On transport response loss while self-scheduling, unconfirmed uses the backend-waiting retry copy.
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition") throw new BackendTransportError("backend_transport_timeout");
+      if (r.operation === "agent_runtime.projection.inspect" &&
+          f.requestBackend.mock.calls.some(([, c]) => c.operation === "agent_runtime.transition")) {
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      return request(backend, r);
+    });
+    const lost = await collectRunsCommand({ ...f, errorOutput: () => {},
+      environment: { DURE_AGENT_ID: f.entry.agentId },
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(lost.accountSwitch).toMatchObject({ ok: false, state: "unconfirmed" });
+    expect(formatRunsCommand(lost)).toContain("The switch may have happened, or may wait at the backend.");
     // Another Session's agent still waits as usual (blocking until completed).
     f.requestBackend.mockImplementation(request);
     const other = await collectRunsCommand({ ...f, errorOutput: () => {},

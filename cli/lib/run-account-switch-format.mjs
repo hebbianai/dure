@@ -72,7 +72,7 @@ const NEXT_STEPS = {
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
     // A switch the backend may keep is asked for again by name: that command
     // reads what the Agent runs on and what waits, and asks only for the rest.
-    report.waited
+    report.waited || report.continuation?.retry?.includes("--when-idle")
       ? "The switch may have happened, or may wait at the backend. This retry reads both, so it never switches twice."
       : "The switch may have happened. Only this exact retry is safe to repeat; do not switch by name again.",
   ],
