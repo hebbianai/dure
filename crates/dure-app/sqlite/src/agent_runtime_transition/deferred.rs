@@ -20,7 +20,7 @@ pub(crate) async fn ensure_target_activation_on(
     Ok(transition)
 }
 
-pub(super) async fn authorize_wake(
+pub(crate) async fn authorize_wake(
     pool: &SqlitePool,
     request: &AgentRuntimeTransitionWakeRequestV1,
     clear_start_folder: bool,

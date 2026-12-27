@@ -467,8 +467,7 @@ impl SqliteDomainStore {
         request: &dure_app::AgentRuntimeTransitionWakeRequestV1,
         clear_start_folder: bool,
     ) -> Result<dure_app::AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-        agent_runtime_transition::deferred::authorize_wake(&self.pool, request, clear_start_folder)
-            .await
+        agent_runtime_transition::authorize_wake(&self.pool, request, clear_start_folder).await
     }
 
     pub async fn expire_dispatch_deadlines(

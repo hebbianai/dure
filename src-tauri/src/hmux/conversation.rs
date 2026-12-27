@@ -586,8 +586,9 @@ mod tests {
             verified_existing_writer_recipe(Some(recipe_in(&root)), &root, &request),
             Ok((Some("work".into()), root.clone()))
         );
+        let app_recipe = recipe_in(&app);
         assert_eq!(
-            verified_existing_writer_recipe(Some(recipe_in(&app)), &root, &request),
+            verified_existing_writer_recipe(Some(app_recipe.clone()), &root, &request),
             Ok((Some("work".into()), app.clone()))
         );
 
@@ -613,7 +614,7 @@ mod tests {
 
         fs::remove_dir(&app).unwrap();
         let err =
-            verified_existing_writer_recipe(Some(recipe_in(&app)), &root, &request).unwrap_err();
+            verified_existing_writer_recipe(Some(app_recipe), &root, &request).unwrap_err();
         assert!(err.starts_with("existing_managed_writer_mismatch:"));
     }
 }

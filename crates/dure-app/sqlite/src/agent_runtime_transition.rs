@@ -27,7 +27,7 @@ mod workspace_move;
 pub(crate) use admission::{admit, commit_in_place};
 mod deferred;
 mod idle_candidates;
-pub(crate) use deferred::ensure_target_activation_on;
+pub(crate) use deferred::{authorize_wake, ensure_target_activation_on};
 mod store;
 pub(crate) use request_replay::resume;
 
