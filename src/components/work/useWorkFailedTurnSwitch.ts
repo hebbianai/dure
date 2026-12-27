@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
-import { useFailureModelLimit } from "@/components/agents/chat/useFailureModelLimit";
+import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
@@ -22,7 +22,7 @@ export function useWorkFailedTurnSwitch(
 	/** The model the agent runs, none while it isn't known. */
 	model: string | null,
 ): {
-	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limitedModel">;
+	readonly recovery: Pick<ChatTurnFailureRecovery, "switchAccount" | "answered" | "limit">;
 	/** Why the last press didn't move it, or that its switch waits. */
 	readonly note?: string;
 	/** What the switch asks before it goes on. */
@@ -34,7 +34,7 @@ export function useWorkFailedTurnSwitch(
 		failure?.createdAtMs,
 	);
 	const accounts = switcher?.accounts ?? [];
-	const limitedModel = useFailureModelLimit({
+	const limit = useFailureLimit({
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
 		model,
@@ -46,7 +46,7 @@ export function useWorkFailedTurnSwitch(
 		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
-		model: model ?? limitedModel,
+		model: model ?? limit?.model,
 		pool: accounts,
 		failure,
 	});
@@ -87,7 +87,7 @@ export function useWorkFailedTurnSwitch(
 				},
 			}),
 			...(transitioning && { answered: true }),
-			...(limitedModel && { limitedModel }),
+			...(limit && { limit }),
 		},
 		...(note && !confirmation && !transitioning && { note }),
 		confirmation,

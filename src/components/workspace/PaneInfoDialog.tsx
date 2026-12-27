@@ -110,7 +110,6 @@ function formatPaneInfoValue(field: PaneInfoField): string {
 				terminal: () => t("common.terminal"),
 				ssh: () => t("workspace.paneKind.ssh"),
 				git: () => "Git",
-				github: () => "GitHub",
 				browser: () => t("workspace.paneKind.browser"),
 				file: () => t("common.file"),
 				other: () => t("workspace.paneKind.other"),

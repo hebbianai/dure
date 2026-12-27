@@ -684,4 +684,24 @@ describe("WorkConversation", () => {
 			}),
 		).toBeNull();
 	});
+
+	it("shows a quiet helper line linked via aria-describedby when composerHint is provided", async () => {
+		const hint = t("work.side.work.composerHint");
+		render(
+			<TooltipProvider>
+				<WorkConversation
+					agent={nativeClaude}
+					composerLabel={t("work.side.work.composerLabel")}
+					composerHint={hint}
+				/>
+			</TooltipProvider>,
+		);
+
+		const hintEl = await screen.findByText(hint);
+		expect(hintEl.getAttribute("data-slot")).toBe("composer-hint");
+		const textbox = screen.getByRole("textbox", {
+			name: t("work.side.work.composerLabel"),
+		});
+		expect(textbox.getAttribute("aria-describedby")).toContain(hintEl.id);
+	});
 });

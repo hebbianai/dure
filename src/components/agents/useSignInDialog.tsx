@@ -7,7 +7,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { useWorkSignIn, type WorkSignIn } from "@/components/work/useWorkSignIn";
-import { SignInTerminal } from "@/components/work/WorkSignInPanel";
+import { SignInTerminal, SignInTerminalFooter } from "@/components/work/WorkSignInPanel";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 
 /** Runs a provider's own sign-in, account removal or installer over the page
@@ -24,6 +24,7 @@ export function useSignInDialog(): {
 		panel,
 		dialog: backendDialog,
 		open,
+		retry,
 		signedIn,
 		exited,
 		close,
@@ -55,10 +56,10 @@ export function useSignInDialog(): {
 		) : (
 			panel && (
 				<Dialog open onOpenChange={(next) => !next && close()}>
-					{/* Escape is the terminal's, and a click beside it would end the
-					    command. */}
+					{/* Escape is the terminal's while running, and a click beside it would
+					    end the command; once the command exits with a failure, Escape closes. */}
 					<DialogContent
-						dismiss="none"
+						dismiss={panel.failed ? "escape-only" : "none"}
 						aria-describedby={undefined}
 						className="sm:max-w-2xl"
 						onCloseAutoFocus={restoreFocus}
@@ -67,8 +68,19 @@ export function useSignInDialog(): {
 							<DialogTitle className="pr-6 leading-snug">{panel.title}</DialogTitle>
 						</DialogHeader>
 						<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
-							<SignInTerminal shell={panel.shell} exited={exited} onFirstPaint={giveKeyboard} />
+							<SignInTerminal
+								attemptId={panel.attemptId}
+								shell={panel.shell}
+								exited={exited}
+								onFirstPaint={giveKeyboard}
+							/>
 						</div>
+						<SignInTerminalFooter
+							failed={panel.failed}
+							onRetry={() => void retry()}
+							onClose={close}
+							variant="dialog"
+						/>
 					</DialogContent>
 				</Dialog>
 			)

@@ -32,9 +32,10 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { PROVIDERS, type Provider } from "@/types";
 import { agentsWorkingIn, withCheckout } from "@/lib/work/newAgentCheckout";
+import { buildWorkNewRunSummary } from "@/lib/work/workNewRunSummary";
 import { readWorkRowName } from "@/lib/work/workRows";
 import type { useWorkNew } from "./useWorkNew";
-import { checkoutLine, WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
+import { WorkNewPlaceMenu } from "./WorkNewPlaceMenu";
 
 type NewState = ReturnType<typeof useWorkNew>;
 
@@ -87,30 +88,34 @@ export function WorkNewRunLine({
 	const accountName = account
 		? accountChoiceLabel(account)
 		: t("agents.quickDispatch.defaultAccount");
+	const modelOption = models.options.find(
+		(option) => option.value === choices.model,
+	)?.label;
 	const model =
-		models.options.find((option) => option.value === choices.model)?.label ??
-		choices.model ??
-		t("agents.quickDispatch.autoModel");
+		modelOption ?? choices.model ?? t("agents.quickDispatch.autoModel");
+	const effortOption = efforts.find(
+		(option) => option.value === choices.effort,
+	)?.label;
 	const effort =
-		efforts.find((option) => option.value === choices.effort)?.label ??
-		choices.effort ??
-		t("agents.quickDispatch.autoEffort");
-	const place = choices.cloud || !state.isRepo ? undefined : checkoutLine(state.checkout);
-	const parts = [
-		choices.cloud && cloud ? t("work.cloud.on", { name: cloud.name }) : host,
-		...(place ? [place] : []),
-		...(environment ? [environment.name] : []),
-		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
-		...(choices.cloud
-			? []
-			: [
-					model,
-					effort,
-					choices.permission === "inherit"
-						? t("work.new.providerRules")
-						: launchPermissionLabel(choices.permission),
-				]),
-	];
+		effortOption ?? choices.effort ?? t("agents.quickDispatch.autoEffort");
+	const parts = buildWorkNewRunSummary({
+		provider: choices.provider,
+		hostId: choices.hostId,
+		hostName: host,
+		hasRemoteHosts: hosts.length > 0,
+		cloud: choices.cloud,
+		environmentName: environment?.name,
+		isRepo: state.isRepo,
+		checkout: state.checkout,
+		accountId: choices.accountId,
+		accountChoices,
+		weeklyPercent: weekly,
+		model: choices.model,
+		modelLabel: modelOption,
+		effort: choices.effort,
+		effortLabel: effortOption,
+		permission: choices.permission,
+	});
 	return (
 		<>
 			<DropdownMenu onOpenChange={state.catalog.onOpenChange}>
@@ -136,10 +141,16 @@ export function WorkNewRunLine({
 							<span className="flex min-w-0 flex-wrap justify-end gap-x-1">
 								{parts.map((part, index) => (
 									<span
-										key={`${index}:${part}`}
+										key={part.key}
 										className="max-w-full text-right [overflow-wrap:anywhere]"
 									>
-										{part}
+										<span
+											className={cn(
+												part.tone === "danger" && "text-destructive",
+											)}
+										>
+											{part.text}
+										</span>
 										{index < parts.length - 1 && <span aria-hidden="true"> ·</span>}
 									</span>
 								))}

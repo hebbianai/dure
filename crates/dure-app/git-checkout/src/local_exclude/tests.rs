@@ -57,7 +57,13 @@ fn appends_once_preserves_user_rules_and_escapes_git_patterns() {
     let root = repository();
     let exclude = root.path().join(".git/info/exclude");
     std::fs::write(&exclude, b"# user rule\nprivate").unwrap();
-    let directory = root.path().join("work [x]* ");
+    // Windows takes neither the star nor the space at the end in a name.
+    let name = if cfg!(windows) {
+        "work [x]"
+    } else {
+        "work [x]* "
+    };
+    let directory = root.path().join(name);
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(directory.join("child"), "private").unwrap();
     exclude_worktree_directory(root.path(), &directory).unwrap();
@@ -65,7 +71,10 @@ fn appends_once_preserves_user_rules_and_escapes_git_patterns() {
     exclude_worktree_directory(root.path(), &directory).unwrap();
     assert_eq!(std::fs::read(&exclude).unwrap(), first);
     assert!(first.starts_with(b"# user rule\nprivate\n"));
-    git(root.path(), &["check-ignore", "--", "work [x]* /child"]);
+    git(
+        root.path(),
+        &["check-ignore", "--", &format!("{name}/child")],
+    );
     assert!(!root.path().join(".gitignore").exists());
 }
 

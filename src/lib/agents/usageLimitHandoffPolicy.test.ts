@@ -139,8 +139,8 @@ describe("decideUsageLimitHandoff", () => {
 });
 
 it("passes over an account that is known full until a reset, however old the reading (#4493)", () => {
-	const spare = { ...seen("acc-c", 10, 90 * 60), full: { model: "Opus" } };
-	for (const stopped of [spare, { ...spare, full: {} }]) {
+	const spare = { ...seen("acc-c", 10, 90 * 60), full: { model: "Opus", resetsAtMs: 9 } };
+	for (const stopped of [spare, { ...spare, full: { resetsAtMs: 9 } }]) {
 		expect(decide({ observations: [seen("acc-a", 100), seen("acc-b", 40), stopped] })).toMatchObject({
 			kind: "handoff",
 			targetCredentialId: "acc-b",

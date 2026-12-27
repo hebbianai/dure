@@ -12,6 +12,7 @@
 
 use super::chats::{followed, result, tell, tell_changes, unanswered};
 use super::hub::HubLink;
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, ServerMessagesRequest, ServerMessagesWatchRequest};
 use crate::agent_chat::{BackendFailure, ChangeTeller, ChatChanges};
@@ -21,7 +22,6 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -285,7 +285,7 @@ pub trait ServerMessages: Send + Sync {
 }
 
 /// Answer one question about the messages a server keeps.
-pub fn answer_request(stream: UnixStream, servers: &dyn ServerMessages) {
+pub fn answer_request(stream: LinkStream, servers: &dyn ServerMessages) {
     let Some((request, mut stream)) = read_question::<ServerMessagesRequest>(stream) else {
         return;
     };
@@ -302,7 +302,7 @@ pub fn answer_request(stream: UnixStream, servers: &dyn ServerMessages) {
 }
 
 /// Tell the hub of each change on a server until either side ends.
-pub fn answer_watch(stream: UnixStream, servers: &dyn ServerMessages) {
+pub fn answer_watch(stream: LinkStream, servers: &dyn ServerMessages) {
     let Some((request, stream)) = read_question::<ServerMessagesWatchRequest>(stream) else {
         return;
     };
