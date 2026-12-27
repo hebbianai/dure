@@ -135,10 +135,7 @@ export function useStructuredTerminalViewportTransport({
 	);
 	const onWorkingDirectoryRef = useRef(onWorkingDirectory);
 	const onHeldDraftRef = useRef(onHeldDraft);
-	const callbacksRef = useRef({
-		onInputReceipt,
-		onViewportFrameReceived,
-	});
+	const callbacksRef = useRef({ onInputReceipt, onViewportFrameReceived });
 	const onExitRef = useRef(onExit);
 	const onAttachmentStartedRef = useRef(onAttachmentStarted);
 	const onPaneConnectionStateRef = useRef(onPaneConnectionState);
@@ -192,7 +189,7 @@ export function useStructuredTerminalViewportTransport({
 		pendingRecoveryFailureRef,
 		upstreamSequenceRef,
 	});
-	const retireSettledWriter = useStructuredTerminalWriterRetirement({
+	const { retireSettledWriter, onScreen } = useStructuredTerminalWriterRetirement({
 		workspaceActive,
 		hasRetainedInteraction,
 		hasRefusal: failure.hasRefusal,
@@ -742,6 +739,8 @@ export function useStructuredTerminalViewportTransport({
 				requireInitialViewportFrame,
 				signal: attachmentAbortController.signal,
 				isCurrent: () => attachmentLive && isCurrentAttachment(attachment),
+				onScreen,
+				takesExit: onExitRef.current !== undefined,
 			});
 		};
 		const startAttach = () =>
@@ -871,6 +870,7 @@ export function useStructuredTerminalViewportTransport({
 		reportRecoverableFailure,
 		publishPace,
 		recoveryAdmission,
+		onScreen,
 		resolveFailureWithCompleteFrame,
 		retireSettledWriter,
 		schedulePresentation,

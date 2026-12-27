@@ -2557,6 +2557,51 @@ fn delivery_without_frames_returns_the_records_between_them() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn delivery_without_frames_ends_with_the_last_screen_and_the_exit() {
+    use terminal_state_protocol::{decode_record, terminal_state_record};
+
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_viewport_revision(&mut host, 3);
+    write_bell(&mut host, 4, 3);
+    host.write_frame(
+        &codec()
+            .encode(&WireFrame {
+                protocol_version: PROTOCOL_V1,
+                frame_id: 5,
+                body: FrameBody::Exit(Exit {
+                    final_output_seq: 3,
+                    exit_code: Some(3),
+                    platform_status: None,
+                    reason: "test exit".into(),
+                }),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    let ConnectionRecord::TerminalState(last) =
+        surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit came without the last screen");
+    };
+    let Some(terminal_state_record::Body::ViewportFrame(last)) =
+        decode_record(&last).unwrap().record.body
+    else {
+        panic!("the record before the exit was not a screen");
+    };
+    assert_eq!(last.title, "frame-3");
+    let ConnectionRecord::Control(exit) = surface.read_delivery_record_without_frames().unwrap()
+    else {
+        panic!("the exit was lost");
+    };
+    assert!(matches!(exit.as_ref(), FrameBody::Exit(_)));
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
     let (mut surface, mut host) = agent_prompt_surface();
     write_viewport_revision(&mut host, 2);
