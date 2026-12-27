@@ -1128,7 +1128,8 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary["takesFolderAnswers"], false);
-        assert_eq!(summary.as_object().unwrap().len(), 7);
+        assert_eq!(summary["offersProviderChoice"], false);
+        assert_eq!(summary.as_object().unwrap().len(), 8);
     }
 
     /// A profile pinned for an app SSH Host names that Host (#1949); one
