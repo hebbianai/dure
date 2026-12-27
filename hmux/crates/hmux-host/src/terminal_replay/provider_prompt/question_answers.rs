@@ -17,7 +17,7 @@
 //! - once answers were handed over, the question takes no others and no key
 //!   from outside the terminal. Whether the provider took them shows only as
 //!   the question ends.
-use super::{PromptEpisode, ProviderPrompt};
+use super::{PromptEpisode, ProviderPrompt, ReportedPrompt};
 use crate::local_protocol::{
     AgentQuestionAnswer, AgentQuestionRequest, AgentQuestionWaitOutcome, AgentRuntimeAttention,
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, AnswerRefusal, NoAnswerReason,
@@ -55,7 +55,7 @@ pub(in crate::terminal_replay) struct QuestionAnswering {
 }
 
 #[derive(Debug)]
-struct Waiter {
+pub(super) struct Waiter {
     id: u64,
     /// The report that asked its question.
     source_sequence: u64,
@@ -68,6 +68,19 @@ impl QuestionAnswering {
     /// Whether answers to the attention `id` names were handed over.
     fn answered(&self, id: &str) -> bool {
         self.handed_over.as_deref() == Some(id)
+    }
+
+    /// Takes out the hook that waits for `prompt`, for `take_back`, while the
+    /// prompt before it ends.
+    pub(super) fn set_aside(&mut self, prompt: &ReportedPrompt) -> Option<Waiter> {
+        self.waiter
+            .take_if(|waiter| prompt.source_sequence == Some(waiter.source_sequence))
+    }
+
+    pub(super) fn take_back(&mut self, hook: Option<Waiter>) {
+        if hook.is_some() {
+            self.waiter = hook;
+        }
     }
 
     /// Releases the hook that waits, if any, without answers.

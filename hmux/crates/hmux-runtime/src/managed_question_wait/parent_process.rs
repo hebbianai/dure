@@ -5,12 +5,16 @@
 const LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Watches the parent this process has now, for as long as this process runs.
-/// Call it first: a parent that is gone already can not be told from the one
-/// that took its place.
+/// Call it first: a parent that is gone already can not always be told from the
+/// one that took its place.
 pub(super) fn exit_with() -> std::io::Result<()> {
     #[cfg(unix)]
     let gone = {
         let parent = std::os::unix::process::parent_id();
+        // Process 1 starts no hook; it takes in what a dead one left.
+        if parent == 1 {
+            std::process::exit(1);
+        }
         // An orphan gets another parent, whichever that is.
         move || {
             while std::os::unix::process::parent_id() == parent {

@@ -161,7 +161,8 @@ pub(super) struct ProviderPrompt {
     /// Reported prompts the program does not show, oldest first.
     waiting: Vec<WaitingPrompt>,
     forgotten: ForgottenRequests,
-    /// The event of the prompt that opened with no program status to show it.
+    /// The event that described the prompt that opened with no program status
+    /// to show it.
     unshown_sequence: Option<u64>,
 }
 
@@ -259,7 +260,11 @@ impl ProviderPrompt {
         if asks(report.attention) {
             let asked = ReportedPrompt::of(report);
             self.forgotten.add(&asked);
-            self.unshown_sequence = asked.source_sequence;
+            // A report without content is the provider's own notice of the
+            // prompt it already described (`AskedRequest::Continued`).
+            if asked.request.is_some() {
+                self.unshown_sequence = asked.source_sequence;
+            }
             self.episode = PromptEpisode::Open {
                 prompt: None,
                 over_background_work: false,
@@ -963,8 +968,14 @@ impl TerminalReplay {
         let mut published = None;
         if !stands && self.has_open_provider_prompt() {
             self.provider_prompt.episode = PromptEpisode::Left;
-            published =
-                self.fold_asking_nothing(AgentRuntimeActivity::Working, over_background_work, now)?;
+            // The question about to be raised is not over in between.
+            let hook = shown
+                .as_ref()
+                .and_then(|prompt| self.question_answering.set_aside(prompt));
+            let past =
+                self.fold_asking_nothing(AgentRuntimeActivity::Working, over_background_work, now);
+            self.question_answering.take_back(hook);
+            published = past?;
         }
         // A dialog no waiting prompt is shown by needs the person as well.
         let Some(raised) = shown.clone().or_else(|| {

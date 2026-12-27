@@ -127,6 +127,21 @@ fn a_hook_that_comes_before_its_dialog_waits_for_the_question_it_reported() {
     ));
 }
 
+/// The program may put its next dialog in the place of the last at once.
+#[test]
+fn a_hook_waits_on_as_its_question_takes_the_place_of_another_dialog() {
+    let mut replay = in_a_turn();
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    ask(&mut replay, 2);
+    ask_question(&mut replay, 3);
+    let hook = wait(&mut replay, 3).unwrap();
+    assert!(!takes_answers(&replay));
+    replay.ingest_output(&question_dialog()).unwrap();
+    tick(&mut replay);
+    assert_eq!(hook.outcome.try_recv(), Err(TryRecvError::Empty));
+    assert!(takes_answers(&replay));
+}
+
 /// Where the program reports no status and the adapter names no dialog, the
 /// question is raised as it is reported.
 #[test]
@@ -148,6 +163,20 @@ fn the_hook_of_a_question_without_a_dialog_waits_too() {
     let hook = wait(&mut replay, 2).unwrap();
     assert!(takes_answers(&replay));
     let attention_id = raised(&replay);
+    // The provider's own notice of that question says nothing of what it asks.
+    let notice = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    replay.apply_agent_state_report(event(3, notice)).unwrap();
+    assert_eq!(raised(&replay), attention_id);
+    assert_eq!(hook.outcome.try_recv(), Err(TryRecvError::Empty));
+    assert!(takes_answers(&replay));
+    assert_eq!(
+        wait(&mut replay, 3).err(),
+        Some(NoAnswerReason::QuestionNotOpen)
+    );
     hand_over(&mut replay, &attention_id, &[chosen(&["SQLite"])]).unwrap();
     assert!(hook.outcome.try_recv().is_ok());
 }
