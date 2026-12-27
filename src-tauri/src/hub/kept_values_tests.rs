@@ -213,13 +213,16 @@ fn a_typed_value_the_store_refuses_is_given_for_the_same_project_alone() {
     assert_eq!((id, not_kept), (None, Some("kept_store")));
 }
 
+/// The kind of request held back, and where the test meets it.
+type Held = (&'static str, Arc<Barrier>);
+
 /// Stands in for this computer's backend: it answers a card once, and can hold
 /// one kind of request until a test lets it go.
 #[derive(Clone)]
 struct Backend {
     kept: KeptValues,
     seen: Arc<Mutex<Vec<(&'static str, String)>>>,
-    hold: Arc<Mutex<Option<(&'static str, Arc<Barrier>)>>>,
+    hold: Arc<Mutex<Option<Held>>>,
     refuses: bool,
     /// The connection ends after the request went out.
     fails: bool,
@@ -306,9 +309,8 @@ async fn two_presses_at_once_give_and_keep_one_value() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].last_given.is_some() && kept.value(&entries[0].id, SITE).is_ok());
     // The person's name for it stays on this computer.
-    let seen = desk.seen.lock().unwrap();
-    assert!(seen.iter().all(|(_, body)| !body.contains("npm token")));
-    drop(seen);
+    let named = |(_, body): &(&str, String)| body.contains("npm token");
+    assert!(!desk.seen.lock().unwrap().iter().any(named));
 
     let desk = Backend::new(&kept);
     let again = || press(&desk, None, choice(SITE, Some(&entries[0].id), None));
@@ -332,9 +334,12 @@ async fn a_change_during_a_give_waits_and_then_ends_it() {
             let id = id.clone();
             let request = if replaces {
                 let value = "newer-value".into();
-                KeptRequest::Replace { id, value }
+                KeptRequest::Replace {
+                    id: id.clone(),
+                    value,
+                }
             } else {
-                KeptRequest::Forget { id }
+                KeptRequest::Forget { id: id.clone() }
             };
             let lets_go = async {
                 a_while().await;
