@@ -208,7 +208,9 @@ async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() 
 /// their message waits, and Dure gives no such message again by itself. A
 /// later message of theirs does not hide it, whether that one waits or the
 /// agent has it. What the agent writes ends it, also a turn's own reply
-/// that answers neither message, and so does taking the message back.
+/// that answers neither message. The row says it too of what a provider
+/// took, left unread and was given again, and of what was being handed
+/// over when its provider went away (#3633).
 #[tokio::test]
 async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed() {
     use dure_app::AgentQueuedTurnStore as _;
@@ -290,11 +292,45 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     let queue = chat.queue().await;
     assert_eq!(queue.len(), 1);
     assert_eq!(says(&row().await), [false; 3]);
+    // The agent has it: of what they wrote since the last answer it has two.
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    drained.await.unwrap().unwrap();
+    assert_eq!(says(&row().await), [false, true, false]);
 
-    // Its hand-over is being made: it waits while its provider can still
-    // answer. Once that provider is gone, nobody knows whether it arrived
-    // (#3633), as the conversation says under it.
+    // Its provider took the third and ended without reading it, so it waits
+    // again under a second ID, as after a cut turn. Nobody knows whether
+    // that one arrived: what the first try proved says nothing of it (#3633).
     let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    let third = AgentClientMessageIdV1::new(&queue[0]).unwrap();
+    let taken = store.agent_input_effect(session, &third).await;
+    let again = dure_app::refused_steer_queue_id(third.as_str());
+    let again = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new(&again).unwrap(),
+        turn_id: AgentTurnIdV1::new(&again).unwrap(),
+        ..taken.unwrap().unwrap().intent
+    };
+    store.enqueue_agent_turn(&again, None).await.unwrap();
+    assert_eq!(says(&row().await), [false; 3]);
+    chat.provider.unanswered.store(true, Ordering::SeqCst);
+    let drained = chat.state.agent_conversations.start_queued_turn(binding);
+    assert!(drained.await.is_err());
+    assert_eq!(says(&row().await), [true, false, false]);
+
+    // The agent writes again, and the person after it. That hand-over is
+    // being made: it waits while its provider can still answer. Once that
+    // provider is gone, nobody knows whether it arrived (#3633), as the
+    // conversation says under it.
+    let reply = format!("reply-{}-0", "1".repeat(64));
+    let answer = personal::post(&dm, "on it", &reply);
+    personal::command(&chat.state, agent, &answer)
+        .await
+        .unwrap();
+    chat.provider.unanswered.store(false, Ordering::SeqCst);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    write("fourth").await;
+    assert_eq!(chat.queue().await.len(), 1);
+    assert_eq!(says(&row().await), [false; 3]);
     store
         .prepare_queued_agent_steer(session, &binding.runtime, now_ms().unwrap())
         .await
@@ -304,27 +340,6 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     let runtimes = &chat.state.agent_conversation_runtimes;
     assert!(runtimes.retire(session, &binding.runtime).unwrap());
     assert_eq!(says(&row().await), [true, false, false]);
-
-    // The person takes that one back, and nobody awaits it. Nobody knows
-    // whether a provider had it by then, and the row waits for nothing, as
-    // for any message taken back.
-    let taken_back = dure_app::AgentCancelQueuedTurnV1 {
-        schema_version: 1,
-        interaction_session_id: session.clone(),
-        client_message_id: AgentClientMessageIdV1::new(queue[0].as_str()).unwrap(),
-        notice_revision: None,
-    };
-    store
-        .cancel_queued_agent_turn_unless(&taken_back, now_ms().unwrap(), &|_| false)
-        .await
-        .unwrap();
-    let effect = store.agent_input_effect(session, &taken_back.client_message_id);
-    assert_eq!(
-        effect.await.unwrap().unwrap().state,
-        dure_app::AgentTurnEffectStateV1::Uncertain
-    );
-    // Of what they wrote since the last answer, the agent has the second.
-    assert_eq!(says(&row().await), [false, true, false]);
 }
 
 /// What the conversation keeps of the steer that carried the input `id`.

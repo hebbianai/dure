@@ -11,8 +11,8 @@ use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentClientMessageIdV1, AgentIdV1, AgentInputReceiptV1,
     AgentInteractionBindingV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
     AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionStore as _,
-    AgentSpawnJournalStore as _, AgentTimelinePageV1, AgentTurnEffectReceiptV1,
-    AgentTurnEffectStateV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore as _, AgentTimelinePageV1,
+    AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
 };
 use dure_app_sqlite::OrchestrationMessageProgressV1;
 use dure_provider_profile::transcript::AntigravityWorkInputs;
@@ -249,9 +249,8 @@ async fn all_settled(
 }
 
 /// What the records say of the messages `seqs`. One whose delivery nothing
-/// tells of waits. One the person took back waits for nothing, also where
-/// nobody knows whether a provider had it by then. Nor is one unconfirmed
-/// that the agent has written after: `posted` is its newest post.
+/// tells of waits, and one the person took back waits for nothing. None is
+/// unconfirmed that the agent has written after: `posted` is its newest post.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
@@ -274,25 +273,15 @@ async fn settled(
             since.waits = true;
             continue;
         }
-        let has = has(state, opened, agent, &delivery).await?;
-        if matches!(has, Has::Yes) {
-            since.received = true;
-            continue;
-        }
-        let ids = mention_ids(&opened.organization, &delivery.id);
-        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
-        let withdrawn = state
-            .store
-            .agent_input_withdrawn(agent, &input)
-            .await
-            .map_err(unreadable)?;
-        if withdrawn {
-            continue;
-        }
-        if matches!(has, Has::Unconfirmed) {
-            since.unconfirmed |= delivery.seq > posted;
-        } else {
-            since.waits = true;
+        match has(state, opened, agent, &delivery).await? {
+            Has::Yes => since.received = true,
+            Has::Unconfirmed => since.unconfirmed |= delivery.seq > posted,
+            Has::No => {
+                let ids = mention_ids(&opened.organization, &delivery.id);
+                let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+                let withdrawn = state.store.agent_input_withdrawn(agent, &input).await;
+                since.waits |= !withdrawn.map_err(unreadable)?;
+            }
         }
     }
     Ok(since)
@@ -305,8 +294,8 @@ enum Has {
     Yes,
     /// It waits, or was withdrawn.
     No,
-    /// Its hand-over ended and nobody knows whether the agent has it, as the
-    /// conversation says under it (`delivery.unconfirmed`).
+    /// Nobody knows whether the agent has it, as the conversation says
+    /// under it (`delivery.unconfirmed`).
     Unconfirmed,
 }
 
@@ -335,7 +324,13 @@ async fn has(
                 .await
                 .map_err(unreadable)?
                 .is_some_and(|start| agent_spawn_apply::terminal_prompt_taken(&start, None));
-        return Ok(Has::or_unconfirmed(taken, false));
+        // A terminal's Host says that of its own start, and the list asks none.
+        let unconfirmed = !taken
+            && matches!(
+                start_prompt(state, agent, delivery).await,
+                Some((_, Some(AgentTurnEffectStateV1::Uncertain)))
+            );
+        return Ok(Has::or_unconfirmed(taken, unconfirmed));
     }
     // What the route hasn't handed on yet waits there.
     if delivery.state != DeliveryState::Taken {
@@ -349,8 +344,13 @@ async fn has(
         .await
         .map_err(unreadable)?
     {
-        let unconfirmed = !taken && chat_unconfirmed(state, opened, agent, delivery).await?;
-        return Ok(Has::or_unconfirmed(taken, unconfirmed));
+        // What the conversation says comes first. A provider that took an
+        // input and ended without reading it is given it again under a second
+        // ID, and what the first try proved says nothing of that one (#3633).
+        if chat_unconfirmed(state, opened, agent, delivery).await? {
+            return Ok(Has::Unconfirmed);
+        }
+        return Ok(Has::or_unconfirmed(taken, false));
     }
     let progress = state
         .store
@@ -556,6 +556,22 @@ async fn chat_wait(
     }))
 }
 
+/// The journal of the start whose first prompt `delivery` is, with what a
+/// Chat start says of that prompt's hand-over. None where the journal owns
+/// no such delivery.
+async fn start_prompt(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    delivery: &Delivery,
+) -> Option<(AgentSpawnJournalReceiptV1, Option<AgentTurnEffectStateV1>)> {
+    if !matches!(delivery.state, DeliveryState::Held | DeliveryState::Dropped) {
+        return None;
+    }
+    let start = agent_start::start_note(state, agent, &delivery.id).await?;
+    let prompt = agent_start::structured_prompt(state, &start).await;
+    Some((start, prompt.map(|(_, _, status)| status)))
+}
+
 /// Whether the conversation says under a Chat's message that its delivery
 /// could not be confirmed ([`chat_wait`]), also once its agent runs no more.
 async fn chat_unconfirmed(
@@ -642,21 +658,22 @@ pub(crate) async fn waiting<'a>(
     for delivery in deliveries {
         if !agent_start::is_note_delivery(&delivery.id) {
             ordinary.push(delivery);
-        } else if matches!(delivery.state, DeliveryState::Held | DeliveryState::Dropped)
-            && let Some(receipt) = agent_start::start_note(state, &agent, &delivery.id).await
-        {
-            if let Some((_, _, status)) = agent_start::structured_prompt(state, &receipt).await {
-                match status {
-                    AgentTurnEffectStateV1::Accepted => {}
-                    AgentTurnEffectStateV1::Failed => waits.push((delivery, "delivery.failed")),
-                    AgentTurnEffectStateV1::Prepared => waits.push((delivery, "delivery.waiting")),
-                    AgentTurnEffectStateV1::Uncertain => waits.push((delivery, UNCONFIRMED)),
+        } else if let Some((receipt, status)) = start_prompt(state, &agent, delivery).await {
+            match status {
+                Some(AgentTurnEffectStateV1::Accepted) => {}
+                Some(AgentTurnEffectStateV1::Failed) => waits.push((delivery, "delivery.failed")),
+                Some(AgentTurnEffectStateV1::Prepared) => {
+                    waits.push((delivery, "delivery.waiting"));
                 }
-            } else if delivery.state == DeliveryState::Held
-                && agent_spawn_apply::structured_binding(&receipt).is_err()
-                && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
-            {
-                note = Some((delivery, receipt));
+                Some(AgentTurnEffectStateV1::Uncertain) => waits.push((delivery, UNCONFIRMED)),
+                None => {
+                    if delivery.state == DeliveryState::Held
+                        && agent_spawn_apply::structured_binding(&receipt).is_err()
+                        && !agent_spawn_apply::terminal_prompt_taken(&receipt, None)
+                    {
+                        note = Some((delivery, receipt));
+                    }
+                }
             }
         }
     }
