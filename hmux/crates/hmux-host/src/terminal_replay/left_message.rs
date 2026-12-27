@@ -22,6 +22,9 @@
 //! (`synchronized_update`): half of one would show neither the message nor an
 //! empty prompt.
 //!
+//! A message that still stands after that waits for a person: it counts as
+//! one held at the prompt (`hold_left_message`).
+//!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
 //! person.
@@ -44,10 +47,11 @@
 //! text, which their draft holds.
 use std::time::{Duration, Instant};
 
-use super::TerminalReplay;
 use super::agent_runtime::SubmitWrite;
+use super::held_prompts::AgentPromptKey;
 use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks, says_pasting};
-use crate::local_protocol::ProgramStatusState;
+use super::{TerminalReplay, TerminalReplayError, unix_ms_now};
+use crate::local_protocol::{AgentRuntimeStateProjection, ProgramStatusState};
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
@@ -62,6 +66,11 @@ pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
 /// ms, so this is time for a slow machine, and shorter than a prompt from a
 /// chat waits for an Enter before it.
 pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
+
+/// How long the message must have stood there before nobody but a person can
+/// be expected to submit it: the Host's own Enter had its time, and one it
+/// writes starts this again.
+const LEFT_MESSAGE_WAITS: Duration = LEFT_MESSAGE_SETTLE.saturating_mul(3);
 
 /// The last message a sender submitted, until the program has taken it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -254,6 +263,29 @@ impl TerminalReplay {
                     && (Duration::from_millis(250)..=Duration::from_secs(2))
                         .contains(&now.saturating_duration_since(at))
             })
+    }
+
+    /// Counts a message that stays on the line among those that wait there
+    /// (`held_prompts`), as if the program had refused it. That wait becomes the
+    /// person's after its grace, and the agent's lead hears of it, although
+    /// the message was written and no later one was refused.
+    pub(super) fn hold_left_message(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        // A program that queues messages itself may show a queued one there.
+        let waits = self.sent_message.as_ref().is_some_and(|sent| {
+            !matches!(sent.enter, HostEnter::Queued { .. })
+                && sent
+                    .stands_since
+                    .is_some_and(|since| now.saturating_duration_since(since) >= LEFT_MESSAGE_WAITS)
+        });
+        if !waits {
+            return Ok(None);
+        }
+        // The line holds one message at a time.
+        let message = AgentPromptKey::of(b"the message on the line");
+        self.hold_agent_prompt_at(message.into(), unix_ms_now(), now)
     }
 
     /// Claims the Host's own Enter for a message left on the line, if it is

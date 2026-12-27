@@ -2,10 +2,12 @@
 //! 2.1.358 leaves one that names picture files: it puts the pictures and the
 //! rest of the text on its line, and reports nothing. The Host writes that
 //! Enter again, once, and while the message stands no other joins it.
+use super::super::held_prompts::HELD_PROMPTS_GRACE;
 use super::super::left_message::{LEFT_MESSAGE_SETTLE, MESSAGE_TAKEN, UNSEEN_MESSAGE_HOLD};
 use super::emptied_line::input_box;
 use super::line_steps::{draws, types};
 use super::*;
+use crate::local_protocol::AgentInputReason;
 
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -536,6 +538,60 @@ fn a_frame_still_being_drawn_changes_nothing() {
     draws(&mut replay, b"\x1b[?2026l");
     assert!(!replay.message_left_on_line());
     assert!(!replay.resubmit_admitted());
+}
+
+/// Its sender was told "written" long ago. A message that stands there even
+/// after the Host's own Enter counts as a held one, so the agent soon waits
+/// for a person and its lead hears of it, until the line lets it go.
+#[test]
+fn a_message_no_enter_submits_is_reported_as_waiting() {
+    let mut replay = left_on_the_line(IDLE);
+    assert!(replay.claim_resubmit(Instant::now() + LEFT_MESSAGE_SETTLE));
+    submits(&mut replay, SubmitWrite::Resubmit);
+    shows(&mut replay, LEFT);
+    let start = Instant::now();
+    let early = replay
+        .expire_agent_runtime_state(start + LEFT_MESSAGE_SETTLE)
+        .unwrap();
+    assert!(early.is_none_or(|state| state.held_prompts.is_none()));
+
+    let held = replay
+        .expire_agent_runtime_state(start + LONG)
+        .unwrap()
+        .expect("the count is published");
+    assert_eq!(held.held_prompts.map(|held| held.count), Some(1));
+    let raised = replay
+        .expire_agent_runtime_state(start + LONG + HELD_PROMPTS_GRACE)
+        .unwrap()
+        .expect("nobody submitted it");
+    assert_eq!(raised.input_reason, Some(AgentInputReason::HeldPrompts));
+    assert_eq!(raised.held_prompts.map(|held| held.count), Some(1));
+
+    shows(&mut replay, EMPTY);
+    let released = replay
+        .expire_agent_runtime_state(start + LONG + HELD_PROMPTS_GRACE)
+        .unwrap()
+        .expect("the program took it");
+    assert_eq!(released.input_reason, None);
+    assert_eq!(released.held_prompts, None);
+}
+
+/// A program that queues messages itself may show one it has queued.
+#[test]
+fn a_message_the_program_queued_is_not_reported_as_waiting() {
+    let mut replay = at_its_prompt(WORKING);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    submits(&mut replay, SubmitWrite::Queueable);
+    shows(&mut replay, &["Compare these."]);
+    assert!(replay.message_left_on_line());
+    replay
+        .expire_agent_runtime_state(Instant::now() + LONG)
+        .unwrap();
+    assert!(!replay.held_agent_prompts.holds_any());
 }
 
 /// An Enter refused at the writer is claimed again; a written one never is.
