@@ -44,6 +44,59 @@ impl Entry {
         }
     }
 
+    /// [`Self::at`], for what Dure keeps for this account alone. On Windows
+    /// a program that runs with an administrator's rights can leave a file in
+    /// Dure's folder that belongs to the Administrators group. This account
+    /// becomes its owner here, where nothing but the owner is in the way: a
+    /// plain file or folder with one name, that nobody else may open, in a
+    /// folder nobody else may open. Anything else is answered as it is.
+    pub(crate) fn kept_at(path: &Path) -> io::Result<Self> {
+        let entry = Self::at(path)?;
+        #[cfg(windows)]
+        if entry.only_lacks_its_owner() && Self::holds_only_ours(path) {
+            // Where it fails, the person is told what to do, unless another
+            // of Dure's programs did the same meanwhile.
+            let _ = Self::take_from_administrators(path);
+            return Self::at(path);
+        }
+        Ok(entry)
+    }
+
+    /// Judges what it has open once more: whatever was put at `path` meanwhile,
+    /// only such a file or folder changes hands.
+    #[cfg(windows)]
+    fn take_from_administrators(path: &Path) -> io::Result<()> {
+        use hmux_local_platform::private_storage::{open_entry_to_own, own_entry};
+        let file = open_entry_to_own(path)?;
+        if Self::read(path, &file)?.only_lacks_its_owner() {
+            own_entry(path, &file)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn only_lacks_its_owner(&self) -> bool {
+        use hmux_local_platform::private_storage::PathOwner;
+        let plain = self.metadata.is_dir() || (self.metadata.is_file() && self.links() == 1);
+        plain
+            && !self.is_link()
+            && self.facts.owner == PathOwner::Administrators
+            && self.kept_from_others()
+    }
+
+    /// Whether the folder `path` is in is this account's and kept from others.
+    /// It can belong to the Administrators group itself: a program that runs
+    /// with an administrator's rights makes folders too, and the group can
+    /// change anything in any folder.
+    #[cfg(windows)]
+    fn holds_only_ours(path: &Path) -> bool {
+        path.parent().is_some_and(|folder| {
+            Self::at(folder).is_ok_and(|folder| {
+                !folder.is_link() && folder.is_this_accounts() && folder.kept_from_others()
+            })
+        })
+    }
+
     /// What `path` leads to, through any link.
     ///
     /// # Errors
