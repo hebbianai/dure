@@ -1,3 +1,4 @@
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 // The one line under a direct conversation's last message that says what its
 // agent is doing now (#2967), in its mark's own words: that it works, for
 // how long and what its program reports, where they are known; that its
@@ -153,11 +154,12 @@ export function AgentWaitBar({ display, reported, onAct }: {
  * line opens the sign-in itself. */
 function SignedOutBar({ agent }: { agent: Agent }) {
 	const signIn = useWorkAgentSignIn(agent);
+	const chat = agentSessionWindowTarget(agent)?.kind === "chat" && signIn;
 	return (
-		<AgentWaitBar
-			display="signedOut"
-			onAct={signIn && agentSessionWindowTarget(agent)?.kind === "chat" ? () => void signIn.open() : undefined}
-		/>
+		<>
+			<AgentWaitBar display="signedOut" onAct={chat ? () => void chat.open() : undefined} />
+			{chat && <CodexSignInNote home={chat.codexHome} />}
+		</>
 	);
 }
 
@@ -175,8 +177,9 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 		);
 	return (
 		<>
-			<span className="shrink-0">
+			<span className="min-w-0">
 				{t(needed.signedOut ? "agents.status.signedOut" : "agents.row.stoppedAtSignIn")}
+				<CodexSignInNote home={signIn?.codexHome} />
 			</span>
 			<Button
 				type="button"

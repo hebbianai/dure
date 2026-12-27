@@ -1,3 +1,4 @@
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import {
@@ -20,6 +21,7 @@ export interface ChatRuntimeRepairView
 	extends AgentRuntimeRepairPresentationV1 {
 	/** Names the login `sign_in` signs in; for a surface that offers it. */
 	readonly signInLabel?: string;
+	readonly codexHome?: string | null;
 	run(step: AgentRuntimeRepairStep): void;
 }
 
@@ -156,6 +158,7 @@ export function ChatRuntimeRepairNotice({
 						{actions}
 					</div>
 				)}
+				{steps.includes("sign_in") && <CodexSignInNote home={view.codexHome} />}
 			</ChatAlert>
 			{/* Below the strip, so opening it moves none of the strip's controls. */}
 			{detailsOpen && (

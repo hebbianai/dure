@@ -186,6 +186,7 @@ function WorkChatConversation({
 	const runtimeRepair = repair && {
 		...repair.presentation,
 		signInLabel: signIn?.label,
+		codexHome: signIn?.codexHome,
 		run: (step: AgentRuntimeRepairStep) => {
 			if (step === "resume") repair.resume();
 			else if (step === "sign_in") {

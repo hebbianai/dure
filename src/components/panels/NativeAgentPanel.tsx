@@ -35,6 +35,7 @@ import {
   providerLoginCmd,
   supportsAccounts,
   supportsStructuredChat,
+  codexSignInHome,
 } from "@/lib/agents/providers";
 import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
@@ -355,6 +356,7 @@ export function NativeAgentPanel({
               ? { signIn: () => void openRemoteLogin(currentAccount) }
               : {}
             : {
+                codexHome: codexSignInHome(agent.provider, currentAccount?.dir),
                 signIn: () =>
                   openCommandTerminalOn(props.containerApi, {
                     title: t("agents.chat.recovery.signIn"),

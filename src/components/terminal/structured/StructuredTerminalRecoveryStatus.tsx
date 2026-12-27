@@ -410,6 +410,7 @@ export function StructuredTerminalRecoveryStatus({
 
 	return (
 		<SessionRecoveryMessage
+			codexHome={signInRecovery?.codexHome}
 			placement={placement}
 			actions={actions}
 			details={errorDetails}

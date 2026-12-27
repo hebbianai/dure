@@ -6,6 +6,7 @@
 // 없앴다 — 어느 계정이 활성인지는 아래 목록의 "활성" 배지가 이미 말하고,
 // 빈 상태 안내는 카드 본문과 같은 말을 두 번 하고 있었다.
 
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
 	EllipsisVertical,
@@ -58,6 +59,7 @@ import {
 	accountThroughDureFolderName,
 	providerAccountDirectoryName,
 	supportsAccounts,
+	codexSignInHome,
 } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
 import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
@@ -230,14 +232,19 @@ function useAccountLoginParts(
 			usageNote,
 		};
 	return {
-		desc: active ? (
-			<span className="whitespace-normal font-medium text-status-warn">
-				{t("settings.accounts.activeSignedOut")}
-			</span>
-		) : (
+		desc: (
 			<>
-				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
-				{detail && ` · ${detail}`}
+				{active ? (
+					<span className="whitespace-normal font-medium text-status-warn">
+						{t("settings.accounts.activeSignedOut")}
+					</span>
+				) : (
+					<>
+						<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+						{detail && ` · ${detail}`}
+					</>
+				)}
+				<CodexSignInNote home={codexSignInHome(provider, account?.dir)} />
 			</>
 		),
 		trailing: (
@@ -532,7 +539,8 @@ export function AccountsPage({
 		provider: Provider,
 		name: string,
 		account?: AccountProfile,
-	) => void terminal.open(providerSignIn(provider, name, account));
+		first = false,
+	) => void terminal.open(providerSignIn(provider, name, account, first));
 
 	const loginFor = (
 		provider: Provider,
@@ -578,7 +586,7 @@ export function AccountsPage({
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
-			signIn(provider, acc.name, acc);
+			signIn(provider, acc.name, acc, true);
 		} catch (e) {
 			setError({ provider, message: String(e) });
 		} finally {

@@ -2614,6 +2614,7 @@ pub fn run() {
             telemetry::telemetry_track,
             claude_collector::claude_collector_install,
             login_identity::account_login_identity,
+            accounts::codex_sign_in_warning,
             create_account_dir,
             provider_wiring::provider_wiring_status,
             provider_wiring::provider_wiring_file,

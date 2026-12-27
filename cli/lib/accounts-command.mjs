@@ -289,7 +289,7 @@ export async function runAccountsCommand(args, {
     backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
-    return await action.run(command, { backend, requestBackend, output, refuse, environment,
+    return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
       homeDirectory, now, codeReader, onInterrupt, sleep });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));

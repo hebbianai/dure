@@ -30,6 +30,7 @@ export interface EndedSessionSurface {
 	/** Signs the Agent's account in where the surface shows it. Absent when it
 	 * has no place for that. */
 	readonly signIn?: () => void;
+	readonly codexHome?: string | null;
 	readonly close: () => void;
 }
 
@@ -61,7 +62,7 @@ export function resumeEndedAgent(
  * with or without a pane. */
 export function useEndedSessionRecovery(
 	agent: Agent,
-	{ paneId, showAgent, signIn, close }: EndedSessionSurface,
+	{ paneId, showAgent, signIn, codexHome, close }: EndedSessionSurface,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
 	const signInRequired = useExitedAtSignIn(agent);
 	const accountName = useAgentAccountName(agent);
@@ -80,7 +81,7 @@ export function useEndedSessionRecovery(
 		remote: agent.runtimeBinding?.source === "ssh",
 		worktree: managedAgentWorktreeRecovery(agent, project),
 		...(signIn
-			? { signIn: { ...(accountName ? { accountName } : {}), signIn } }
+			? { signIn: { ...(accountName ? { accountName } : {}), signIn, codexHome } }
 			: {}),
 		context: agentPaneContext({
 			agentId: agent.id,

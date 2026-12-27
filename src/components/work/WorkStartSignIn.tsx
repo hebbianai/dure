@@ -1,3 +1,4 @@
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { Button } from "@/components/ui/button";
 import { useWorkStartSignIn } from "@/components/work/useWorkStartSignIn";
 import type { FailedStart } from "@/lib/work/failedStart";
@@ -11,8 +12,11 @@ export function WorkStartSignIn({ start, profile, busy }: {
 	const signIn = useWorkStartSignIn(start, profile);
 	if (!signIn) return null;
 	return (
-		<Button size="xs" variant="outline" disabled={busy} onClick={() => void signIn.open()}>
-			{signIn.label}
-		</Button>
+		<>
+			<Button size="xs" variant="outline" disabled={busy} onClick={() => void signIn.open()}>
+				{signIn.label}
+			</Button>
+			<CodexSignInNote home={signIn.codexHome} />
+		</>
 	);
 }

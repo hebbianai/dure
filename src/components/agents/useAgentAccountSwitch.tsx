@@ -46,6 +46,7 @@ import {
 import {
 	supportsAccounts,
 	supportsStructuredChat,
+	codexSignInHome,
 } from "@/lib/agents/providers";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
@@ -403,6 +404,7 @@ export function useAgentAccountSwitch({
 		!backend && !port.remote && remoteRecoveryAccount
 			? {
 					name: remoteRecoveryAccount.name,
+					codexHome: codexSignInHome(agent.provider, remoteRecoveryAccount.dir),
 					signIn: () =>
 						port.signIn
 							? port.signIn(remoteRecoveryAccount)

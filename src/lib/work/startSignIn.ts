@@ -1,3 +1,4 @@
+import { codexSignInHome } from "@/lib/agents/providers";
 import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
@@ -54,6 +55,7 @@ export function startSignIn(
 	return {
 		action,
 		label: chatSignInLabel(provider, named, remote ? server : undefined),
+		codexHome: remote ? undefined : codexSignInHome(provider, account?.dir),
 		title: signInTitle(provider, referenceId ? named.name : undefined, remote ? server : undefined),
 		login: { profileId: profile, provider, server, account: named.name },
 	};

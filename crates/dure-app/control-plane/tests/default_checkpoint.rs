@@ -736,6 +736,8 @@ fn cli_command_with_discovery(
         .current_dir(repository_root())
         .env("HOME", root)
         .env("DURE_HOME", root)
+        .env("NODE_ENV", "test")
+        .env("DURE_TEST_CODEX_SYSTEM_DIR", root.join("etc/codex"))
         .env("SHELL", login_shell(root))
         .env("DURE_APP_CHANNEL", "stable")
         .env_remove("DURE_BACKEND_PROFILE")

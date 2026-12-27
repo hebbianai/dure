@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -44,27 +45,79 @@ function isLogin(stat, login) {
   return login && stat.dev === login.dev && stat.ino === login.ino;
 }
 
-// Auto reads the keyring first even if a login file exists. Other stores
-// may also depend on the home path. Leave them and user-created login
-// links (which Dure itself never creates) to Codex in the original home.
-function fileSettings(home, existing) {
-  if (existing?.isSymbolicLink()) return;
-  const inputs = new Set([".env"]);
-  const path = join(home, "config.toml");
-  let config;
+function configuredStore(config, inputs) {
+  const { tables } = tomlStatements(config?.toString() ?? "", value => inputs?.add(value));
+  return tables[0].statements.find(({ path }) =>
+    path.length === 1 && path[0] === "cli_auth_credentials_store")?.value;
+}
+
+// System settings can belong to root. Read just the store, never stage
+// these files or collect inputs from them. Ignore unavailable layers.
+function systemStore(path, existing) {
   try {
     const stat = fs.statSync(path, { throwIfNoEntry: false, bigint: true });
+    if (!stat?.isFile() || isLogin(stat, existing)) return;
+    const config = fs.readFileSync(path);
+    if (!isUtf8(config)) return;
+    const store = configuredStore(config);
+    if (typeof store === "string") return store;
+  } catch {
+    // A missing or damaged system layer leaves the account as it was.
+  }
+}
+
+function systemDirectory(env) {
+  if (env.NODE_ENV === "test" && env.DURE_TEST_CODEX_SYSTEM_DIR) return env.DURE_TEST_CODEX_SYSTEM_DIR;
+  return process.platform === "win32"
+    ? join(env.ProgramData || env.PROGRAMDATA || "C:\\ProgramData", "OpenAI", "Codex") : "/etc/codex";
+}
+
+// Codex config/src/loader: legacy managed settings override the account
+// on Unix. The system config supplies defaults on every platform.
+function loginSettings(home, existing, environment, errorOutput) {
+  const inputs = new Set([".env"]);
+  const path = join(home, "config.toml");
+  const system = systemDirectory(environment);
+  let config;
+  let store;
+  try {
+    // Never stage a user-created login link. Check its target's identity
+    // too, so no settings path can read that login through another name.
+    const login = existing?.isSymbolicLink()
+      ? fs.statSync(join(home, "auth.json"), { throwIfNoEntry: false, bigint: true }) : existing;
+    const stat = fs.statSync(path, { throwIfNoEntry: false, bigint: true });
     if (stat) {
-      if (!stat.isFile() || isLogin(stat, existing)) return;
+      if (!stat.isFile() || isLogin(stat, login)) return;
       config = fs.readFileSync(path);
     }
-    const { tables } = tomlStatements(config?.toString() ?? "", value => inputs.add(value));
-    const store = tables[0].statements.find(({ path }) =>
-      path.length === 1 && path[0] === "cli_auth_credentials_store");
-    if (!store || store.value === "file") return { config, inputs };
+    const account = configuredStore(config, inputs);
+    const managed = process.platform === "win32" ? undefined : systemStore(join(system, "managed_config.toml"), login);
+    store = managed ?? account ?? systemStore(join(system, "config.toml"), login);
   } catch {
     // Let Codex read and diagnose a configuration we cannot interpret.
+    return;
   }
+  if (store === undefined || store === "file") return existing?.isSymbolicLink() ? undefined : { config, inputs };
+  // Auto reads the keyring first even when a file exists. Other stores
+  // may also depend on the home path, but say nothing about the keyring.
+  const name = process.platform === "darwin" ? "Keychain" :
+    process.platform === "win32" ? "Credential Manager" : "the system keyring";
+  if (store === "keyring") errorOutput?.(`Codex keeps this account's sign-in in ${name}, so canceling signs the account out.`);
+  if (store === "auto") errorOutput?.(`Codex may keep this account's sign-in in ${name}, so canceling may sign the account out.`);
+}
+
+/** A named, local accounts add can replace a login before the backend's
+ * first reply. A new folder has no previous sign-in to lose. */
+export function warnBeforeCodexAdd(home, environment, errorOutput) {
+  let existing;
+  try {
+    if (!fs.lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) return;
+    existing = fs.lstatSync(join(home, "auth.json"), { throwIfNoEntry: false, bigint: true });
+  } catch {
+    // The backend decides whether this folder is usable.
+    return;
+  }
+  loginSettings(home, existing, environment, errorOutput);
 }
 
 // A string anywhere in the config may name an input. Never expose a
@@ -173,10 +226,11 @@ export async function loginCodex({ deviceAuth }, { environment, homeDirectory, e
     else if (child.kill(signal)) timer = setTimeout(forceStop, 1500).unref();
   }, { repeat: true });
   try {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+    const created = fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     reap(home);
+    const first = created !== undefined || environment.DURE_CODEX_FIRST_LOGIN === "1";
     const existing = fs.lstatSync(auth, { throwIfNoEntry: false, bigint: true });
-    const settings = fileSettings(home, existing);
+    const settings = loginSettings(home, existing, environment, first ? undefined : errorOutput);
     if (settings) {
       const stage = join(home, `.dure-codex-login-${process.pid}-${randomBytes(12).toString("hex")}`);
       createPrivateFolder(stage);

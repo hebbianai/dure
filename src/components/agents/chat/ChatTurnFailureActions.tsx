@@ -1,3 +1,4 @@
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import {
 	createContext,
 	type ReactNode,
@@ -37,7 +38,7 @@ export interface ChatTurnFailureRecovery {
 	readonly chooseAccount?: () => void;
 	/** Signs the Agent's login in again; the label names it, and its computer
 	 * when that is another one. */
-	readonly signIn?: { readonly label: string; readonly run: () => void };
+	readonly signIn?: { readonly label: string; readonly codexHome?: string | null; readonly run: () => void };
 	/** The failure on screen was already answered by a move to another
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
@@ -328,6 +329,9 @@ export function ChatTurnFailureActions({
 				</Button>
 			))}
 			{children}
+			{actions.some((action) => action.kind === "sign_in") && (
+				<CodexSignInNote home={recovery?.signIn?.codexHome} />
+			)}
 			{actionNotes.map((note) => (
 				<span key={note}>{note}</span>
 			))}

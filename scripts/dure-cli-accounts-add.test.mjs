@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
 import { processInterrupt } from "../cli/lib/process-interrupt.mjs";
@@ -79,6 +82,56 @@ function fixture(serve, { codes, interrupt } = {}) {
 }
 
 const operations = (f) => f.requests.map(({ operation }) => operation.replace("provider_credential_profile.", ""));
+
+test("add can still start when the account folder cannot be inspected", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "dure-add-"));
+  try {
+    fs.writeFileSync(join(root, "accounts"), "");
+    const f = fixture(backend({ start: [signedIn("codex", "codex-work", 1)] }));
+    const { profile } = await f.options.resolveBackend();
+    profile.transport.kind = "local";
+    assert.equal(await runAccountsCommand(["add", "codex", "--name", "work"], {
+      ...f.options, environment: { DURE_HOME: root }, resolveBackend: async () => ({ profile }),
+    }), true);
+    assert.deepEqual(f.errors, []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("add warns only for an existing local Codex account, before start, even with JSON", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "dure-add-"));
+  try {
+    const etc = join(root, "etc/codex");
+    fs.mkdirSync(etc, { recursive: true });
+    fs.writeFileSync(join(etc, "config.toml"), 'cli_auth_credentials_store = "keyring"');
+    fs.mkdirSync(join(root, "accounts/codex-work"), { recursive: true });
+    for (const [kind, name] of [["ssh", "work"], ["local", "new"], ["local", "work"]]) {
+      const directory = `codex-${name}`;
+      const f = fixture(backend({ start: [signedIn("codex", directory, 1)] }));
+      const { profile } = await f.options.resolveBackend();
+      profile.transport.kind = kind;
+      const events = [];
+      const ok = await runAccountsCommand(["add", "codex", "--name", name, "--json"], {
+        ...f.options, environment: { DURE_HOME: root, NODE_ENV: "test", DURE_TEST_CODEX_SYSTEM_DIR: etc },
+        resolveBackend: async () => ({ profile }),
+        errorOutput: (line) => events.push(line),
+        requestBackend: (...args) => {
+          if (args[1].operation === SIGN_IN("start")) events.push("start");
+          return f.options.requestBackend(...args);
+        },
+      });
+      assert.equal(ok, true);
+      assert.equal(JSON.parse(f.output[0]).stage, "signed_in");
+      assert.deepEqual(events, kind === "local" && name === "work" ?
+        [`Codex keeps this account's sign-in in ${process.platform === "darwin" ? "Keychain" :
+          process.platform === "win32" ? "Credential Manager" : "the system keyring"}, so canceling signs the account out.`, "start"] :
+        ["start"]);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("add codex shows its page and code in one block, then registers the folder and shows it as list does", async () => {
   const f = fixture(backend({

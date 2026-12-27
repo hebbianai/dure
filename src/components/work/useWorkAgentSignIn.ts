@@ -1,3 +1,4 @@
+import { codexSignInHome } from "@/lib/agents/providers";
 import { useContext } from "react";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
@@ -31,5 +32,7 @@ export function useWorkAgentSignIn(agent: Agent) {
 		if (login?.server) noteLoginSignedIn(login);
 		else if (project?.kind !== "ssh" && !logins.backend) noteProviderSignedIn(agent.provider, logins.localAccount(agentCredentialReferenceId(agent)));
 	};
-	return { label: target.label, open: () => place({ ...target, onSignedIn }) };
+	const codexHome = target.action.kind === "command" && login && !login.server
+		? codexSignInHome(login.provider, login.dir) : undefined;
+	return { label: target.label, codexHome, open: () => place({ ...target, onSignedIn }) };
 }

@@ -9,13 +9,16 @@
 // the host. Each start has an ID that every later request names, and a command
 // that ends before the sign-in does cancels it, since nothing would register
 // what it signs in; the backend cancels one no command reads any more.
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { REGISTER_OPERATION, signInByHand } from "./accounts-by-hand.mjs";
+import { warnBeforeCodexAdd } from "./accounts-login.mjs";
+import { appRootDirectory } from "./app-control-location.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validAnswer, validProfileDirectory, validSignIn } from "./contracts/provider-sign-in.mjs";
-import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
+import { accountRows, onThisComputer, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
 
 const OPERATIONS = {
@@ -331,6 +334,10 @@ export async function addAccount(command, context) {
       }
       signIn = await request("answer", { answer: command.code });
     } else {
+      if (providerId === "codex" && target.directory && onThisComputer(backend.profile)) {
+        const root = appRootDirectory(context.environment, context.homeDirectory);
+        warnBeforeCodexAdd(join(root, "accounts", target.directory), context.environment, context.errorOutput);
+      }
       signIn = await request("start", {});
       if (!json && signIn.stage === "starting") {
         output(`Starting ${providerId}'s sign-in in ${target.directory} on backend ${backendId}…`);

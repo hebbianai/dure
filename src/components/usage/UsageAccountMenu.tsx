@@ -1,3 +1,5 @@
+import { codexSignInHome } from "@/lib/agents/providers";
+import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { ChevronDown } from "lucide-react";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
@@ -66,9 +68,10 @@ function AccountItem({
 				aria-label={signInTitle(provider, profile.name)}
 				data-slot={`${provider}-subscription-usage`}
 				onSelect={onLogin}
-				className="pl-6"
+				className="flex-wrap pl-6"
 			>
 				{content}
+				<CodexSignInNote home={codexSignInHome(provider, profile.dir)} />
 			</DropdownMenuItem>
 		);
 	return (

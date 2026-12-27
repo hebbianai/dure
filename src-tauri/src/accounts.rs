@@ -6,6 +6,31 @@ pub(crate) use dure_provider_profile::{
     reviewed_overlay_policy, CodexOverlayWiring,
 };
 
+/// A local app hint only. Neither the settings nor any login leave the host.
+#[tauri::command(async)]
+pub fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
+    use dure_provider_profile::sign_in::{codex_sign_in, CodexSignIn, CODEX_SYSTEM_DIRECTORY};
+    let home = std::env::var("HOME").ok()?;
+    let account = match dir {
+        Some(dir) => resolve_account_profile_directory("codex", &home, "sign-in", &dir).ok()?,
+        None => dure_app::effective_codex_config_root_v1(
+            None,
+            false,
+            std::env::var_os("CODEX_HOME").map(Into::into),
+            Some(home.into()),
+        )
+        .ok()?,
+    };
+    if !account.is_dir() {
+        return None;
+    }
+    match codex_sign_in(&account, std::path::Path::new(CODEX_SYSTEM_DIRECTORY)).ok()? {
+        CodexSignIn::Keyring => Some("keyring"),
+        CodexSignIn::Auto => Some("auto"),
+        _ => None,
+    }
+}
+
 pub fn prepare_managed_provider_profile(
     provider: &str,
     home: &str,

@@ -58,6 +58,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	createAccountDir: vi.fn(async () => "/tmp/claude-work"),
 	accountLoginIdentity: vi.fn(),
+	codexSignInWarning: vi.fn(async () => null),
 }));
 vi.mock("@/lib/agents/accountProfilePreflight", () => ({
 	preflightAccountProfileCreation: vi.fn(async () => {}),
@@ -109,10 +110,11 @@ import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountProviders, providerLoginCmd } from "@/lib/agents/providers";
-import { t } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { momentLabel } from "@/lib/ui/moment";
-import { type AccountLoginIdentity, accountLoginIdentity, createAccountDir } from "@/lib/ipc";
+import { type AccountLoginIdentity, accountLoginIdentity, codexSignInWarning, createAccountDir } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 const createAccountDirMock = vi.mocked(createAccountDir);
@@ -617,6 +619,49 @@ describe("AccountsPage sign-in state", () => {
 		clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + hoursAhead * 3_600_000);
 	});
 	afterEach(() => clock?.mockRestore());
+
+	it("starts a new Codex account without a cancellation warning", async () => {
+		createAccountDirMock.mockResolvedValue("/accounts/codex-new");
+		setInstalled(["codex"]);
+		render(<AccountsPage />);
+		const add = screen.getAllByRole("button", { name: t("settings.accounts.add") });
+		fireEvent.click(add[listedAccountProviders().indexOf("codex")]);
+		fireEvent.change(screen.getByPlaceholderText(/계정 이름/), { target: { value: "new" } });
+		fireEvent.click(screen.getByRole("button", { name: "추가" }));
+		await waitFor(() => expect(openStartSignIn).toHaveBeenCalled());
+		expect(openStartSignIn.mock.calls[0][0]).toMatchObject({ command: expect.stringContaining("DURE_CODEX_FIRST_LOGIN=1") });
+		expect(codexSignInWarning).not.toHaveBeenCalledWith("/accounts/codex-new");
+		expect(screen.queryByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
+		expect(screen.queryByText(/canceling/)).toBeNull();
+	});
+
+	it.each([
+		["linux", "keyring", "the system keyring"],
+		["macos", "keyring", "Keychain"],
+		["windows", "auto", "Credential Manager"],
+		["linux", null, ""],
+	] as const)("warns before signing in again on %s with %s", async (platform, store, name) => {
+		setDesktopPlatform(platform);
+		setLang("en");
+		const dir = "/accounts/codex-work";
+		try {
+			useStore.setState({ accounts: [{ id: "work", provider: "codex", name: "Work", dir }] });
+			signOut(`codex|${dir}`);
+			vi.mocked(codexSignInWarning).mockResolvedValue(store);
+			render(<AccountsPage />);
+			await screen.findByRole("button", { name: signInTitle("codex", "Work") });
+			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
+			if (store) {
+				const text = store === "auto" ? /Codex may keep .*canceling may sign the account out/ :
+					/Codex keeps .*canceling signs the account out/;
+				expect((await screen.findByText(text)).textContent).toContain(name);
+			} else expect(screen.queryByText(/canceling/)).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+		} finally {
+			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
 
 	it("offers a sign-in for an account its provider holds no login for (#1293)", async () => {
 		const lapsed: AccountProfile = {
