@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from "vitest";
+import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
+import { CHOOSE_PLACE, chooseRunPlace, placeLine } from "../cli/lib/run-place.mjs";
+
+const NOW = 1_800_000_000_000;
+const DAY = 24 * 60 * 60 * 1000;
+const work = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
+const backendWith = (capabilities = [CHOOSE_PLACE], transport = { kind: "local" }) =>
+  ({ profile: { id: "local", transport, expected: { capabilities } } });
+
+async function choose(flags, destination, { providerId = "codex", backend = backendWith() } = {}) {
+  const opts = parseOpts(["--project", "dure", "--cloud-if-possible", ...flags, "Do it"], { run: true });
+  const requestBackend = vi.fn(async (_profile, { operation }) => ({ result: operation === "agent_spawn.choose_place"
+    ? { schemaVersion: 1, destination } : { schemaVersion: 1, projects: [] } }));
+  const choice = await chooseRunPlace(opts, { backend, requestBackend, providerId, executionProfile: work, idempotencyKey: "key-1" });
+  const asked = requestBackend.mock.calls.map(([, request]) => request).filter(({ operation }) => operation === "agent_spawn.choose_place");
+  return { opts, choice, asked };
+}
+
+const line = (choice, accountNotice, profile = work) =>
+  placeLine(choice, { receipt: { plan: { request: { executionProfile: profile } } }, accountNotice }, work, NOW);
+const here = (why) => ({ kind: "here", why });
+
+describe("dure run --cloud-if-possible", () => {
+  it("starts in the cloud with the environment the backend names, and says so with the account", async () => {
+    const { opts, choice, asked } = await choose([], { kind: "cloud", environmentId: "org~asenvcfg_qa", leftPercent: 82, resetsAtMs: NOW + 2 * DAY });
+    expect(opts).toMatchObject({ cloud: true, environmentId: "org~asenvcfg_qa" });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].body).toEqual({ schemaVersion: 1, idempotencyKey: "key-1", providerId: "codex", executionProfile: work,
+      accountFixed: false, place: { kind: "project", projectId: "dure" } });
+    expect(line(choice)).toBe("Dure chose Codex Cloud, account “work”: 82% left this week, resets in 2 days.");
+  });
+
+  it("keeps the default environment and leaves out a week nobody knows", async () => {
+    const { opts, choice } = await choose([], { kind: "cloud" });
+    expect(opts.environmentId).toBe("default");
+    expect(line(choice)).toBe("Dure chose Codex Cloud, account “work”.");
+  });
+
+  it("names the account the start took, with that account's own week", async () => {
+    const { opts, choice } = await choose([], { kind: "cloud", leftPercent: 82 }, { providerId: "claude" });
+    expect(opts).toMatchObject({ cloud: true });
+    expect(opts.environmentId).toBeUndefined();
+    const home = { ...work, reference_id: "home" };
+    expect(line(choice, { reason: "first", leftPercent: 43, resetsAtMs: NOW + 5 * 60 * 60 * 1000 }, home))
+      .toBe("Dure chose Claude's cloud, account “home”: 43% left this week, resets in 5 hours.");
+    expect(line(choice, { reason: "planned" }, home)).toBe("Dure chose Claude's cloud, account “home”.");
+  });
+
+  it.each([
+    [{ reason: "unpublished", files: 3, commits: 0 }, "3 changed files aren't pushed, so the cloud wouldn't see them."],
+    [{ reason: "unpublished", files: 0, commits: 1 }, "1 commit isn't pushed, so the cloud wouldn't see it."],
+    [{ reason: "unpublished", files: 1, commits: 2 }, "1 changed file and 2 commits aren't pushed, so the cloud wouldn't see them."],
+    [{ reason: "branch", name: "main", commits: 2 }, "the cloud starts from main, which doesn't have 2 commits of this checkout."],
+    [{ reason: "room" }, "no Codex account that can run this project in the cloud has room."],
+    [{ reason: "unused" }, "Codex Cloud isn't set up for this project yet, as far as Dure knows."],
+    [{ reason: "setup", code: "cloud_sign_in" }, "Codex Cloud isn't set up for this project yet.\nCodex Cloud couldn't start this task: Codex needs a ChatGPT sign-in"],
+  ])("runs here and says why: %j", async (why, words) => {
+    const { opts, choice } = await choose([], here(why));
+    expect(opts.cloud).toBeUndefined();
+    expect(line(choice)).toContain(`Dure chose this computer: ${words}`);
+  });
+
+  it("says a repeated start and a reason it doesn't know without inventing one", async () => {
+    for (const reason of ["planned", "something_newer"]) {
+      expect(line((await choose([], here({ reason }))).choice)).toBe("Dure chose this computer, as when this Run was first sent.");
+    }
+  });
+
+  it("doesn't ask the backend when an option or the provider needs this computer, or the backend can't answer", async () => {
+    const options = await choose(["--worktree", "fix", "--model", "opus"], undefined);
+    expect(options.asked).toEqual([]);
+    expect(line(options.choice)).toBe("Dure chose this computer: the cloud can't do what --worktree, --model ask for.");
+    const lead = await choose(["--lead"], undefined);
+    expect(line(lead.choice)).toContain("--lead asks for");
+    const provider = await choose([], undefined, { providerId: "opencode" });
+    expect(line(provider.choice)).toContain("can't start opencode agents in the cloud");
+    const old = await choose([], undefined, { backend: backendWith([]) });
+    expect(line(old.choice)).toContain("Update the backend.");
+    for (const { opts, asked } of [options, lead, provider, old]) {
+      expect(asked).toEqual([]);
+      expect(opts.cloud).toBeUndefined();
+    }
+  });
+
+  it("names a server, and keeps a named account", async () => {
+    const { choice, asked } = await choose(["--account", "work"], here({ reason: "room" }),
+      { backend: backendWith([CHOOSE_PLACE], { kind: "ssh", host: "server" }) });
+    expect(asked[0].body.accountFixed).toBe(true);
+    expect(line(choice)).toMatch(/^Dure chose server: /);
+  });
+
+  it("refuses to mix with the options of --cloud", () => {
+    const problem = (...flags) => cloudRunProblem("codex", parseOpts(["--cloud-if-possible", ...flags], { run: true }));
+    expect(problem()).toBeUndefined();
+    expect(problem("--cloud")).toContain("not both");
+    for (const flags of [["--env", "a"], ["--push"], ["--no-push"], ["--list-environments"]]) {
+      expect(problem(...flags)).toContain("require --cloud");
+    }
+  });
+});

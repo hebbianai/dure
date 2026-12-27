@@ -307,6 +307,7 @@ async function startAgentRun({
   sendDelivery,
   notify,
   noRecovery = false,
+  placeChoice,
   ephemeral = false,
   verbose = false,
   json = false,
@@ -476,7 +477,12 @@ async function startAgentRun({
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
   const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
     accountWarning: checkLead ? accountWarning : undefined });
-  if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
+  // The line about the place names the account too, so only a limit is said beside it.
+  if (accountNotice && !checkLead && (!placeChoice || accountNotice.reason === "limit")) hostWarnings.unshift(accountWarning(false));
+  if (placeChoice) {
+    const { placeLine } = await import("./run-place.mjs");
+    hostWarnings.unshift({ code: "place_chosen", cause: placeChoice.destination.kind, message: placeLine(placeChoice, previewReport, executionProfile) });
+  }
   for (const { message } of hostWarnings) warn(`${message}\n`);
 
   const started = newAgent ? await spawn(refusal ? undefined : interactionPreference, "apply",

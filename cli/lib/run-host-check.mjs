@@ -28,7 +28,7 @@ const HOST_WARNINGS = Object.freeze({
   },
 });
 
-function hostName({ id, transport }) {
+export function hostName({ id, transport }) {
   return transport.kind === "local" ? "this computer" : transport.host ?? id;
 }
 

@@ -102,6 +102,10 @@ under its lead. Pass `--space` to open one. Closing a pane never stops its agent
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
+With `--cloud-if-possible` in its place, Dure uses the cloud when it can run the task and this
+computer otherwise, and says which and why in one line. It checks what it can: everything pushed,
+the cloud ready, an account with room. It doesn't judge the task: leave the option out when the
+work needs this computer's apps, devices, services, logins or system.
 When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
 to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a

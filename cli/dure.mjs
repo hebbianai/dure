@@ -1978,16 +1978,15 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     writeCliActionError(error, opts, "dure.run-parent/v1", "dure.run.error");
     return;
   }
-  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const projectPath = opts.projectSpecified
     ? undefined
     : backendProjectPathSelector(opts, backend, true);
   const deadlineMs =
     opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs);
-  let runInterface;
-  let executionProfile;
+  let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
+    if (opts.cloudIfPossible) place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath });
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2005,6 +2004,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
+  const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
     newAgent: !legacySpawn, appSelected: opts.account === undefined,
@@ -2016,7 +2016,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     agentNameSupplied: Boolean(suppliedName),
     prompt: runPrompt,
     idempotencyKey, generatedKey: !opts.idempotencyKey,
-    worktree,
+    worktree, placeChoice: place,
     permissionOverride: opts.skipPermissions
       ? "bypass_approvals"
       : opts.permissionOverride,

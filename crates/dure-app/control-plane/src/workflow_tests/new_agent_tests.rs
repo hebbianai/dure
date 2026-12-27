@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "cloud_place_tests.rs"]
+mod cloud_place_tests;
 #[path = "cloud_resume_tests.rs"]
 mod cloud_resume;
 #[path = "folder_question_tests.rs"]
