@@ -124,18 +124,29 @@ describe("a notice and a composer on screen", () => {
 		act(() => { toast = showErrorToast("Report"); });
 		const column = screen.getByRole("alert").parentElement;
 		const scroller = screen.getByRole("log").firstElementChild;
+		const measure = (height: number, content: number) => {
+			Object.defineProperties(scroller, {
+				offsetHeight: { configurable: true, value: height },
+				clientHeight: { configurable: true, value: height },
+				scrollHeight: { configurable: true, value: content },
+			});
+			rerender(page());
+		};
 		const jump = () => screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") });
 		const bottoms = () => [bottomOf(corner()), bottomOf(column)];
 		expect(jump()).toBeNull();
 		expect(bottoms()).toEqual([692, 692]);
-		Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 200 });
-		rerender(page());
+		measure(100, 200);
 		expect(jump()).toBeTruthy();
 		expect(bottoms()).toEqual([652, 652]);
 		for (const tell of [...resized]) tell();
 		expect(bottoms()).toEqual([652, 652]);
-		Object.defineProperty(scroller, "scrollHeight", { value: 0 });
-		rerender(page());
+		// A hidden timeline has no evidence that the reader reached the end.
+		measure(0, 0);
+		expect(jump()).toBeTruthy();
+		measure(100, 200);
+		expect(bottoms()).toEqual([652, 652]);
+		measure(100, 100);
 		expect(jump()).toBeNull();
 		expect(bottoms()).toEqual([692, 692]);
 	});
