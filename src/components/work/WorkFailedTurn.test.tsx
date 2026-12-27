@@ -1332,8 +1332,12 @@ it.each([
 ])("drops the reset once the agent runs on another account, where its backend $says (#4740)", async ({ itemId, login }) => {
 	const at = Date.now();
 	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	useStore.setState({ agents: [agent] });
 	const failure = { itemId, createdAtMs: 15_009, reason: "usage_limit" as const, ...(login && { login }) };
-	const pool = [{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" }] as never[];
+	const pool = [
+		{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" },
+		{ id: "acc-spare", name: "Spare", dir: "/accounts/claude-spare" },
+	] as never[];
 	const { result, rerender } = renderHook(
 		({ on }: { on: string | undefined }) =>
 			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool, failure }),
@@ -1341,7 +1345,7 @@ it.each([
 	);
 	backendLists(at + 90 * HOUR_MS, itemId);
 	await waitFor(() => expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS));
-	// While the accounts are read again, nobody knows of a move.
+	// An account nobody knows is no move.
 	rerender({ on: undefined });
 	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
 	// The backend's last list may still name it.
@@ -1350,6 +1354,44 @@ it.each([
 	backendLists();
 	await act(async () => {});
 	expect(result.current?.resetsAtMs).toBeUndefined();
+	// So does a move to the provider's default login.
+	rerender({ on: "acc-team" });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	act(() => useStore.setState({ agents: [{ ...agent, executionProfile: { kind: "provider_default" } } as never] }));
+	rerender({ on: undefined });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+});
+
+it("drops the reset of an agent that left the default login (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	useStore.setState({ agents: [{ ...agent, executionProfile: { kind: "provider_default" } } as never] });
+	const failure = { itemId: "failed-default", createdAtMs: 15_010, reason: "usage_limit" as const };
+	const { result, rerender } = renderHook(
+		({ on }: { on: string | undefined }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool: [], failure }),
+		{ initialProps: { on: undefined as string | undefined } },
+	);
+	backendLists(at + 90 * HOUR_MS, "failed-default");
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	act(() => useStore.setState({ agents: [agent] }));
+	rerender({ on: "acc-spare" });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+});
+
+it("takes a login's other ID, shown until the logins are read, for no move (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	const failure = { itemId: "failed-alias", createdAtMs: 15_011, reason: "usage_limit" as const };
+	const team = [{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" }] as never[];
+	const { result, rerender } = renderHook(
+		({ on, pool }: { on: string; pool: never[] }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool, failure }),
+		{ initialProps: { on: "login-raw", pool: [] as never[] } },
+	);
+	backendLists(at + 90 * HOUR_MS, "failed-alias");
+	rerender({ on: "acc-team", pool: team });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
 });
 
 it("says no reset of an agent that went on, while its backend's last list still names it (#4740)", async () => {

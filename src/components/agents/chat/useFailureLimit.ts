@@ -8,6 +8,7 @@ import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { usageRecent } from "@/lib/ipc";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
+import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
 /** How often a card reads again which groups of models have room. */
@@ -19,6 +20,9 @@ interface KnownLimit {
 	/** When it resets, as the agent's backend last said. No reading here takes
 	 * its place, also while the backend can't be asked. */
 	readonly backendResetAtMs?: number;
+	/** The account the agent ran on when a view first showed the failure, for one
+	 * whose backend doesn't say which it failed on: null is the default login. */
+	readonly seenOn?: string | null;
 }
 
 /** The limit each failure was first seen to reach, for every view of it: one
@@ -74,15 +78,28 @@ export function useFailureLimit({
 	const currentCredentialId = !login ? runsOn : login.provider === provider ? login.credentialId : undefined;
 	useEffect(() => {
 		if (key === undefined || backendResetAtMs === undefined) return;
-		useKnownLimits.setState((limits) => {
-			const before = limits[key];
-			const credentialId = before?.credentialId ?? currentCredentialId;
-			return before?.backendResetAtMs === backendResetAtMs && before.credentialId === credentialId
-				? limits
-				: remember(limits, key, { ...before, credentialId, backendResetAtMs });
-		}, true);
-	}, [key, backendResetAtMs, currentCredentialId]);
+		useKnownLimits.setState(
+			(limits) =>
+				limits[key]?.backendResetAtMs === backendResetAtMs
+					? limits
+					: remember(limits, key, { ...limits[key], backendResetAtMs }),
+			true,
+		);
+	}, [key, backendResetAtMs]);
 	const current = pool.find((account) => account.id === currentCredentialId);
+	const onDefault = useStore(
+		({ agents }) => agents.find(({ id }) => id === agentId)?.executionProfile?.kind === "provider_default",
+	);
+	// An ID the pool doesn't list may be another name of a login it lists later.
+	const seenOn = login ? undefined : onDefault ? null : current?.id;
+	useEffect(() => {
+		if (key === undefined || seenOn === undefined) return;
+		useKnownLimits.setState(
+			(limits) =>
+				limits[key]?.seenOn === undefined ? remember(limits, key, { ...limits[key], seenOn }) : limits,
+			true,
+		);
+	}, [key, seenOn]);
 	const currentRef = useRef(current);
 	currentRef.current = current;
 	const reading = current?.reading;
@@ -137,16 +154,16 @@ export function useFailureLimit({
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
 	// Another login's room is not what the agent runs on now, nor does it wait
 	// for that login's reset.
-	const failedOn = login ? currentCredentialId : (known?.credentialId ?? runsOn);
-	const moved = failedOn !== runsOn;
-	const waitsElsewhere = moved && runsOn !== undefined;
+	const failedOn = login ? (currentCredentialId ?? null) : known?.seenOn;
+	const nowOn = onDefault ? null : runsOn;
+	const moved = failedOn !== undefined && nowOn !== undefined && failedOn !== nowOn;
 	return useMemo(() => {
-		const effectiveReset = passed || waitsElsewhere ? undefined : resetsAtMs;
+		const effectiveReset = passed || moved ? undefined : resetsAtMs;
 		if (!knownLimit && effectiveReset === undefined) return undefined;
 		return {
 			...knownLimit,
 			...(moved && knownLimit?.groups && { groups: { ...knownLimit.groups, withRoom: [] } }),
 			resetsAtMs: effectiveReset,
 		};
-	}, [knownLimit, resetsAtMs, passed, moved, waitsElsewhere]);
+	}, [knownLimit, resetsAtMs, passed, moved]);
 }
