@@ -144,7 +144,8 @@ finished; it does not mean the worker understood anything. Keep, per worker:
 `Retry key:` line from stderr, the issue number and the branch. Those
 identities stay the same; a name can change, and two workers can share one.
 
-**The worker may not have started.** A worktree that Dure makes in a project the
+**The worker may wait at its start.** `dure run` then exits 4: the start was made, so
+count the worker and never dispatch its task again. A worktree that Dure makes in a project the
 provider already trusts asks nobody. For any other folder, Dure asks the person in
 its window, or on their paired phone, and the Run's error is
 `agent_spawn_waiting_for_folder_trust`. Tell the person that the question waits,

@@ -777,7 +777,8 @@ export const RUN_PANE_FAILED_EXIT_CODE = 3;
 
 /**
  * The `dure run` exit status once the Run has a presentable runtime. The
- * Run's own outcome comes first (0 succeeded, 1 its receipt did not). A pane
+ * Run's own outcome comes first (0 succeeded, 1 its receipt did not, 4 it waits
+ * at its start). A pane
  * that failed to open after a succeeded Run exits 3, never 2: exit 2 means
  * nothing started, and a caller that retries on it must not start a second
  * agent beside the one already working.

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { agentRunExitCode } from "../cli/lib/agent-run.mjs";
 import {
   APP_HOST_TARGET_FEATURE,
   failedRunPresentation,
@@ -428,6 +429,23 @@ describe("Run receipt summary", () => {
       startupGate: null,
       error: null,
     });
+  });
+
+  it("exits 4, not 1, for a start that was made and waits, so nobody starts another", () => {
+    const exits = (receipt) => runCommandExitCode(agentRunExitCode({ kind: "dure.agent_spawn.apply", action: "apply", receipt }), null);
+    const stopped = (error_code) => {
+      const receipt = trustGatedNativeReceipt();
+      receipt.recovery.error_code = error_code;
+      return receipt;
+    };
+    for (const code of ["agent_spawn_prompt_behind_code_mode", "agent_spawn_prompt_behind_hook_review", "agent_spawn_prompt_behind_login",
+      "agent_spawn_prompt_behind_workspace_trust", "agent_spawn_prompt_held", "agent_spawn_waiting_for_folder_trust"]) {
+      expect(exits(stopped(code)), code).toBe(4);
+    }
+    // It may never have reached the agent, or nothing says why.
+    expect(exits(stopped("agent_spawn_prompt_unanswered"))).toBe(1);
+    expect(exits(stopped(undefined))).toBe(1);
+    expect(exits(succeededNativeReceipt())).toBe(0);
   });
 
   it("names the first-run screen a Run is stopped at, so the head says why the prompt is undelivered", () => {

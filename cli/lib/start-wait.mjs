@@ -2,7 +2,7 @@
 // that it started.
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { inspectAgentRuntime } from "./run-agent-selection.mjs";
-import { gateGuidance } from "./run-startup-gate.mjs";
+import { gateGuidance, RUNS_BUT_WAITS } from "./run-startup-gate.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sessionAgentState } from "./session-runtime-projection.mjs";
 
@@ -77,5 +77,5 @@ export async function withReceiptStartWait(report, watch, watchOne = watchStart)
 
 /** What to say of a start that waits, after the lines that say it was made. */
 export const startWaitLines = (wait, backendProfileId) => (wait
-  ? [`It runs, but it is not working yet. ${gateGuidance({ ...wait, gate: wait.on, backendProfileId })}`,
+  ? [`${RUNS_BUT_WAITS} ${gateGuidance({ ...wait, gate: wait.on, backendProfileId })}`,
     "It reads nothing before that. dure send refuses until then."] : []);
