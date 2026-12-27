@@ -338,10 +338,15 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. Dure
+keeps the last result and its commit until it sees another result or sees
+checks running again. A push with no check rollup adds no event.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times. While the pull request is open, it also shows the
+checked commit and links to failed checks. `--json` keeps `pullRequests[].checks`
+even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
@@ -406,7 +411,7 @@ the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -754,7 +759,7 @@ before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
 switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
@@ -1958,6 +1963,10 @@ When their message says that your final response returns by itself, the
 response can ask too: end it with one fenced code block marked `dure`, with a
 line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
 more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A line `file: PATH` sends a file with the answer, up to 10. Dure reads it as the
+answer comes in, only from your working folder or a temporary folder nobody else
+can write to, and not through a link or a name that starts with a dot. The answer says which file
+was not sent and why; send any other file with `dure notify --file`.
 A block with anything else in it, or with text after it, stays in your answer as
 you wrote it. A question that asks leave, or one with `--otherwise`, goes with
 `dure notify`.

@@ -9,17 +9,21 @@
 //! of the one still coming in.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dure_team::file::{Attachment, MAX_FILE_NAME_BYTES, MAX_PART_BYTES, check_named};
+use dure_team::file::{
+    Attachment, MAX_FILE_BYTES, MAX_FILE_NAME_BYTES, MAX_PART_BYTES, check_named,
+};
 use dure_team::host::{
     Answer, Caller, Command, Host, IdSource, Query, Refusal, Reply, serve_command, serve_query,
 };
 use dure_team::id::{AttachmentId, ClientId, HomeId, ResourceId};
-use dure_team_sqlite::{Incoming, StoreError, TeamStore};
+use dure_team_sqlite::{Incoming, Staged, StoreError, TeamStore};
 
-use super::{Decided, Opened, PersonalError, Who};
+use super::{Decided, EndedTurn, Opened, PersonalError, Who};
 
 /// The folder beside the store where an agent finds the files its person
 /// sent it.
@@ -212,6 +216,58 @@ impl Opened {
         self.serve_bringing(home, &coming.who, upload, Vec::new(), Some(staged))
             .await
             .map_err(UploadError::Workspace)
+    }
+
+    /// Copies `file` into the store's own folder, a part at a time. None when
+    /// it is not done by `until`. One that grows past the largest file is
+    /// refused by the rules for its size. Not for an async thread.
+    pub(crate) fn stage(
+        &self,
+        mut file: &File,
+        until: Instant,
+    ) -> Result<Option<Staged>, StoreError> {
+        let mut incoming = self.store.incoming()?;
+        let mut part = vec![0_u8; MAX_PART_BYTES];
+        while incoming.bytes() <= MAX_FILE_BYTES {
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            let read = file.read(&mut part)?;
+            if read == 0 {
+                break;
+            }
+            incoming.write(&part[..read])?;
+        }
+        incoming.finish().map(Some)
+    }
+
+    /// Keeps a file the agent of `turn` named in its response.
+    pub(crate) async fn keep_file(
+        &self,
+        turn: &EndedTurn,
+        name: String,
+        client_id: ClientId,
+        staged: Staged,
+    ) -> Result<Decided<AttachmentId>, PersonalError> {
+        let command = Command::Upload {
+            conversation: turn.conversation.clone(),
+            name,
+            received: staged.received().clone(),
+            client_id,
+        };
+        let upload = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
+            serve_command(host, ids, caller, &command)
+        };
+        let who = Who::Agent(turn.agent.clone());
+        let kept = self
+            .serve_bringing(&turn.home, &who, upload, Vec::new(), Some(staged))
+            .await?;
+        Ok(match kept {
+            Decided::Done(Reply::Uploaded { attachment }) => Decided::Done(attachment),
+            Decided::Done(_) => return Err(PersonalError::Unavailable("not a file".to_string())),
+            Decided::Refused(refusal) => Decided::Refused(refusal),
+            Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
+        })
     }
 
     /// Up to `limit` bytes from `offset` of a file a message carries, for

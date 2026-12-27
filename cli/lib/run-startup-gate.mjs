@@ -139,9 +139,15 @@ const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITI
 export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || gateNamedBy(code) !== null;
 
 /** One sentence that holds wherever the Run is: its receipt doesn't say
- * whether that is a server, which takes no answer from a phone. */
+ * whether that is a server. A phone hears of either from the app. */
 const WHERE_ANSWERED = "They answer in the main window of their Dure app, for a server in the app on the computer that " +
-  "added it, once that app is connected, or, for a Run on their own computer, on their paired phone too.";
+  "added it, once that app is connected, or on the phone paired with that computer.";
+
+/** Whether a Run that has not succeeded was made all the same and only waits:
+ * its agent stands at a first-run gate, its Host holds the prompt until the
+ * agent takes one, or Dure asks the person about its folder before the start. */
+export const startWaits = (receipt) => holdsPrompt(receipt) ||
+  receipt?.state !== "succeeded" && (waitsForFolderTrust(receipt) || gateNamedBy(receipt?.recovery?.error_code) !== null);
 
 /** Whether a Run that has not succeeded was made all the same and only waits:
  * its agent stands at a first-run gate, its Host holds the prompt until the
