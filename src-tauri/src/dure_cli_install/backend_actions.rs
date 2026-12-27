@@ -51,7 +51,13 @@ const INSTALL_PROGRESS: Progress = Progress {
 };
 const REMOVAL_PROGRESS: Progress = Progress {
     kind: "dure.backend.remove.progress",
-    stages: &["settings", "service", "phones", "backend", BACKEND_STOPPED_STAGE],
+    stages: &[
+        "settings",
+        "service",
+        "phones",
+        "backend",
+        BACKEND_STOPPED_STAGE,
+    ],
 };
 /// The removal's step that begins once the backend has stopped. It waits for
 /// what still runs from the release there, this app's own links included.
