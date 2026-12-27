@@ -83,7 +83,6 @@ function setup() {
 		createStandalone: vi.fn(async () => session),
 		openRemote: vi.fn(),
 		abandonUnpresentedCreation: abandon,
-		windowHidden: () => false,
 	};
 	const run = (kind: "attach" | "create") =>
 		kind === "attach"
