@@ -242,15 +242,23 @@ fn clear_errno() -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) trait AccountDirectory {}
+pub(crate) trait AccountDirectory {
+    fn another_can_sign_in(&self) -> bool;
+}
 #[cfg(windows)]
-impl AccountDirectory for SystemAccounts {}
+impl AccountDirectory for SystemAccounts {
+    fn another_can_sign_in(&self) -> bool {
+        hmux_local_platform::other_accounts::another_account_can_sign_in().unwrap_or(true)
+    }
+}
 
-/// Windows keeps no private group per person, so its access list alone says who
-/// else may write.
+/// Windows keeps no private group per person, so its access list says who else
+/// may write. A folder outside the person's profile, as on a second drive, lets
+/// every account of the computer write; that is nobody else where no other
+/// account can sign in. Where Windows doesn't tell, somebody can.
 #[cfg(windows)]
-pub(crate) fn writable_only_by_owner(entry: &Entry, _: &impl AccountDirectory) -> bool {
-    !entry.others_may_write()
+pub(crate) fn writable_only_by_owner(entry: &Entry, accounts: &impl AccountDirectory) -> bool {
+    !entry.others_may_write() || !accounts.another_can_sign_in()
 }
 
 /// No account database lookup here yet. An environment override cannot

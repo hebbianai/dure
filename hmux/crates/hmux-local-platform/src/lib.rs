@@ -8,6 +8,8 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod local_peer_identity;
+#[cfg(windows)]
+pub mod other_accounts;
 pub mod panic_evidence;
 pub mod peer_attestation;
 pub mod private_storage;
