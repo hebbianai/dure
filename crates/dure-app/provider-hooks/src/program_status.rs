@@ -71,6 +71,15 @@ pub fn ends_turn(status: &ProgramStatusProjection) -> bool {
         .is_some_and(|app| RESTS_ONCE_ITS_TURN_IS_OVER.contains(&app))
 }
 
+/// agy accepts successive messages while a command runs, but reports no
+/// new provider step until the command returns. Only the durable Work
+/// sender opts into this queue.
+#[must_use]
+pub fn queued_message_key(provider: &str) -> Option<(&'static str, &'static str, u32)> {
+    // Alt+M (modifier bit 2) asks for the messages at the next step.
+    (provider == "antigravity").then_some(("m", "KeyM", 2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

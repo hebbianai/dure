@@ -23,6 +23,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		signIn: "Sign in to Personal on build-box again…",
 		signInDirectory: "claude-personal",
 		answered: true,
+		limitedModel: "Opus",
 		continuesAtMs: 1_800_000_000_000,
 		held: { reason: "other_organization", account: "Personal" },
 		moves: [
@@ -141,6 +142,10 @@ describe("structured Agent pane presentation", () => {
 					...presentation.recovery,
 					answered: "yes",
 				},
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, limitedModel: "" },
 			},
 			{
 				...presentation,

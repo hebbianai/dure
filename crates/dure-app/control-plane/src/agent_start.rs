@@ -7,7 +7,6 @@ use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentNameInputV1, AgentNamedByV1,
     AgentSpawnJournalReceiptV1, AgentSpawnJournalStateV1, AgentSpawnJournalStore,
     AgentSpawnPreviewRequestV1, AgentSpawnPromptDigestV1, ProviderAccountNameV1,
-    ProviderCredentialProfileStore,
 };
 use dure_team::host::Settlement;
 use dure_team::id::{AgentRef, ClientId, DeliveryId, ResourceId};

@@ -90,6 +90,7 @@ export const common: Record<string, string> = {
 	"common.opening": "여는 중…",
 	"common.paneAccount": "이 pane에서 쓸 계정",
 	"common.plugin": "플러그인",
+	"common.resizePanel": "끌어서 너비를 조절하세요. 두 번 클릭하거나 Enter 키를 누르면 원래 너비로 돌아갑니다.",
 	"common.preview": "미리보기",
 	"common.projectMissing": "프로젝트 없음: {project}",
 	"common.projectNotFound": "프로젝트를 찾을 수 없습니다",

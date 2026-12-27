@@ -32,7 +32,7 @@ export function ServerPhones({
 	servers: ReturnType<typeof useServerPhones>;
 	/** Absent where no phone can be paired now. */
 	onPair: ((server: PhoneServer) => void) | undefined;
-	/** Open the server's row in Settings → Backends, where that can be done. */
+	/** Open the server's row in Settings → Servers, where that can be done. */
 	onShowBackend?: (profileId: string) => void;
 }) {
 	if (rows.length === 0) return null;
@@ -88,7 +88,7 @@ function ServerRow({
 		pair: onPair && { label: t("settings.mobile.servers.pairAction"), run: onPair },
 		retry: { label: t("common.retry"), run: onRetry },
 		showInBackends: onShowBackend && {
-			label: t("settings.mobile.servers.showInBackends"),
+			label: t("settings.mobile.servers.showInBackends", { page: t("settings.nav.servers") }),
 			run: onShowBackend,
 		},
 	};

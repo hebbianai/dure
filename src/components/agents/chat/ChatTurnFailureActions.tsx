@@ -12,9 +12,10 @@ import type {
 	StructuredAgentPaneMoveV1,
 	StructuredAgentPaneRecoveryHeld,
 } from "@/lib/agents/chat/structuredAgentPaneSurface";
-import type {
-	TurnFailurePresentation,
-	TurnFailureRecovery,
+import {
+	limitedToModel,
+	type TurnFailurePresentation,
+	type TurnFailureRecovery,
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
@@ -45,6 +46,9 @@ export interface ChatTurnFailureRecovery {
 	 * account, which the conversation's own notice says: it offers nothing
 	 * more. */
 	readonly answered?: boolean;
+	/** The one model whose own limit the latest failed turn reached; the
+	 * account has room for others (#4493). */
+	readonly limitedModel?: string;
 	/** The backend continues the failed turn on the same account at this
 	 * Unix millisecond, after the limit resets. */
 	readonly continuesAtMs?: number;
@@ -131,6 +135,22 @@ export function ChatTurnFailureSurfaceProvider({
 			{children}
 		</ChatTurnFailureSurfaceContext.Provider>
 	);
+}
+
+/** The one model whose own limit the surface's latest failed turn reached. */
+export function useLimitedModel(): string | undefined {
+	return useContext(ChatTurnFailureSurfaceContext)?.recovery?.limitedModel;
+}
+
+/** The latest failed turn as its surface words it: a limit it knows to be
+ * one model's says so and offers another model. */
+export function useLatestTurnFailure<T extends TurnFailurePresentation>(
+	failure: T | undefined,
+): T | undefined {
+	const model = useLimitedModel();
+	return failure && model
+		? { ...failure, ...limitedToModel(failure, model) }
+		: failure;
 }
 
 /** The account move recovery made for one failed item, when it made one. */

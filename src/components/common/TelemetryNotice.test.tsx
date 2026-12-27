@@ -61,7 +61,7 @@ describe("TelemetryNotice", () => {
 		await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 	});
 
-	it("opens the Privacy page for the full list", async () => {
+	it("names and opens Privacy & permissions for the full list", async () => {
 		stateMock.mockResolvedValue({ effective: "pending", choice: null });
 		render(<TelemetryNotice />);
 		fireEvent.click(
@@ -69,6 +69,7 @@ describe("TelemetryNotice", () => {
 				name: t("settings.privacy.usageData.whatIsSent"),
 			}),
 		);
+		expect(screen.getByRole("status").textContent).toContain(t("settings.nav.privacy"));
 		expect(openSettingsPage).toHaveBeenCalledWith("privacy");
 	});
 

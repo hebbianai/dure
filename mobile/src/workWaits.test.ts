@@ -533,6 +533,33 @@ describe("what waits on the Work list", () => {
 		expect(below.answerApproval).toHaveBeenCalledOnce();
 	});
 
+	it("holds a request that passes from its lead to the person, and nothing while the lead has it", () => {
+		vi.useFakeTimers();
+		const asks = (id: string, waitsForLead?: true) =>
+			session(id, "blocked", { presentation: { approval, waitsForLead } });
+		const cards = () => [...document.querySelectorAll<HTMLElement>(".needs-you__card")];
+		const allow = (card: HTMLElement) => buttonIn(card, t("home.needsYou.approve"));
+
+		draw([asks("mine")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		// It has no card on this list yet, so the one that stands isn't held.
+		draw([asks("mine"), asks("worker", true)]);
+		expect(cards().map((card) => card.dataset.needsYou)).toEqual(["mine"]);
+		expect(allow(cards()[0]).disabled).toBe(false);
+
+		draw([asks("worker", true)]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		const { answerApproval } = draw([asks("worker")]);
+		const [card] = cards();
+		expect(card.dataset.needsYou).toBe("worker");
+		expect(allow(card).disabled).toBe(true);
+		allow(card).click();
+		expect(answerApproval).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow(card).click();
+		expect(answerApproval).toHaveBeenCalledOnce();
+	});
+
 	it("keeps apart two agents' approvals that count to the same id", () => {
 		vi.useFakeTimers();
 		const asks = (id: string, epoch = "t") =>
@@ -571,6 +598,177 @@ describe("what waits on the Work list", () => {
 		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
 		allow().dispatchEvent(new MouseEvent("click", { detail: 1 }));
 		expect(answerApproval).not.toHaveBeenCalled();
+	});
+
+	describe.each(["Home", "Work"])("file approvals on %s", (surface) => {
+		const long = "+one\n".repeat(13);
+		const short = "-old\n+new\n";
+		const allow = t("agentChat.permission.allow");
+		const deny = t("agentChat.permission.deny");
+		const show = "Show all changes";
+		const button = (label: string) => buttonIn(document.body, label);
+		const offered = (label: string) => [...document.querySelectorAll("button")].some((b) => b.textContent === label);
+
+		function approvalCard() {
+			vi.useFakeTimers();
+			const data = model([session(`diff-list-${surface}`, "blocked", {
+				session_class: "chat_owned", agent_chat: true, approval_answer: false,
+			})]);
+			const key = homeRows(data).rows[0]!.row.key;
+			const answerChat = vi.fn();
+			const open = vi.fn();
+			const render = (diffs: (string | undefined)[], request_id = "review") => {
+				const pending = {
+					request_id, kind: "permission" as const, whole_with_files: !diffs.includes(undefined),
+					files: diffs.map((diff, i) => ({ path: String(i), change: "update", diff })),
+				};
+				const input = { ...data, chatPending: { [key]: [pending] } };
+				if (surface === "Home") {
+					document.body.replaceChildren(renderHomeScreen(input, {
+						open, answerChat, pair: vi.fn(), settings: vi.fn(), refresh: vi.fn(), hold: vi.fn(),
+					}));
+				} else {
+					const { list } = projectWork(input);
+					document.body.replaceChildren(...renderWorkList({ list, now, approvalAnswers: {} }, { open, answerChat }));
+				}
+			};
+			return { render, open, answerChat };
+		}
+
+		it("opens both changes without answering or letting a second tap through a redraw", () => {
+			const { render, open, answerChat } = approvalCard();
+			render([long, long]);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			expect(offered(allow)).toBe(false);
+			expect(button(show).classList.contains("needs-you__action--primary")).toBe(false);
+			button(show).click();
+			expect(document.activeElement).toBe(document.querySelectorAll(".diff__row")[12]);
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(26);
+			// When the buttons move down, a second tap can land on a newly revealed line.
+			const text = document.querySelectorAll<HTMLElement>(".diff__text")[12];
+			const second = new Event("pointerdown", { bubbles: true, cancelable: true });
+			text.dispatchEvent(second);
+			text.click();
+			expect(open).not.toHaveBeenCalled();
+			expect(second.defaultPrevented).toBe(true);
+			preserveHomeScroll(document.body, () => render([long, long]));
+			if (surface === "Home") expect(document.activeElement).toBe(document.querySelectorAll(".diff__row")[12]);
+			expect(offered(show)).toBe(false);
+			expect(button(allow).disabled).toBe(true);
+			button(allow).click();
+			expect(open).not.toHaveBeenCalled();
+			expect(answerChat).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(allow).click();
+			expect(answerChat).toHaveBeenCalledExactlyOnceWith(expect.anything(), "review", {
+				kind: "permission", allow: true, shown: { scope: "once", files: true, diffs: true },
+			});
+		});
+
+		it("guards the new lines on the first reveal while another file stays folded", () => {
+			const { render, open, answerChat } = approvalCard();
+			render([long, long], "partial-reveal");
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			const reveal = () => button(t("agentChat.files.showAll", { count: 13 })).click();
+			reveal();
+			expect(offered(show)).toBe(true);
+			expect(offered(allow)).toBe(false);
+			const line = document.querySelectorAll<HTMLElement>(".diff__text")[12];
+			const tap = new Event("pointerdown", { bubbles: true, cancelable: true });
+			line.dispatchEvent(tap);
+			line.click();
+			expect(open).not.toHaveBeenCalled();
+			expect(tap.defaultPrevented).toBe(true);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			line.click();
+			expect(open).toHaveBeenCalledOnce();
+			reveal();
+			expect(button(allow).disabled).toBe(true);
+			button(allow).click();
+			expect(answerChat).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(allow).click();
+			expect(answerChat).toHaveBeenCalledOnce();
+		});
+
+		it("guards a reveal even when another change is missing and only Deny is offered", () => {
+			const { render, open, answerChat } = approvalCard();
+			render([long, undefined], "withheld");
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(t("agentChat.files.showAll", { count: 13 })).click();
+			document.querySelectorAll<HTMLElement>(".diff__text")[12].click();
+			expect(open).not.toHaveBeenCalled();
+			expect(offered(allow)).toBe(false);
+			button(deny).click();
+			expect(answerChat).toHaveBeenCalledExactlyOnceWith(expect.anything(), "withheld", {
+				kind: "permission", allow: false,
+			});
+		});
+
+		it("allows short changes immediately and a mixed request after its one fold opens", () => {
+			const { render, answerChat } = approvalCard();
+			render([short, short]);
+			expect(offered(show)).toBe(false);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(allow).click();
+			expect(answerChat.mock.calls[0][2].shown.diffs).toBe(true);
+			render([short, long], "mixed");
+			expect(offered(allow)).toBe(false);
+			button(t("agentChat.files.showAll", { count: 13 })).click();
+			expect(offered(show)).toBe(false);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(allow).click();
+			expect(answerChat.mock.calls[1][2].shown.diffs).toBe(true);
+		});
+
+		it("starts over for another request and for changed files under the same ID", () => {
+			const { render, answerChat } = approvalCard();
+			render([long], "first");
+			button(t("agentChat.files.showAll", { count: 13 })).click();
+			expect(offered(allow)).toBe(true);
+			render([long], "next");
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
+			button(t("agentChat.files.showAll", { count: 13 })).click();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			const stale = button(allow);
+			render([long.replace("one", "two")], "next");
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
+			expect(offered(allow)).toBe(false);
+			stale.click();
+			expect(answerChat).not.toHaveBeenCalled();
+			button(deny).click();
+			expect(answerChat).toHaveBeenCalledExactlyOnceWith(expect.anything(), "next", {
+				kind: "permission", allow: false,
+			});
+		});
+	});
+
+	it("keeps the opened change and reading position on Home until its request goes", () => {
+		const data = model([session("diff-home", "blocked", {
+			session_class: "chat_owned", agent_chat: true, approval_answer: false,
+		})]);
+		const key = homeRows(data).rows[0]!.row.key;
+		const render = (waiting: boolean) => {
+			const edit = {
+				request_id: "edit", kind: "permission" as const, whole_with_files: true,
+				files: [{ path: "a", change: "update", diff: "+one\n".repeat(40) }],
+			};
+			document.body.replaceChildren(renderHomeScreen(
+				{ ...data, chatPending: { [key]: waiting ? [edit] : [] } },
+				{ open: vi.fn(), pair: vi.fn(), settings: vi.fn(), refresh: vi.fn(), hold: vi.fn() },
+			));
+		};
+		render(true);
+		buttonIn(document.body, t("agentChat.files.showAll", { count: 40 })).click();
+		document.querySelector(".home__body")!.scrollTop = 351;
+		preserveHomeScroll(document.body, () => render(true));
+		expect(document.querySelectorAll(".diff__row")).toHaveLength(40);
+		// A screen reader reads on from the first line the press revealed.
+		expect(document.activeElement).toBe(document.querySelectorAll(".diff__row")[12]);
+		expect(document.querySelector(".home__body")!.scrollTop).toBe(351);
+		render(false);
+		render(true);
+		expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
 	});
 
 	it("gives the focus back to the same request's button", () => {
@@ -1335,6 +1533,28 @@ describe("answering from home", () => {
 			expect(chatCard("chat-partial")).not.toBeNull();
 		});
 
+		it("answers for all lines on Home only after opening the folded change", async () => {
+			native.hubOpen.mockResolvedValue(probe([chatSession("edit", "blocked")]));
+			native.hubAgentChatTimeline.mockResolvedValue(chatTimeline([{
+				request_id: "edit", kind: "permission", whole_with_files: true,
+				files: [{ path: "/notes", change: "add", outside_workspace: true, diff: "+note\n".repeat(13) }],
+			}]));
+			native.hubAgentChatAction.mockResolvedValue({ state: "done" });
+			dispose = startApp(root);
+			await settle();
+			expect(chatCard("edit")?.querySelectorAll(".diff__row")).toHaveLength(12);
+			expect(chatCard("edit")?.textContent).not.toContain(t("agentChat.permission.allow"));
+			pressIn("edit", "Show all changes");
+			buttonIn(chatCard("edit")!, t("agentChat.permission.allow")).click();
+			expect(biometric.authenticate).not.toHaveBeenCalled();
+			expect(native.hubAgentChatAction).not.toHaveBeenCalled();
+			pressIn("edit", t("agentChat.permission.allow"));
+			await settle();
+			expect(native.hubAgentChatAction.mock.calls[0][2]).toMatchObject({
+				answer: { shown: { scope: "once", files: true, diffs: true } },
+			});
+		});
+
 		it("shows outside files and sends shown.files when whole_with_files holds", async () => {
 			native.hubOpen.mockResolvedValue(probe([chatSession("chat-files", "blocked")]));
 			native.hubAgentChatTimeline.mockResolvedValue(
@@ -1543,6 +1763,26 @@ describe("answering from home", () => {
 	});
 
 	describe("tapping a Needs you card and styling Open as a button (#3573)", () => {
+		it("expands a change on Work without opening the chat", () => {
+			const hub = { hubId: "qa-hub", hubLabel: "QA", reachable: true, sessions: [
+				session("edit", "blocked", { session_class: "chat_owned", agent_chat: true, approval_answer: false }),
+			] };
+			const input = { census: [], hubs: [hub], layout: { desktop_order: [], placements: {} } };
+			const key = homeRows(input).rows[0]!.row.key;
+			const { list } = projectWork({ ...input, chatPending: { [key]: [{
+				request_id: "edit", kind: "permission", whole_with_files: true,
+				files: [{ path: "a", change: "add", diff: "+one\n".repeat(13) }],
+			}] } });
+			const open = vi.fn();
+			document.body.replaceChildren(...renderWorkList({ list, now, approvalAnswers: {} }, { open, answerChat: vi.fn() }));
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
+			buttonIn(document.body, t("agentChat.files.showAll", { count: 13 })).click();
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(13);
+			expect(open).not.toHaveBeenCalled();
+			document.body.replaceChildren(...renderWorkList({ list, now, approvalAnswers: {} }, { open, answerChat: vi.fn() }));
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(13);
+		});
+
 		it("opens the agent when tapping anywhere on an approval, chat permission, or chat question card without answering", () => {
 			vi.useFakeTimers();
 			const chatPerm = session("chat-p", "blocked", {

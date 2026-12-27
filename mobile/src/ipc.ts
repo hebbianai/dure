@@ -11,6 +11,7 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
+import type { EndedSessionOffers } from "./sessionResume";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
@@ -503,7 +504,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers, EndedSessionOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -546,8 +547,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
-  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
-  last_conversation?: boolean;
   /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
   mark_read?: boolean;
   box_id: string;

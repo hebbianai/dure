@@ -16,10 +16,11 @@ import { recoveryText } from "./agentRowText";
 import { allowRefusals } from "./allowRefusals";
 import { sendChatAction } from "./approvalAnswers";
 import type { ApprovalGate } from "./approvalGate";
-import { CHAT_TRANSCRIPT_LIMIT, restingAgentId } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, restingAgentId, resumableAgentId } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import { createEndedChatView } from "./endedChatView";
 import { type agentWay, launchOf } from "./homeListing";
+import { resumeAction, type ResumeNavigation } from "./sessionResume";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { type OpenProblem, type PersonalTalk, personalCommands, talkAgent } from "./personalCommands";
@@ -173,7 +174,9 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
   }
   const target = { boxId: source.boxId, workspaceId: session.workspace_id, sessionId: session.session_id };
   const restingSinceMs = sessionRestingSince(session);
+  const agent = resumableAgentId(session);
   return createEndedChatView({
+    resume: agent && deps.resume && deps.asks ? resumeAction(source, session, agent, deps.resume, deps.asks) : undefined,
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
@@ -185,6 +188,7 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
 }
 
 interface ChatOnlyDeps {
+  readonly resume?: ResumeNavigation;
   /** A paired place keeps drafts even while it can't be reached. */
   readonly place?: (id: string) => PlaceReach | undefined;
   readonly write?: (id: string, agentId: string, target: { name: string; label: string }) => Promise<OpenProblem | undefined>;
