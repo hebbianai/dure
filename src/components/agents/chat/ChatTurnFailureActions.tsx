@@ -331,9 +331,12 @@ function accountActions(
  * row. Nothing when there is none of these. */
 export function ChatTurnFailureActions({
 	failure,
+	onStep,
 	children,
 }: {
 	failure?: Pick<TurnFailurePresentation, "recoveries">;
+	/** The person goes to do the step that a cloud start waits for. */
+	onStep?: () => void;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
@@ -438,8 +441,19 @@ export function ChatTurnFailureActions({
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
 			recovery.chooseAccount;
+		const step = kind === "set_up_environment" || kind === "sign_in";
 		return [
-			{ kind, ...action },
+			{
+				kind,
+				...action,
+				...(onStep &&
+					step && {
+						run: () => {
+							onStep();
+							action.run();
+						},
+					}),
+			},
 			...(menu
 				? [
 						{

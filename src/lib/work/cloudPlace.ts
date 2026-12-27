@@ -11,6 +11,7 @@ import {
 	createDureBackendRequester,
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
+import { readAgentRun, readRunLaunch } from "@/lib/ipc/dureRunLaunch";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
@@ -194,6 +195,25 @@ export async function chooseCloudPlace(
 	body: Record<string, unknown>,
 ): Promise<ChosenPlace | undefined> {
 	return chosenPlace((await localRequester()("agent_spawn.choose_place", body)).result);
+}
+
+/** The environments that `login` has published in the cloud, and the one the
+ * agent was started with; no `catalog` while the provider can't say. */
+export async function readCloudStep(
+	provider: Provider,
+	login: { referenceId: string; credentialGeneration: string },
+	agentId: string,
+): Promise<{ catalog?: CloudChoices["catalog"]; environmentId?: string }> {
+	const { result, routeAuthority } = await localRequester()("agent_spawn.cloud_environments", {
+		schemaVersion: 1,
+		providerId: provider,
+		...login,
+		place: { kind: "no_project" },
+	});
+	const run = await readAgentRun(agentId, routeAuthority);
+	if (!run) return {};
+	const { cloudEnvironmentId } = await readRunLaunch(routeAuthority, agentId, run.operationId);
+	return { catalog: cloudChoices(provider, result).catalog, environmentId: cloudEnvironmentId };
 }
 
 /** Local to this computer. An older backend still supplies recent choices. */
