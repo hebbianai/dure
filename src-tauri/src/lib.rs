@@ -2348,6 +2348,7 @@ pub fn run() {
             quick_message::capture::quick_message_capture_ask,
             quick_message::capture::quick_message_capture_settings,
             quick_message::capture::quick_message_capture_target,
+            mobile_pairing::mobile_pairing_supports_host_ids,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,

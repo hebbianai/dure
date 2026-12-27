@@ -880,6 +880,41 @@ async fn a_parent_client_owns_the_order_and_name_even_in_a_desktop_place() {
     }
 }
 
+/// What another agent orders starts with nobody there to answer (#4452). A
+/// person's New is attended, also when it reports to another agent.
+#[tokio::test]
+async fn only_what_another_agent_orders_starts_unattended() {
+    let reports_to = |mut request: Value| {
+        request["parentClaim"] = json!({"agentId":"agent-lead"});
+        request
+    };
+    let no_project = json!({"kind":"no_project"});
+    for (key, unattended) in [
+        ("by-hand", false),
+        // "Reports to", in the app and on the phone.
+        ("0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
+        ("press-0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
+        ("child", true),
+        ("remote", true),
+        // An agent's `dure run` outside a project, with its own key or not.
+        ("run-0123456789ab", true),
+        ("nightly-check", true),
+    ] {
+        let (root, state, launcher, _) = backend().await;
+        let request = match key {
+            "by-hand" => note(key, no_project.clone()),
+            "child" => child_note(key, &root),
+            "remote" => client_note(key, no_project.clone()),
+            _ => reports_to(note(key, no_project.clone())),
+        };
+        let sent = start(&state, request).await.unwrap();
+        assert_eq!(sent["receipt"]["state"], "succeeded", "{key}: {sent}");
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 1, "{key}");
+        assert_eq!(launches[0].unattended, unattended, "{key}");
+    }
+}
+
 #[tokio::test]
 async fn a_client_child_receives_the_original_file_without_a_work_note() {
     let (root, state, launcher, _) = backend().await;

@@ -152,5 +152,5 @@ export function useServerPhones(shown: boolean) {
 		removing: removing[server.profileId],
 		unconfirmed: unconfirmed[server.profileId],
 	}));
-	return { rows, loaded, devices, read, expectChange, retry, remove };
+	return { sshHosts: hosts, rows, loaded, devices, read, expectChange, retry, remove };
 }
