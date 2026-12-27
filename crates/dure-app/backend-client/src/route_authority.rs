@@ -1,7 +1,6 @@
 use std::path::Path;
 
 #[cfg(unix)]
-#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt as _;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt as _;

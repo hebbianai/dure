@@ -196,6 +196,7 @@ pub fn require_ssh_agent_at(
     if !matches!(selected.profile.auth, ProfileAuth::SshAgent) {
         return Ok(());
     }
+    servers_supported()?;
     if socket.is_some_and(is_socket) {
         return Ok(());
     }
@@ -211,10 +212,22 @@ fn is_socket(path: &std::ffi::OsStr) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
 }
 
-/// The agent of Windows has a pipe instead, which nothing dials yet.
+/// The agent of Windows has a pipe instead: nothing asks before
+/// [`servers_supported`] says yes there.
 #[cfg(windows)]
 fn is_socket(_path: &std::ffi::OsStr) -> bool {
     false
+}
+
+/// Refuses every server on Windows, before anything is read or started for it.
+pub(crate) fn servers_supported() -> Result<(), DureBackendTransportError> {
+    if cfg!(windows) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_ssh_unsupported",
+            "Dure can't connect to servers from Windows yet",
+        ));
+    }
+    Ok(())
 }
 
 /// The code of [`require_ssh_agent_at`]'s refusal.

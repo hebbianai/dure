@@ -241,12 +241,7 @@ async fn spawn_ssh(
             "the selected backend endpoint is unsupported",
         ));
     };
-    if cfg!(windows) {
-        return Err(DureBackendTransportError::new(
-            "backend_transport_ssh_unavailable",
-            "Dure on Windows can't connect to servers yet",
-        ));
-    }
+    ssh::servers_supported()?;
     let references = selected.ssh_references.as_ref().ok_or_else(|| {
         DureBackendTransportError::new(
             "backend_transport_reference_unavailable",

@@ -114,18 +114,18 @@ impl Held {
         if held.ended {
             return Err(unavailable());
         }
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(PINNED_MATERIAL_PREFIX);
+        let folder = tempfile::Builder::new()
+            .prefix(PINNED_MATERIAL_PREFIX)
+            .tempdir_in(material_parent())
+            .map(Arc::new)
+            .map_err(|_| unavailable())?;
         // On Windows it has the access list of this account's own folder.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
+            std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| unavailable())?;
         }
-        let folder = builder
-            .tempdir_in(material_parent())
-            .map(Arc::new)
-            .map_err(|_| unavailable())?;
         held.folders.retain(|folder| folder.strong_count() > 0);
         held.folders.push(Arc::downgrade(&folder));
         Ok(folder)
@@ -227,7 +227,7 @@ fn material_with_hook(
     if !valid_path(&path) {
         return Err(unavailable());
     }
-    let path_before = KeptEntry::kept_at(&path).map_err(|_| unavailable())?;
+    let path_before = KeptEntry::at(&path).map_err(|_| unavailable())?;
     if !owner_only_regular(&path_before, MAX_MATERIAL_BYTES) {
         return Err(unavailable());
     }

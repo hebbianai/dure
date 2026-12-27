@@ -23,6 +23,15 @@ fn for_everyone(path: &Path) {
     assert!(output.status.success(), "{output:?}");
 }
 
+fn junction(at: &Path, to: &Path) {
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([at, to])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 #[tokio::test]
 async fn a_saved_profile_reaches_the_backend_behind_its_pipe() {
     let root = tempfile::tempdir().unwrap();
@@ -76,10 +85,26 @@ fn a_key_file_changed_or_opened_to_others_is_told_from_the_one_selected() {
     let state = || ssh_references::material_identity_with_hook(key.clone(), || {});
     let selected = state().unwrap();
     assert_eq!(state().unwrap(), selected);
-    std::fs::write(&key, "another-material\n").unwrap();
+    std::fs::write(&key, "another key\n").unwrap();
     assert_ne!(state().unwrap().state, selected.state);
     for_everyone(&key);
     assert!(state().is_err());
+}
+
+#[test]
+fn a_key_file_that_is_a_link_or_replaced_while_it_is_read_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = write_ssh_reference_fixture(root.path());
+    let (key, other) = (&paths["__IDENTITY_A__"], &paths["__IDENTITY_B__"]);
+    let link = root.path().join("link");
+    std::os::windows::fs::symlink_file(key, &link).unwrap();
+    assert!(ssh_references::material_identity_with_hook(link, || {}).is_err());
+    let replaced = ssh_references::material_identity_with_hook(key.clone(), || {
+        std::fs::rename(key, root.path().join("aside")).unwrap();
+        std::fs::rename(other, key).unwrap();
+    });
+    assert!(replaced.is_err());
+    assert!(ssh_references::material_identity_with_hook(key.clone(), || {}).is_ok());
 }
 
 #[test]
@@ -94,15 +119,26 @@ fn the_record_of_removed_profiles_is_made_private_again() {
             .unwrap()
             .is_empty()
     );
-    std::fs::write(record.join("not-a-removal"), json!({}).to_string()).unwrap();
     for_everyone(&record);
     assert!(profile_removals::profile_removals(root.path()).is_err());
+    std::fs::write(record.join("not-a-removal"), json!({}).to_string()).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("kept"), "").unwrap();
+    junction(&record.join("link"), &elsewhere);
     profile_removals::reset_profile_removals(root.path()).unwrap();
     assert!(
         profile_removals::profile_removals(root.path())
             .unwrap()
             .is_empty()
     );
+
+    std::fs::remove_dir(&record).unwrap();
+    junction(&record, &elsewhere);
+    assert!(profile_removals::profile_removals(root.path()).is_err());
+    profile_removals::reset_profile_removals(root.path()).unwrap();
+    assert!(!record.exists());
+    assert!(elsewhere.join("kept").exists());
 }
 
 #[tokio::test]
@@ -115,6 +151,6 @@ async fn a_server_is_refused_with_the_reason() {
     let config = RuntimeConfig::default();
     let refused = PersistentConnection::connect(&selected, &config, deadline);
     let refused = refused.await.err().unwrap();
-    assert_eq!(refused.code(), "backend_transport_ssh_unavailable");
-    assert!(refused.message().contains("can't connect to servers yet"));
+    assert_eq!(refused.code(), "backend_transport_ssh_unsupported");
+    assert!(refused.message().contains("can't connect to servers"));
 }

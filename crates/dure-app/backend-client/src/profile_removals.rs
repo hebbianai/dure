@@ -163,12 +163,11 @@ pub fn reset_profile_removals(root: &Path) -> Result<(), DureBackendTransportErr
             for entry in std::fs::read_dir(&path).map_err(|_| unwritable())? {
                 let entry = entry.map_err(|_| unwritable())?;
                 let inside = entry.path();
-                let removed = if entry.file_type().map_err(|_| unwritable())?.is_dir() {
-                    std::fs::remove_dir_all(&inside)
+                if entry.file_type().map_err(|_| unwritable())?.is_dir() {
+                    std::fs::remove_dir_all(&inside).map_err(|_| unwritable())?;
                 } else {
-                    std::fs::remove_file(&inside)
-                };
-                removed.map_err(|_| unwritable())?;
+                    remove_file_or_link(&inside)?;
+                }
             }
             #[cfg(unix)]
             {
@@ -185,10 +184,24 @@ pub fn reset_profile_removals(root: &Path) -> Result<(), DureBackendTransportErr
             sync(&path)
         }
         Ok(_) => {
-            std::fs::remove_file(&path).map_err(|_| unwritable())?;
+            remove_file_or_link(&path)?;
             sync(root)
         }
     }
+}
+
+/// Never what a link leads to.
+fn remove_file_or_link(path: &Path) -> Result<(), DureBackendTransportError> {
+    // Windows removes a link to a folder, a junction too, as a folder.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| unwritable())?;
+        if metadata.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path).map_err(|_| unwritable());
+        }
+    }
+    std::fs::remove_file(path).map_err(|_| unwritable())
 }
 
 fn sync(directory: &Path) -> Result<(), DureBackendTransportError> {
