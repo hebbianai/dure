@@ -18,7 +18,11 @@ use super::child_result_delivery_tests::{
 const POLICY_CAPABILITY: &str = "agent_spawn.child_result_delivery.policy.v1";
 const RESPONSE_CAPABILITY: &str = "agent_runtime.final_response.read.v1";
 
-async fn set_policy(state: &ServiceState, child: &AgentSpawnJournalReceiptV1, notify: &str) {
+pub(super) async fn set_policy(
+    state: &ServiceState,
+    child: &AgentSpawnJournalReceiptV1,
+    notify: &str,
+) {
     child_result_policy::invoke(
         state,
         child_result_policy::PUT_OPERATION,
