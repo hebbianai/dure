@@ -6,7 +6,6 @@
 import type { NeedsPerson, NeedsPersonMap, StartNeedReason } from "@/lib/agents/needsPerson";
 import { readerMessageWaits, recentAgent } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
-import type { FailedStart } from "@/lib/work/failedStart";
 import { agentKey, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
 
 interface StartingAgent {
@@ -48,7 +47,7 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
  * declined waits for nothing. */
 export function waitingStarts(
 	{ starts, waits }: {
-		readonly starts: ReadonlyMap<string, StartingAgent & Pick<FailedStart, "onlyRemove" | "folderDeclined" | "login">>;
+		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true; folderDeclined?: true; login?: object }>;
 		readonly waits: ReadonlyMap<string, StartingAgent>;
 	},
 	conversations: readonly ListDirect[],
