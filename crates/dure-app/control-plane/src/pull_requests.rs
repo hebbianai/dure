@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{
-    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1, PullRequestEventV1,
-    listed_pull_request_facts,
+    AgentSpawnJournalReceiptV1, BranchRunV1, DomainStoreErrorV1, OperationIdV1,
+    PullRequestEventKindV1, PullRequestEventV1, listed_pull_request_facts,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use dure_source_control::forge::{Forge, HeadPullRequestQuery, MAX_HEAD_BRANCHES};
@@ -158,7 +158,7 @@ pub(super) struct PassIo<'a> {
 pub(super) struct PullRequestObserver {
     /// The watch window's branch Runs, by Run.
     runs: BTreeMap<OperationIdV1, BranchRunV1>,
-    /// Every event recorded for those Runs.
+    /// Lifecycle history and the last checks per pull request.
     events: Vec<PullRequestEventV1>,
     /// Where the next Run read starts; `None` before the first.
     next_read_ms: Option<i64>,
@@ -273,11 +273,16 @@ impl PullRequestObserver {
         self.runs.retain(|_, run| run.started_at_ms >= window_start);
         if self.runs.len() != known {
             changed = true;
-            // Keep the whole history of each URL still in the watch window.
+            // Keep the whole history of each URL a Run in the watch window owns.
+            // Checks alone own none: the opening is then derived again, for a
+            // Run that is still watched.
             let urls: std::collections::BTreeSet<_> = self
                 .events
                 .iter()
-                .filter(|event| self.runs.contains_key(&event.subject.run))
+                .filter(|event| {
+                    event.kind != PullRequestEventKindV1::Checks
+                        && self.runs.contains_key(&event.subject.run)
+                })
                 .map(|event| event.pull_request.url.clone())
                 .collect();
             self.events
@@ -296,6 +301,11 @@ impl PullRequestObserver {
 
     fn remember(&mut self, events: impl IntoIterator<Item = PullRequestEventV1>) {
         for event in events {
+            if event.checks.is_some() {
+                self.events.retain(|known| {
+                    known.checks.is_none() || known.pull_request.url != event.pull_request.url
+                });
+            }
             if !self
                 .events
                 .iter()
@@ -372,8 +382,17 @@ impl PullRequestObserver {
                         ));
                     }
                 }
-                io.store.record_pull_request_events(&events).await?;
-                self.remember(events);
+                let recorded = io.store.record_pull_request_events(&events).await?;
+                // An expired Run may already own an opening in the store.
+                // Keep this Run's lifecycle evidence for the watch, but only
+                // update checks when the store accepted a change.
+                self.remember(
+                    events
+                        .iter()
+                        .filter(|event| event.checks.is_none())
+                        .chain(recorded.into_iter().filter(|event| event.checks.is_some()))
+                        .cloned(),
+                );
                 self.budget.answered(answer.rate_limit.as_ref(), now_ms);
                 io.observations.clear_host_wide();
                 let schedule = self
@@ -425,7 +444,7 @@ impl PullRequestObserver {
     }
 }
 
-/// Attach each Run's pull requests with their states and host times.
+/// Attach each Run's pull requests with their states, times and latest checks.
 /// Omit the field if the events cannot be read.
 pub(crate) async fn attach_to_runs(
     store: &SqliteDomainStore,
