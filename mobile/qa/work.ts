@@ -5,6 +5,7 @@
  *   as the app opens on the last conversation;
  * - `working`: the three pinned agents at work, the last with unconfirmed progress;
  * - `turn-failed`: agents that stopped (#4550), with why in their rows;
+ * - `cut-off`: agents that go on by themselves after a passing fault (#4529);
  * - `first`: the list alone, as on a phone with no conversation yet;
  * - `declined`, `declined-open`, `declined-remove`, `declined-restart`: a
  *   declined folder, its sheet, confirmation and the list after removal;
@@ -47,7 +48,7 @@ import { projectWork, workItemName, workItems } from "../src/workList";
 import { needsYouKey } from "../src/workWaits";
 import { withChatDiff } from "./chatDiff";
 import { applyQaLanguage } from "./language";
-import { ASKING, LIMITED, OPEN_TALK, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
+import { ASKING, CUT_OFF, LIMITED, OPEN_TALK, RESTING, STOPPED, UNCONFIRMED, WORKING, workFixture } from "./workFixture";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -81,7 +82,7 @@ const fixture = workFixture(ko, now,
 		"search-index": { minutes: 1620, settled: "cloud", name: "cloud-index",
 			said: { en: "The search index is up to date.", ko: "검색 색인을 업데이트했어요." } },
 	} :
-	scene === "working" ? WORKING : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED
+	scene === "working" ? WORKING : scene === "limited" ? LIMITED : scene === "asks" ? ASKING : scene === "resting" ? RESTING : scene === "turn-failed" ? STOPPED : scene === "cut-off" ? CUT_OFF
 	: scene === "unconfirmed" ? UNCONFIRMED : {});
 if (query.has("light")) document.documentElement.classList.add("qa-light");
 const servers = [

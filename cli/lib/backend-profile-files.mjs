@@ -12,10 +12,12 @@ import {
   projectBackendProfile,
   reachesSshDestination,
   resolveBackendProfilesPath,
+  sshHostForBackendProfile,
   sshProfileReferences,
 } from "./backend-profiles.mjs";
 import {
   BACKEND_HOST_LINKS_FILE,
+  backendHostLinksOrNone,
   backendHostLinksSource,
   readBackendHostLinkCatalog,
   relinkBackendHost,
@@ -409,7 +411,11 @@ export function removeSshProfile(profileId, { environment = process.env } = {}) 
  * is gone, so it connects nowhere until it is added again (#2232), and null
  * where its trust material can't be read at all.
  */
-export function listedBackendProfile(profile, environment = process.env) {
+export function listedBackendProfile(
+  profile,
+  environment = process.env,
+  { catalog, sshHosts, links } = {},
+) {
   const projected = projectBackendProfile(profile);
   if (profile.transport.kind !== "ssh") return projected;
   let hostKeysPinned = true;
@@ -421,5 +427,29 @@ export function listedBackendProfile(profile, environment = process.env) {
   } catch (error) {
     hostKeysPinned = error?.code === "backend_transport_host_key_not_pinned" ? false : null;
   }
-  return { ...projected, hostKeysPinned };
+  const host = Array.isArray(sshHosts) && sshHosts.length > 0
+    ? sshHostForBackendProfile(
+        catalog ?? { profiles: [profile] },
+        profile,
+        sshHosts,
+        links ?? backendHostLinksOrNone({ environment }),
+      )
+    : undefined;
+  return {
+    ...projected,
+    hostKeysPinned,
+    ...(host ? { hostId: host.id, ...(host.name ? { hostName: host.name } : {}) } : {}),
+  };
+}
+
+/** Projects every profile in `catalog`, reading `backend-hosts.json` at most once. */
+export function listedBackendProfiles(catalog, environment = process.env, { sshHosts } = {}) {
+  const profiles = Array.isArray(catalog) ? catalog : catalog.profiles;
+  const fullCatalog = Array.isArray(catalog) ? { profiles } : catalog;
+  const links = Array.isArray(sshHosts) && sshHosts.length > 0
+    ? backendHostLinksOrNone({ environment })
+    : undefined;
+  return profiles.map((profile) =>
+    listedBackendProfile(profile, environment, { catalog: fullCatalog, sshHosts, links }),
+  );
 }

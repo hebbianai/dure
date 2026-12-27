@@ -29,6 +29,9 @@ interface Agent {
 	readonly resetsIn?: number;
 	/** Its computer continues it by itself in this many minutes. */
 	readonly continuesIn?: number;
+	/** That is after a fault that passes, for this cause; without a time it
+	 * waits for its provider. */
+	readonly fault?: string;
 	/** Its computer moves it to another account. */
 	readonly switching?: boolean;
 	readonly ended?: boolean;
@@ -288,6 +291,7 @@ function session(agent: Agent, now: number, ko: boolean): HubProbeSession {
 			...(agent.manager ? { managerAgentId: agent.manager } : {}),
 			...(agent.resetsIn ? { limitResetsAtMs: now + agent.resetsIn * MINUTE } : {}),
 			...(agent.continuesIn ? { continuesAtMs: now + agent.continuesIn * MINUTE } : {}),
+			...(agent.fault ? { recoveryFault: { cause: agent.fault } } : {}),
 			...(agent.switching ? { switchingAccount: true } : {}),
 			...(agent.restedFor ? { restingSinceMs: now - agent.restedFor * MINUTE } : {}),
 			...(agent.detail ? { detail: agent.detail, detailSource: "location" } : {}),
@@ -365,6 +369,18 @@ export const STOPPED: Readonly<Record<string, Partial<Agent>>> = {
 	"docs-lead": { state: "error", resetsIn: 95, name: "release-review-and-publishing-assistant" },
 	"help-ko": { state: "waiting", continuesIn: 70 },
 	"certificate-check": { state: "connecting", switching: true },
+};
+
+/** Agents a passing fault cut off (#4529): one that goes on at a time, two
+ * that wait for their provider, one of them under a long name, and one Dure
+ * gave up on. */
+export const CUT_OFF: Readonly<Record<string, Partial<Agent>>> = {
+	"billing-lead": { state: "waiting", continuesIn: 1, fault: "connection_lost" },
+	"docs-lead": { state: "waiting", fault: "connection_lost", name: "release-review-and-publishing-assistant" },
+	"help-ko": { state: "waiting", fault: "overloaded" },
+	"release-notes": { state: "error" },
+	"image-resize": { state: "working", approval: undefined },
+	"store-migration": { state: "working", approval: undefined },
 };
 
 /** Agents that rest (#3928): one that said something, one that said nothing

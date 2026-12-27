@@ -1213,6 +1213,19 @@ describe("a row whose agent stopped (#4550)", () => {
     expect(spoken("limited")).toBeUndefined();
   });
 
+  it("says that an agent cut off by a passing fault goes on, or waits for its provider, and on nobody (#4529)", () => {
+    const cut = (id: string, more: Partial<HubProbeSession["presentation"]>) =>
+      failed(id, { displayState: "waiting", recoveryFault: { cause: "connection_lost" }, ...more });
+    const ids = ["timed", "unreached", "due"];
+    const screen = draw(
+      [cut("timed", { continuesAtMs: NOW + MINUTE }), cut("unreached", {}), cut("due", { continuesAtMs: NOW - MINUTE })],
+      ids.map((id) => said(id, "Halfway there.", 4)),
+    );
+    expect(words(screen, "timed")).toMatch(/^Continues at /);
+    for (const id of ["unreached", "due"]) expect(words(screen, id)).toBe(t("agents.row.waitsForProvider"));
+    for (const id of ids) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(false);
+  });
+
   it("keeps an ended agent's last words, and says a failure through a rest and beside an account", () => {
     const ended = { ready: false, lifecycle: "exited" };
     const screen = draw(
