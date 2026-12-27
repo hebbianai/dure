@@ -62,8 +62,8 @@ use dure_app::{
     AgentInteractionSessionIdV1, AgentSpawnJournalReceiptV1, AgentSpawnParentClientV1,
     AgentSpawnParentV1, AgentSpawnPreviewRequestV1, AgentTimelinePageV1,
     CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1, ChildOutcomeV1, ChildResultNoticeV1,
-    ChildResultNotifyV1, ClientOutboxContentV1, ClientOutboxSenderV1, OperationIdV1,
-    client_outbox_child_response,
+    ChildResultNotifyV1, ClientOutboxContentV1, ClientOutboxSenderV1, ClientOutboxStateV1,
+    OperationIdV1, client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -370,7 +370,8 @@ struct LinkedChild {
     /// backends sent unkeyed requests, which we cannot identify or settle.
     check_requests: bool,
     /// The marker of the last finished turn the parent received, which a
-    /// dialog the child's program opens after it does not replace.
+    /// dialog the child's program opens after it does not replace. Before the
+    /// first one, a Chat parent's is the loss of the first prompt it heard.
     heard_turn: Option<String>,
     /// The marker of an error that recovery has not settled, and since when
     /// the parent isn't told of it. This clock stands still while the computer
@@ -422,7 +423,7 @@ impl LinkedChild {
         if observed.outcome == ChildOutcomeV1::TurnCompleted {
             self.heard_turn = Some(observed.marker.clone());
         }
-        let loss = observed.marker.starts_with("first_prompt:");
+        let loss = is_loss(&observed.marker);
         self.loss_told |= loss;
         self.delivered = Some(observed.marker.clone());
         // Reporting a missed start can precede a turn that is still running.
@@ -476,16 +477,17 @@ impl LinkedChild {
 
     /// Takes in its part in its Chat parent's notice.
     fn take_in(&mut self, part: &ChildResultNoticeV1) {
-        // Work reported from this terminal could only follow the loss. A
-        // queued loss itself still has to reach the lead.
         if let Some(epoch) = self.held_epoch.as_deref() {
             let pending = part.pending.as_ref().map(|p| &p.marker);
-            self.loss_told |= part
-                .heard
-                .iter()
-                .chain(&part.heard_turn)
-                .chain(pending.filter(|m| !m.starts_with("first_prompt:")))
-                .any(|marker| follows_loss(marker, epoch));
+            // A queued loss itself still has to reach the lead.
+            self.loss_told = pending.is_none_or(|marker| !is_loss(marker))
+                && (self.loss_told
+                    || part
+                        .heard
+                        .iter()
+                        .chain(&part.heard_turn)
+                        .chain(pending)
+                        .any(|marker| tells_the_loss(marker, epoch)));
         }
         self.heard_turn.clone_from(&part.heard_turn);
         self.waiting_in = part
@@ -500,23 +502,20 @@ impl LinkedChild {
     }
 }
 
-/// Whether the outcome `marker` names tells that a held first prompt was let
-/// go before it. A question without a finished turn doesn't: an agent also
-/// asks while it starts, with its prompt still held.
-fn follows_loss(marker: &str, epoch: &str) -> bool {
-    let Some((kind, rest)) = marker.split_once(':') else {
-        return false;
-    };
-    let mut rest = match rest.strip_prefix(epoch) {
-        Some("") => return kind == "exited",
-        Some(rest) if rest.starts_with(':') => rest[1..].split(':'),
-        _ => return false,
-    };
-    matches!(kind, "first_prompt" | "approval_required")
-        || rest
-            .next()
-            .and_then(|turns| turns.parse::<u64>().ok())
-            .is_some_and(|turns| turns > 0)
+fn is_loss(marker: &str) -> bool {
+    marker.starts_with("first_prompt:")
+}
+
+/// Whether a parent that heard `marker` also heard that this terminal's held
+/// first prompt was lost: it is told before any turn or exit. A question
+/// doesn't show it: an agent also asks while it starts, with its prompt held.
+fn tells_the_loss(marker: &str, epoch: &str) -> bool {
+    marker.split_once(':').is_some_and(|(kind, rest)| {
+        matches!(kind, "first_prompt" | "turn_completed" | "exited")
+            && rest
+                .strip_prefix(epoch)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    })
 }
 
 struct ConversationReading {
@@ -995,7 +994,7 @@ async fn deliver_outcome(
         .and_then(StartWait::of);
     let limit = if observed.outcome == ChildOutcomeV1::Error
         && observed.wait.is_none()
-        && !observed.marker.starts_with("first_prompt:")
+        && !is_loss(&observed.marker)
     {
         // Recovery may continue a chat child while the next try waits for
         // its runtime, so an error not yet told is read again each time.
@@ -1113,7 +1112,7 @@ async fn deliver_outcome(
                 name = child.name,
             ),
         ),
-        (None, Some(why)) if observed.marker.starts_with("first_prompt:") => (
+        (None, Some(why)) if is_loss(&observed.marker) => (
             format!("{} missed its first prompt", child.name),
             format!(
                 "{why}\n\nAgent `{}` · Run `{operation_id}`.\n",
@@ -1134,7 +1133,7 @@ async fn deliver_outcome(
         ),
     };
     if observed.outcome == ChildOutcomeV1::Error
-        && !observed.marker.starts_with("first_prompt:")
+        && !is_loss(&observed.marker)
         && let Some(reason) = &observed.diagnostic
     {
         markdown.push_str(&format!("\n{reason}\n"));
@@ -1329,6 +1328,22 @@ async fn leave_for_client(
     .await
 }
 
+/// Whether this outcome is still to be read by the parent's computer.
+async fn waits_for_client(
+    state: &ServiceState,
+    run: &OperationIdV1,
+    parent: &AgentSpawnParentClientV1,
+    marker: &str,
+) -> Result<bool, BackendDispatchError> {
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let status = state
+        .store
+        .client_outbox_status(&client_entry_id(run, parent, marker), now)
+        .await
+        .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))?;
+    Ok(status.is_some_and(|status| status.state == ClientOutboxStateV1::Queued))
+}
+
 async fn observe_child(
     state: &ServiceState,
     run: &OperationIdV1,
@@ -1434,9 +1449,25 @@ async fn observe_child(
             })
             .zip(host)
             .map(|(request, host)| outcome_marker(request, epoch, host));
-        // The loss takes no open request's place in its Chat lead's queue.
-        let request_waits =
-            child.waiting_in.is_some() && request.is_some() && child.delivered == request;
+        let loss = format!("first_prompt:{epoch}:{}", reason.as_str());
+        // What waits for its lead has one place there, in a Chat's queue and
+        // for another computer alike. The loss and an open request each keep
+        // it until the lead has them.
+        let request_waits = match (&child.parent, &request) {
+            (_, None) => false,
+            (LinkedParent::Here(_), Some(_)) => {
+                child.waiting_in.is_some() && child.delivered == request
+            }
+            (LinkedParent::Client(parent), Some(request)) => {
+                waits_for_client(state, run, parent, request).await?
+            }
+        };
+        if child.loss_told
+            && let LinkedParent::Client(parent) = &child.parent
+            && waits_for_client(state, run, parent, &loss).await?
+        {
+            return Ok(Observation::Settled);
+        }
         if !child.loss_told && !request_waits && ChildOutcomeV1::Error.reported_under(notify) {
             let wire = answer.wire().expect("a lost prompt carries a reason");
             let (why, send) =
@@ -1460,7 +1491,7 @@ async fn observe_child(
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Error,
                 interface: AgentInterface::Terminal,
-                marker: format!("first_prompt:{epoch}:{}", reason.as_str()),
+                marker: loss,
                 open_requests: request.into_iter().collect(),
                 result: None,
                 diagnostic: Some(diagnostic),
@@ -1473,7 +1504,11 @@ async fn observe_child(
         }
     }
     // Only this reason already told the parent that the child ended.
-    if held && outcome == Some(ChildOutcomeV1::Exited) && turns == 0 && child.heard_turn.is_none() {
+    if held
+        && outcome == Some(ChildOutcomeV1::Exited)
+        && turns == 0
+        && child.heard_turn.as_deref().is_none_or(is_loss)
+    {
         let marker = format!("first_prompt:{epoch}:agent_exited");
         let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
         let sent = async |marker: String| -> Result<bool, BackendDispatchError> {
@@ -2544,19 +2579,17 @@ mod tests {
     }
 
     #[test]
-    fn only_work_or_the_loss_itself_proves_that_a_lead_heard_the_loss() {
-        for (marker, follows) in [
+    fn only_the_loss_or_what_it_is_told_before_proves_that_a_lead_heard_it() {
+        for (marker, told) in [
             ("first_prompt:epoch:write_failed", true),
             ("turn_completed:epoch:1", true),
-            ("approval_required:epoch:0:tool", true),
-            ("input_required:epoch:1:ask", true),
             ("exited:epoch", true),
             ("input_required:epoch:0:ask", false),
             ("dialog_open:epoch:0:trust", false),
             ("turn_completed:epoch-2:1", false),
-            ("stopped:epoch-operation", false),
+            ("stopped:epoch", false),
         ] {
-            assert_eq!(follows_loss(marker, "epoch"), follows, "{marker}");
+            assert_eq!(tells_the_loss(marker, "epoch"), told, "{marker}");
         }
     }
 

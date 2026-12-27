@@ -4478,16 +4478,17 @@ async fn a_silent_first_prompt_host_does_not_delay_its_sibling() {
 }
 
 #[tokio::test]
-async fn a_chat_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit() {
-    second_send_sequence(true).await;
+async fn a_chat_parent_hears_one_first_prompt_loss_then_a_request_turn_and_exit() {
+    second_send_sequence(true, "approval_required").await;
+    second_send_sequence(true, "input_required").await;
 }
 
 #[tokio::test]
 async fn an_inbox_parent_hears_one_first_prompt_loss_then_approval_turn_and_exit_after_restart() {
-    second_send_sequence(false).await;
+    second_send_sequence(false, "approval_required").await;
 }
 
-async fn second_send_sequence(chat: bool) {
+async fn second_send_sequence(chat: bool, request: &str) {
     let (_root, mut state, _, prompts) = fixture_with_delivery(
         vec![LaunchOutcome::Succeed],
         vec![
@@ -4527,13 +4528,7 @@ async fn second_send_sequence(chat: bool) {
     for (revision, activity, attention, turns, expected) in [
         ("3", "waiting", ("none", None), "0", 1),
         ("4", "working", ("none", None), "0", 1),
-        (
-            "5",
-            "working",
-            ("approval_required", Some("approve")),
-            "0",
-            2,
-        ),
+        ("5", "working", (request, Some("ask")), "0", 2),
         ("6", "working", ("none", None), "0", 2),
         ("7", "waiting", ("none", None), "1", 3),
     ] {
@@ -4555,7 +4550,7 @@ async fn second_send_sequence(chat: bool) {
         crate::agent_spawn_children::attach(&state, &child, &mut status, true, false).await;
         let expected_state = match revision {
             "3" => "launch_failed",
-            "5" => "approval_required",
+            "5" => request,
             "7" => "turn_completed",
             _ => "working",
         };
@@ -5078,6 +5073,66 @@ async fn a_chat_lead_hears_the_loss_after_a_question_from_the_start() {
     }
 }
 
+/// A Run has one entry waiting for its lead's computer, which may sleep.
+#[tokio::test]
+async fn a_sleeping_computer_loses_neither_the_question_nor_the_loss_behind_it() {
+    let (_root, mut state, _) = held_child_fixture().await;
+    let next = async |state: &ServiceState, settle: bool| {
+        let read = read_body_accepting(0, &["child_result"]);
+        let page = outbox_request(state, "client_outbox.read", read)
+            .await
+            .unwrap();
+        let entries = page["entries"].as_array().unwrap();
+        assert!(entries.len() <= 1, "{page}");
+        let entry = entries.first().cloned().unwrap_or_default();
+        if settle {
+            let settlement = json!({
+                "schemaVersion": 1, "clientId": COMPUTER,
+                "settlements": [{ "entryId": entry["entryId"], "outcome": "delivered" }]
+            });
+            outbox_request(state, "client_outbox.settle", settlement)
+                .await
+                .unwrap();
+        }
+        entry["content"]["outcome"].clone()
+    };
+    next(&state, false).await;
+    let (child, authority, _repo) = spawn_child_with_failed_prompt(
+        &mut state,
+        json!({"parentClient":{"clientId":COMPUTER,"agentId":"remote-lead"}}),
+    )
+    .await;
+    let ask = ("input_required", Some("ask"));
+    let none = ("none", None);
+    let lost = json!({"state":"let_go","reason":"person_prompt"});
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for (revision, attention, turns, prompt, settle, expected) in [
+        (
+            "3",
+            ask,
+            "0",
+            json!({"state":"held"}),
+            false,
+            "input_required",
+        ),
+        ("4", ask, "0", lost.clone(), true, "input_required"),
+        ("5", none, "0", lost.clone(), false, "error"),
+        ("6", none, "1", lost.clone(), true, "error"),
+        ("7", none, "1", lost, true, "turn_completed"),
+    ] {
+        report_with_prompt(
+            &state, &authority, &child, revision, attention, turns, prompt,
+        )
+        .await;
+        for _ in 0..2 {
+            delivery_pass(&state, &mut deliveries).await;
+        }
+        assert_eq!(next(&state, settle).await, expected, "{revision}");
+    }
+    delivery_pass(&state, &mut deliveries).await;
+    assert_eq!(next(&state, false).await, Value::Null);
+}
+
 #[tokio::test]
 async fn old_first_prompt_loss_and_the_turn_or_exit_behind_it_are_old_news() {
     let here = json!({"parent":{"sessionId":PARENT_SESSION,"workspaceId":PARENT_WORKSPACE}});
@@ -5108,6 +5163,8 @@ async fn old_first_prompt_loss_and_the_turn_or_exit_behind_it_are_old_news() {
                 .unwrap();
             prompts.requests().len() - before + page["entries"].as_array().unwrap().len()
         };
+        // This reading also links the computer.
+        assert_eq!(heard().await, 0);
         for _ in 0..3 {
             delivery_pass(&state, &mut deliveries).await;
             assert_eq!(heard().await, 0, "archived={archived} {parent}");
