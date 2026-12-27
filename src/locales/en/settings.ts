@@ -530,7 +530,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.pair.serversChanged": "The server list changed. Go back and choose again.",
 	"settings.mobile.pair.failed": "Couldn’t get a pairing code. Try again.",
 	"settings.mobile.devices.removeFailed": "Couldn’t confirm that the phone was removed.",
-	"settings.mobile.pair.desc": "Once paired, everything from this computer's local sessions to its SSH sessions opens on the phone.",
+	"settings.mobile.pair.desc": "Once paired, your local and SSH sessions open on the phone.",
 	"settings.mobile.pair.step1": "Open Dure Mobile on your phone.",
 	"settings.mobile.pair.scanButton": "Pair by scanning a QR code",
 	"settings.mobile.pair.step2": "Tap {button}.",

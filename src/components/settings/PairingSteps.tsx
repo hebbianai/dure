@@ -178,7 +178,7 @@ export function ScanStep() {
 		<Step index={2}>
 			<p>
 				{before}
-				<span className="rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium">
+				<span className="inline-block rounded-md border border-border bg-muted px-2 text-xs font-medium">
 					{t("settings.mobile.pair.scanButton")}
 				</span>
 				{after}
