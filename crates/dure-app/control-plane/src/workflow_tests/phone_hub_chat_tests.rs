@@ -48,7 +48,7 @@ async fn send(phone: &Phone, action_id: &str, text: &str) -> HubAgentChatActionR
     send_to(phone, AGENT, action_id, text).await
 }
 
-async fn send_to(
+pub(super) async fn send_to(
     phone: &Phone,
     agent_id: &str,
     action_id: &str,
@@ -747,6 +747,7 @@ impl dure_phone_hub::host::ChatAgents for Interleaved {
             provider_id: "codex".into(),
             name: None,
             rest: None,
+            ended: false,
             runs_on: None,
         }))
     }
@@ -887,7 +888,7 @@ async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
     state.phone_hub.shutdown().await;
 }
 
-async fn remove(
+pub(super) async fn remove(
     phone: &Phone,
     agent_id: &str,
     action_id: &str,

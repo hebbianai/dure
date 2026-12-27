@@ -13,14 +13,21 @@ export function managedFence(environment) {
 /** The request that gives `report` to the fenced Host. Working and
  * background-work reports hold the longest lease the Host grants
  * (`AGENT_STATE_REPORT_MAX_WORKING_TTL_MS`): the provider's next event or its
- * exit ends it. */
+ * exit ends it. `schemaVersion` matches `ManagedAgentStateObservation::schema_version`
+ * in `hmux-runtime-contract` (3 for `background_work`, 2 for `causality`, 1 otherwise). */
 export function managedStateReport(fence, report) {
+  const schemaVersion = report.background_work === true ? 3
+    : report.causality !== undefined && report.causality !== null ? 2
+    : 1;
   return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+    schema: "hmux-managed-agent-state-report-v1", schemaVersion, expectedFence: fence,
     report: { identity_only: false, ...report,
       ...(report.activity === "working" || report.background_work === true ? { working_ttl_ms: "86400000" } : {}) },
   };
 }
+
+/** A broker refusal code that is safe to log in `failureName` without quoting arbitrary text. */
+const refusalCodePattern = /^[a-z][a-z0-9_]{0,63}$/u;
 
 /** Delivers one fenced state report to the Host through the channel runtime. */
 export async function sendManagedReport(runtime, request) {
@@ -35,7 +42,13 @@ export async function sendManagedReport(runtime, request) {
         if (error) return reject(error);
         try {
           const result = JSON.parse(output.subarray(4).toString());
-          if (result.state !== "completed") throw new Error("Provider Host report was refused");
+          if (result.state !== "completed") {
+            const refused = new Error("Provider Host report was refused");
+            if (typeof result.payload?.code === "string" && refusalCodePattern.test(result.payload.code)) {
+              refused.code = result.payload.code;
+            }
+            throw refused;
+          }
           resolve();
         } catch (failure) { reject(failure); }
       });

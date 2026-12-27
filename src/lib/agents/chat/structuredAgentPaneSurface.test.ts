@@ -35,6 +35,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 			},
 		],
 		goOnWith: { provider: "codex", moving: true },
+		goOnWithModel: { name: "Gemini 4 Neon", moving: false, failed: "The model didn't change." },
 		moveFailure: {
 			provider: "codex",
 			reason: "Work moves to another provider only between personal logins.",
@@ -168,6 +169,10 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				recovery: { ...presentation.recovery, goOnWith: "codex" },
+			},
+			{
+				...presentation,
+				recovery: { ...presentation.recovery, goOnWithModel: { name: "Gemini 4 Neon" } },
 			},
 			{
 				...presentation,
@@ -333,6 +338,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "dismiss_conversation_failure" },
 			{ kind: "recovery_switch_account" },
 			{ kind: "recovery_move_provider" },
+			{ kind: "recovery_go_on_with_model" },
 			{ kind: "sign_in" },
 			{ kind: "signed_in" },
 			{ kind: "resume_runtime_repair" },

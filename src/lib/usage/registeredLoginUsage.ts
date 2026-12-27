@@ -301,3 +301,20 @@ export function registeredLoginReadings(
 	}
 	return readings;
 }
+
+/** The groups of models a login's limits cover: every one its latest reading
+ * names, and those it shows room in, where another model goes on with the
+ * same login (#4621). */
+export interface ModelGroups {
+	readonly names: readonly string[];
+	readonly withRoom: readonly string[];
+}
+
+/** Those groups around the model an agent runs. */
+export interface ObservedModelGroups extends ModelGroups {
+	/** The group of that model. */
+	readonly own: string;
+	/** The used-up ones, and when each runs again, where that is known. */
+	readonly full: readonly { readonly group: string; readonly resetsAtMs?: number }[];
+	readonly readAtMs: number | null;
+}

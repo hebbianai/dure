@@ -845,6 +845,7 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
     assert.deepEqual(report.conversation_identity, { provider_id: "antigravity", conversation_id: conversationId });
   }
   const done = normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: true }), fence);
+  assert.equal(done.schemaVersion, 1);
   assert.deepEqual(done.expectedFence.workspace_id, "fixture-WORKSPACE_ID");
   assert.equal(done.report.activity, "waiting");
   assert.equal(done.report.turn_completed, true);
@@ -880,6 +881,7 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   // the session stuck as working.
   const background = normalizeAntigravityReport(
     event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence, note);
+  assert.equal(background.schemaVersion, 3);
   assert.equal(background.report.activity, "waiting");
   assert.equal(background.report.attention, "none");
   assert.equal(background.report.turn_completed, false);
@@ -892,6 +894,7 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   // (protocol forbids background_work alongside non-none attention).
   const backgroundError = normalizeAntigravityReport(
     event("Stop", { terminationReason: "ERROR", fullyIdle: false }), fence, note);
+  assert.equal(backgroundError.schemaVersion, 1);
   assert.equal(backgroundError.report.activity, "waiting");
   assert.equal(backgroundError.report.attention, "error");
   assert.equal(backgroundError.report.turn_completed, false);
@@ -902,6 +905,7 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   const bgNotes = [];
   const bgUnknown = normalizeAntigravityReport(
     event("Stop", { terminationReason: "FUTURE_BG_STOP", fullyIdle: false }), fence, (line) => bgNotes.push(line));
+  assert.equal(bgUnknown.schemaVersion, 3);
   assert.equal(bgUnknown.report.background_work, true);
   assert.deepEqual(bgNotes, [
     "Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: FUTURE_BG_STOP",

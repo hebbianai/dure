@@ -3,7 +3,7 @@
 // home as they arrive. This module decides what a row says and in which
 // order, as semantic values; each client turns them into its own copy. It
 // imports no store, i18n or React, so the phone's build can share it.
-import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
 	recoveryAdjustedDisplayState,
@@ -111,6 +111,9 @@ const WAIT_REASON: Readonly<
 export interface AgentRecoveryNote {
 	/** When the same account continues it after its usage limit resets. */
 	readonly continuesAtMs?: number;
+	/** The passing fault it waits after, when it does not wait for a limit;
+	 * only beside `continuesAtMs`. */
+	readonly fault?: RecoveryFault;
 	/** Why recovery keeps the waiting agent on its own account instead of
 	 * moving it; only beside `continuesAtMs`. */
 	readonly heldReason?: RecoveryHold;
@@ -274,6 +277,7 @@ export function agentRecoveryNote(
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {
 		continuesAtMs: recovery.continuesAtMs,
+		...(recovery.fault ? { fault: recovery.fault } : {}),
 		...(recovery.heldReason
 			? {
 					heldReason: recovery.heldReason,

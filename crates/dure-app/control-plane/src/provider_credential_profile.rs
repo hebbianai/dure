@@ -124,6 +124,11 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// Only a confirmed missing program rules out an otherwise unknown login.
+    fn program_missing(&self, _provider: &ProviderIdV1) -> bool {
+        false
+    }
+
     /// How many process sessions run the provider on the account `folder`.
     fn sessions_on(
         &self,
@@ -345,6 +350,16 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        use crate::provider_executable::{
+            provider_executable_missing, resolve_provider_executable,
+        };
+        dure_provider_adapter::native_provider_preflight_plan(provider).is_some_and(|plan| {
+            resolve_provider_executable(&plan.executable)
+                .is_err_and(|error| provider_executable_missing(&error))
+        })
+    }
+
     fn platform_home(&self) -> Option<&Path> {
         self.platform_home.as_deref()
     }
@@ -2196,6 +2211,25 @@ where
         provider_id: &ProviderIdV1,
     ) -> Option<crate::provider_login_observation::UsageCheckStampV1> {
         self.launch_preparer.usage_check_stamp(provider_id)
+    }
+
+    pub(crate) fn program_missing(&self, provider: &ProviderIdV1) -> bool {
+        self.launch_preparer.program_missing(provider)
+    }
+
+    /// Check the launch environment without preparing or copying any profile.
+    pub(crate) async fn launch_sign_in(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        now: i64,
+    ) -> Result<Option<bool>, ProviderCredentialProfileErrorV1> {
+        let resolved = self.resolve(provider, profile).await?;
+        let environment = native_provider_state_environment(provider, resolved.as_ref())?;
+        Ok(self
+            .launch_preparer
+            .login_signed_in(provider, &environment, now)
+            .await)
     }
 
     /// The host's latest record of the login one execution profile runs.
