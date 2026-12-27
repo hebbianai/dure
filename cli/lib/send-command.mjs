@@ -4,7 +4,7 @@ import {
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import {
-  commandFitsEveryTerminal, inboxCommandRefusal, providerCommandName, terminalCommandRefusal, terminalCommandTextRefusal,
+  commandRunsInEveryTerminal, inboxCommandRefusal, promptProvider, providerCommandName, terminalCommandRefusal, terminalCommandTextRefusal,
 } from "./provider-command.mjs";
 import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input.mjs";
 import { deferredWake } from "./deferred-wake.mjs";
@@ -781,10 +781,10 @@ async function sendCommand(args, {
   const commandMayRun = async (binding) => {
     if (!command || !binding) return;
     const now = opts.enter && opts.idempotencyKey === undefined;
-    if (!now && agent.provider === undefined && commandFitsEveryTerminal(text)) return;
+    if (!now && agent.provider === undefined && commandRunsInEveryTerminal(text)) return;
     const runsOn = remote ? backend : null;
     const session = await readSession(binding, runsOn);
-    const refusal = terminalCommandTextRefusal(text, session?.provider?.id ?? agent.provider) ??
+    const refusal = terminalCommandTextRefusal(text, promptProvider(session) ?? agent.provider) ??
       (now ? terminalCommandRefusal(command, session, (sessionId) => commandOn(["wait", sessionId], runsOn)) : undefined);
     if (refusal) throw refusal;
   };

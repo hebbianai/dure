@@ -109,7 +109,45 @@ describe("a provider command its terminal would take as pasted text", () => {
   });
 });
 
+describe("an agent started by hand in a shell", () => {
+  const inShell = (agent, activity) => {
+    const session = sessionOf("local-shell", activity);
+    return { ...session, runtime: { ...session.runtime, agentIdentity: { agent } } };
+  };
+
+  it("goes by the agent the Host sees there, not by the shell", async () => {
+    const long = await send("session-1", [command("compact", 801)], inShell("claude"));
+    expect(long).toMatchObject({ written: [], error: { code: "dure_send_command_too_long" } });
+    const text = await send("session-1", ["/compact keep the API notes"], inShell("codex"));
+    expect(text).toMatchObject({ written: [], error: { code: "dure_send_target_unavailable" } });
+    const turn = await send("session-1", ["/review"], inShell("codex", "working"));
+    expect(turn.written).toEqual([]);
+    expect(turn.error.message).toContain("codex may drop /review");
+    expect((await send("session-1", ["/compact"], inShell("claude", "working"))).written).toEqual(["/compact"]);
+  });
+
+  it("sends to a shell without an agent as before", async () => {
+    const long = command("compact", 5000);
+    expect((await send("session-1", [long], inShell(null))).written).toEqual([long]);
+  });
+});
+
+it("counts an emoji as one character for Codex and as two for Claude Code", async () => {
+  const review = `/review ${"😀".repeat(992)}`;
+  expect((await send(agentOf("codex"), [review], sessionOf("codex"))).written).toEqual([review]);
+  expect((await send(agentOf("codex"), [`${review}x`], sessionOf("codex"))).error.message).toContain("1001 characters");
+  expect((await send(agentOf("claude"), [`/compact ${"😀".repeat(396)}`], sessionOf("claude"))).error.message)
+    .toContain("801 characters");
+});
+
 describe("text after a Codex command that takes none", () => {
+  it("is refused on a Session named by its ID, also with --no-enter", async () => {
+    const refused = await send("session-1", ["--no-enter", "/compact keep the API notes"], sessionOf("codex"));
+    expect(refused).toMatchObject({ written: [], error: { code: "dure_send_target_unavailable" } });
+    const claude = await send("session-1", ["--no-enter", "/compact keep the API notes"], sessionOf("claude"));
+    expect(claude.written).toEqual(["/compact keep the API notes"]);
+  });
+
   it.each(["compact", "diff", "init", "status"])("refuses /%s with text, which Codex reads as a message", async (name) => {
     const refused = await send(agentOf("codex"), [`/${name} keep the API notes`], sessionOf("codex"));
     expect(refused).toMatchObject({ written: [], error: { code: "dure_send_target_unavailable", deliveryState: "not_sent" } });

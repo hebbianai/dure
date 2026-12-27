@@ -58,6 +58,8 @@ export interface ProviderSpec {
   terminalCommand?: {
     /** The longest command, in UTF-16 code units, a tab as `tabCharacters`. */
     maxCharacters: number;
+    /** It counts whole characters: an emoji is one, not two. */
+    countsCodePoints?: boolean;
     /** The most lines, when their number matters. */
     maxLines?: number;
     /** What the prompt makes of a tab, when more than one character. */

@@ -35,16 +35,21 @@ export function chatCommandRefusal(text, { agentId, providerId }) {
     `/${command} as a message, not run it.`);
 }
 
+/** The provider whose prompt `session` shows: the agent the Host sees in it,
+ * which can be one started by hand in a shell, or else what it was started as. */
+export const promptProvider = (session) => session?.runtime?.agentIdentity?.agent ?? session?.provider?.id;
+
 /** Why the terminal `session` (as `dure inspect` reads it) does not run
  * `command` now, or undefined when it may, also when what its agent does is
  * not known. Background work left by an ended turn leaves the prompt free.
  * `waitFor(sessionId)` is the command that waits for the turn. */
 export function terminalCommandRefusal(command, session, waitFor) {
-  if (!session || TAKE_COMMANDS_ANYWHERE.has(session.provider.id)) return undefined;
+  const provider = promptProvider(session);
+  if (!session || TAKE_COMMANDS_ANYWHERE.has(provider)) return undefined;
   const state = sessionAgentState(session);
   if (state?.lifecycle !== "running" || state.activity !== "working" || state.backgroundWork) return undefined;
   const target = shortId(session.sessionId);
-  return refusal(`Session ${target} is in a turn, during which ${session.provider.id} may drop /${command}. ` +
+  return refusal(`Session ${target} is in a turn, during which ${provider} may drop /${command}. ` +
     `Send it again when the turn ends: ${waitFor(target)}.`);
 }
 
@@ -57,15 +62,21 @@ const COMMAND_FORMS = Object.values(PROVIDERS).flatMap((spec) => spec.terminalCo
 
 /** `text` as a terminal prompt with this command form counts it, and whether
  * it is more than that prompt runs as a command. */
-function measure(text, { maxCharacters, maxLines = Infinity, tabCharacters = 1 }) {
-  const characters = text.replaceAll("\t", " ".repeat(tabCharacters)).length;
+function measure(text, { maxCharacters, maxLines = Infinity, tabCharacters = 1, countsCodePoints = false }) {
+  const drawn = text.replaceAll("\t", " ".repeat(tabCharacters));
+  const characters = countsCodePoints ? [...drawn].length : drawn.length;
   const lines = text.split(/\r\n|\r|\n/u).length;
   return { characters, lines, tooLong: characters > maxCharacters || lines > maxLines };
 }
 
-/** Whether every terminal whose limit is known runs a command this long, so
- * that its provider need not be known. */
-export const commandFitsEveryTerminal = (text) => !COMMAND_FORMS.some((form) => measure(text, form).tooLong);
+const fitsEveryTerminal = (text) => !COMMAND_FORMS.some((form) => measure(text, form).tooLong);
+
+/** Whether every terminal whose commands are known runs `text`, so that its
+ * provider need not be known. */
+export function commandRunsInEveryTerminal(text) {
+  const { name, args } = parseSlashCommandDraft(text);
+  return fitsEveryTerminal(text) && !(args && COMMAND_FORMS.some((form) => form.withoutText?.includes(name)));
+}
 
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
 const commandLimit = ({ maxCharacters, maxLines }) =>
@@ -79,7 +90,7 @@ const SHORTEN = "Shorten it, or send the details first as a message and then a s
 export function terminalCommandTextRefusal(text, providerId) {
   const { name, args } = parseSlashCommandDraft(text);
   if (providerId === undefined) {
-    if (commandFitsEveryTerminal(text)) return undefined;
+    if (fitsEveryTerminal(text)) return undefined;
     const least = COMMAND_FORMS.reduce((a, b) => (b.maxCharacters < a.maxCharacters ? b : a));
     return refusal(`Dure could not read which provider runs there, and some read a /${name} this long as pasted text, ` +
       `not run it. Send it again, or keep it to ${commandLimit(least)}.`);

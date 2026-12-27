@@ -51,7 +51,7 @@ export const PROVIDERS = {
     label: "Codex",
     // Measured with Codex 0.180.0. It has other commands that may take no
     // text; these are the ones it was seen reading as a message.
-    terminalCommand: { maxCharacters: 1000, withoutText: ["compact", "diff", "init", "status"] },
+    terminalCommand: { maxCharacters: 1000, countsCodePoints: true, withoutText: ["compact", "diff", "init", "status"] },
     cmd: "codex",
     resumeCmd: "codex resume --last",
     resumeId: (id) => `codex resume ${id}`,
