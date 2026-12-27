@@ -17,6 +17,10 @@
 //! ended, which no change records, is told what its own records say it may
 //! have missed ([`tell_restored_session`], #2954).
 //!
+//! Each of these but the one that starts without its messages ends with what
+//! still runs of the last session's background work, as far as Dure can know
+//! it ([`LeftWork`], #4681). Nothing is sent for that alone.
+//!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle,
 //! which a person sees as Dure's notice of the move, naming no account. It
@@ -48,6 +52,7 @@ use dure_provider_profile::background_work::PendingWakeup;
 use sha2::{Digest, Sha256};
 
 use super::ServiceState;
+use super::left_work::{self, LeftWork};
 use super::native::target_attempt_operation_id;
 use super::provider_handover;
 use super::session_settings::{provider_home, unwritten_before};
@@ -73,10 +78,27 @@ struct SuccessorNotice {
     /// takes the text alone.
     title: &'static str,
     text: String,
+    /// What the last session left running, said last. Its processes'
+    /// commands go to the session's terminal alone ([`Self::for_terminal`]).
+    left_work: Option<LeftWork>,
     /// The line a Chat shows for it instead of the person's message: a
     /// move's notice, when it continues a turn a stop ended or hands the
     /// work to another provider.
     chat_notice: Option<dure_app::AgentNoticeV1>,
+}
+
+impl SuccessorNotice {
+    /// What the Host types into the session's terminal.
+    fn for_terminal(&self) -> String {
+        let left_work = self.left_work.as_ref().map(LeftWork::with_commands);
+        self.text.clone() + left_work.as_deref().unwrap_or_default()
+    }
+
+    /// What a Chat's input or an inbox Message says, which the store keeps.
+    fn to_store(&self) -> String {
+        let left_work = self.left_work.as_ref().map(LeftWork::without_commands);
+        self.text.clone() + left_work.as_deref().unwrap_or_default()
+    }
 }
 
 /// The notice of everything `intent` recorded for its target, in this
@@ -140,12 +162,13 @@ fn notice_of(
     Some(SuccessorNotice {
         title,
         text: parts.map(|(_, text)| text).collect::<Vec<_>>().join("\n\n"),
+        left_work: None,
         chat_notice: stopped_turn.map(dure_app::AgentNoticeV1::account_move),
     })
 }
 
 /// Why the source's turn had stopped and that it goes on here, with what
-/// the move ended, in the words of automatic recovery's own moves.
+/// did not carry over, in the words of automatic recovery's own moves.
 fn stopped_turn_notice(reason: AgentTurnFailureReasonV1) -> String {
     format!(
         "{} Dure moved this conversation to another account, as requested; continue where you \
@@ -191,6 +214,7 @@ fn gone_conversation_notice() -> SuccessorNotice {
             Then say what you need to know to go on. If a message is waiting for you, do what it \
             asks too, and begin your answer to it the same way."
             .into(),
+        left_work: None,
         chat_notice: None,
     }
 }
@@ -256,7 +280,7 @@ pub(super) async fn tell_committed_target(
     let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
     // Without the time, a wakeup is covered as one the records don't name.
     let wakeup = now_unix_ms.and(wakeup);
-    let (Some(notice), Some(target)) = (
+    let (Some(mut notice), Some(target)) = (
         successor_notice(
             intent,
             recovery_continues,
@@ -268,6 +292,7 @@ pub(super) async fn tell_committed_target(
     ) else {
         return;
     };
+    notice.left_work = Some(left_work::look_again(state, committed).await);
     let operation_id = target_attempt_operation_id(committed);
     match target {
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -358,6 +383,8 @@ pub(crate) async fn tell_restored_session(
             now_unix_ms.and(work.wakeup.as_ref()),
             now_unix_ms.unwrap_or_default(),
         ),
+        // Dure stopped no session here, so it noted nothing.
+        left_work: Some(LeftWork::Unknown),
         chat_notice: None,
     };
     let session =
@@ -397,10 +424,12 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
         return;
     };
     let rows = provider_handover::read(state, binding).await;
+    let mut notice = moved_target_notice(&committed.intent, rows.as_deref());
+    notice.left_work = Some(left_work::look_again(state, committed).await);
     tell_conversation(
         state,
         binding,
-        moved_target_notice(&committed.intent, rows.as_deref()),
+        notice,
         target_attempt_operation_id(committed),
     )
     .await;
@@ -421,6 +450,7 @@ fn moved_target_notice(
             intent.source.agent_id.as_str(),
             rows,
         ),
+        left_work: None,
         chat_notice: Some(dure_app::AgentNoticeV1::provider_move(
             intent.target_provider_id().clone(),
             intent.continues_turn_stopped_by,
@@ -529,7 +559,7 @@ async fn send_successor_prompt(
         delivery_idempotency_key: format!("transition-prompt:{}", operation_id.as_str()),
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::FreshAgent,
-        handoff: notice.text.clone(),
+        handoff: notice.for_terminal(),
         start_wait,
     };
     let host = match state.workflow_prompt_deliverer.deliver(delivery).await {
@@ -615,7 +645,7 @@ fn inbox_message(notice: SuccessorNotice, operation_id: &OperationIdV1) -> Inbox
     InboxMessage {
         ids: inbox_message_ids(operation_id),
         title: notice.title.into(),
-        markdown: notice.text,
+        markdown: notice.to_store(),
         from: None,
         hearing: Hearing::NextStep,
         chat_notice: None,

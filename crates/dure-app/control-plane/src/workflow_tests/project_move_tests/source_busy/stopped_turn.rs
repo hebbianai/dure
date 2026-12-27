@@ -4,6 +4,7 @@
 //! automatic recovery makes is continued by recovery's own prompt, and a
 //! person who replaces such a move that could not start tells its session.
 use super::*;
+use crate::agent_runtime_transition_apply::left_work::NOT_KNOWN;
 use dure_app::{
     AgentNativeTurnFailureV1, AgentRecoveryStore as _, AgentTurnFailureReasonV1,
     ProviderCredentialProfileV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
@@ -92,7 +93,7 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
             told[0].handoff,
             format!(
                 "Your previous turn stopped at a usage limit. Dure moved this conversation to \
-                 another account, as requested; continue where you left off. {}",
+                 another account, as requested; continue where you left off. {}{NOT_KNOWN}",
                 agent_recovery::ACCOUNT_MOVE_ENDED
             )
         );
@@ -145,9 +146,51 @@ async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() 
             );
             assert_eq!(handoff.matches("did not carry over").count(), 1);
         } else {
-            assert_eq!(*handoff, continued);
+            assert_eq!(*handoff, continued + NOT_KNOWN);
         }
     }
+}
+
+/// The new session is told by name which process of the old one still runs
+/// (#4681): one in a process session of its own that outlived the provider,
+/// neither one that ended nor a helper that shares the provider's session.
+/// Its command goes to the terminal alone: nothing stored holds it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_move_at_the_limit_names_the_process_that_outlived_the_old_session() {
+    let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    let mut old = LeavingProvider::start(root.path()).await;
+    write_restart_inspection_of(
+        &mut state,
+        "claude",
+        settled_on("usage_limit"),
+        false,
+        None,
+        CONVERSATION,
+        Some(old.provider.id()),
+    );
+    let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+    let _ = agent_runtime_transition_apply::apply(&state, "left-work", switch.clone()).await;
+    assert!(active_switch(&state).await.is_some());
+    // What the Host's stop does: the provider ends, and what runs in a
+    // session of its own goes on. One of them then ends by itself.
+    old.end_provider();
+    old.end_second().await;
+
+    let (told, _) = commit(&state, &deliverer, "left-work", switch).await;
+    assert_eq!(told.len(), 1);
+    let handoff = &told[0].handoff;
+    assert!(
+        handoff.ends_with(&format!(":\n- {}: \"sleep 621\"", old.survives)),
+        "{handoff}"
+    );
+    assert!(
+        handoff.contains("still run, and Dure stopped none of them"),
+        "{handoff}"
+    );
+    assert!(!stored(root.path(), "sleep 621"));
 }
 
 /// A move that would stop the same way, a failure another account does not

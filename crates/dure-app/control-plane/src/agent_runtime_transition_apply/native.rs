@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
-    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity,
+    clock_at_least, inspect_native_source, is_fresh_restart, is_source_stop_identity, left_work,
     quiescent_stop_identity, runtime_workspace, stop_identity, store_error,
     validate_source_observation,
 };
@@ -113,6 +113,8 @@ pub(super) async fn stop_source(
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
                 if !inspection.is_exited_exact() {
+                    let provider = inspection.live_provider_process();
+                    left_work::note(state, operation_id, provider).await;
                     stop_exact(
                         state,
                         authority,
@@ -137,6 +139,7 @@ pub(super) async fn stop_source(
     // stop reconciliation after the first authoritative quiescence fence.
     let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
     let mut held_until = None;
+    let mut noted_at = None;
     loop {
         let inspection = match observed {
             SourceObservation::Inspected(inspection) => inspection,
@@ -170,6 +173,12 @@ pub(super) async fn stop_source(
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         );
+        // Another try at the same reading keeps the note taken at it.
+        if noted_at.as_ref() != Some(&quiescence) {
+            let provider = inspection.live_provider_process();
+            left_work::note(state, operation_id, provider).await;
+            noted_at = Some(quiescence.clone());
+        }
         match stop_exact(
             state,
             authority,

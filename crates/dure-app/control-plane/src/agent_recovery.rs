@@ -49,6 +49,7 @@ use dure_provider_profile::transcript::writes_api_errors;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_stop_boundary::KeptCause;
+use crate::agent_runtime_transition_apply::left_work;
 use crate::agent_runtime_transition_apply::source_background_work::{
     dropped_wakeup, last_turn_finished_at, only_scheduled_turns_since, wakeup_notice,
 };
@@ -59,7 +60,7 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 
 /// The one prompt a native Agent receives after its conversation moved to
 /// another account: why it moved, which account and organization it left and
-/// which it runs on now, then what the move ended, naming the wakeup it
+/// which it runs on now, then what did not carry over, naming the wakeup it
 /// dropped (#2662). Fixed text around the person's names for the accounts
 /// and the provider's for the organizations, each on one quoted line, and
 /// the wakeup's own call, so it never carries other provider output.
@@ -259,17 +260,19 @@ pub(crate) async fn account_name(
     Ok(name)
 }
 
-/// What a move to another account ends, so the resumed conversation neither
-/// waits for work that stopped nor assumes a setting that did not carry. The
+/// What a move to another account doesn't carry over, so the resumed
+/// conversation neither waits for work of the last session nor assumes a
+/// setting that did not carry. A script among that work may run on by itself,
+/// which the notice's end says ([`left_work::LeftWork`], #4681). The
 /// account profiles share the provider's session records, so the paths the
 /// conversation was given stay valid. Claude Code brings scheduled prompts
 /// back on resume but not a pending wakeup (#1387).
-pub(crate) const ACCOUNT_MOVE_ENDED: &str = "The move started a new session: what the previous \
-    one still ran in the background (background commands, subagents, workflows) ended with it, \
-    and so did a wakeup it had set for itself; settings switched on for that session alone are \
-    off. Its files, including transcripts, stay readable at the paths you were given; check what \
-    that work finished before you start the rest again. Prompts you had scheduled for later may \
-    have come back: list them before you schedule any again.";
+pub(crate) const ACCOUNT_MOVE_ENDED: &str = "The move started a new session, which does not \
+    take over what the previous one still ran in the background (background commands, subagents, \
+    workflows). A wakeup it had set for itself is gone, and settings switched on for that \
+    session alone are off. Its files, including transcripts, stay readable at the paths you were \
+    given; check what that work finished before you start the rest again. Prompts you had \
+    scheduled for later may have come back: list them before you schedule any again.";
 
 /// The one prompt a native Agent receives in the same terminal once the limit
 /// that stopped it has reset.
@@ -1838,7 +1841,7 @@ async fn continue_native(
         AgentNativeRecoveryContinuationV1::NotStarted => {}
     }
     let after_reset = record.target.is_none() && record.resume_at_ms.is_some();
-    let committed_at_ms = if after_reset {
+    let committed = if after_reset {
         None
     } else {
         let Some(transition) = state
@@ -1851,8 +1854,11 @@ async fn continue_native(
             // The runtime journal still owns the switch; wake again later.
             return Ok(AgentRecoveryHoldV1::Owned);
         };
-        Some(transition.updated_at_ms)
+        Some(transition)
     };
+    let committed_at_ms = committed
+        .as_ref()
+        .map(|transition| transition.updated_at_ms);
     // The switch's runtime is the next revision, selected by this attempt;
     // a continuation after the reset stays on the source revision.
     let owns = |selection: &AgentRuntimeSelectionV1| {
@@ -1932,6 +1938,13 @@ async fn continue_native(
     } else {
         None
     };
+    // The prompt goes to the terminal alone, so it names the commands.
+    let left_work = match &committed {
+        Some(transition) if record.target.is_some() => left_work::look_again(state, transition)
+            .await
+            .with_commands(),
+        _ => String::new(),
+    };
     let session =
         WorkflowSessionGenerationV1::from_checkpoint_authority(&authority, &selection.provider_id);
     let delivery_idempotency_key = format!("recovery:{}", record.attempt_id);
@@ -1975,7 +1988,7 @@ async fn continue_native(
                     .store
                     .shares_parent_account(&record.agent_id, &target.profile)
                     .await;
-                native_continuation(attempt.cause(), &moved, dropped, shared)
+                native_continuation(attempt.cause(), &moved, dropped, shared) + &left_work
             }
             _ if attempt.repairs_passing_fault() => passing_fault::CONTINUATION.to_owned(),
             _ => NATIVE_RESET_CONTINUATION.to_owned(),

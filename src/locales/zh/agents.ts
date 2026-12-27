@@ -1036,7 +1036,7 @@ export const agents: Record<string, string> = {
 	"agents.update.autoCardTitle": "正在将代理更新到 Dure {version}",
 	"agents.update.updateNow": "立即更新",
 	"agents.update.restartAnyway": "仍然重启",
-	"agents.update.stopBackgroundConfirm": "会停止其后台任务并立即重启。",
+	"agents.update.stopBackgroundConfirm": "会立即重启。其后台任务不会延续，但它启动的脚本可能仍在运行。",
 	"agents.update.stopAndUpdate": "停止并更新",
 	"agents.update.state.scheduledTasks": "有计划任务，所以在等你处理。",
 	"agents.update.auto.title": "每次更新后也更新代理",

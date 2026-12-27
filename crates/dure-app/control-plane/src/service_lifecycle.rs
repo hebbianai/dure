@@ -982,6 +982,7 @@ async fn prepare_control_plane(
         native_recovery_watches: Default::default(),
         host_absences: Default::default(),
         native_limits: Default::default(),
+        left_work: Default::default(),
         turn_models: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),

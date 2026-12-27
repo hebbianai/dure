@@ -1036,7 +1036,7 @@ export const agents: Record<string, string> = {
 	"agents.update.autoCardTitle": "에이전트를 Dure {version} 버전으로 업데이트하는 중",
 	"agents.update.updateNow": "지금 업데이트",
 	"agents.update.restartAnyway": "그래도 재시작",
-	"agents.update.stopBackgroundConfirm": "백그라운드 작업을 멈추고 지금 재시작합니다.",
+	"agents.update.stopBackgroundConfirm": "지금 재시작합니다. 백그라운드 작업은 이어지지 않지만, 에이전트가 시작한 스크립트는 계속 실행될 수 있습니다.",
 	"agents.update.stopAndUpdate": "멈추고 업데이트",
 	"agents.update.state.scheduledTasks": "예약된 작업이 있어 직접 업데이트할 때까지 기다립니다.",
 	"agents.update.auto.title": "업데이트할 때마다 에이전트도 업데이트",

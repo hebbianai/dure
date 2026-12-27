@@ -1037,7 +1037,7 @@ export const agents: Record<string, string> = {
 	"agents.update.autoCardTitle": "エージェントを Dure {version} に更新しています",
 	"agents.update.updateNow": "今すぐ更新",
 	"agents.update.restartAnyway": "そのまま再起動",
-	"agents.update.stopBackgroundConfirm": "バックグラウンド作業を止めて今すぐ再起動します。",
+	"agents.update.stopBackgroundConfirm": "今すぐ再起動します。バックグラウンド作業は引き継がれませんが、エージェントが始めたスクリプトは動き続けることがあります。",
 	"agents.update.stopAndUpdate": "止めて更新",
 	"agents.update.state.scheduledTasks": "予定済みのタスクがあるため、あなたを待っています。",
 	"agents.update.auto.title": "更新のたびにエージェントも更新",

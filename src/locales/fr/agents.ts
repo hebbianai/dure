@@ -1036,7 +1036,7 @@ export const agents: Record<string, string> = {
 	"agents.update.autoCardTitle": "Mise à jour des agents vers Dure {version}",
 	"agents.update.updateNow": "Mettre à jour maintenant",
 	"agents.update.restartAnyway": "Redémarrer quand même",
-	"agents.update.stopBackgroundConfirm": "Arrête son travail en arrière-plan et le redémarre maintenant.",
+	"agents.update.stopBackgroundConfirm": "Le redémarre maintenant. Son travail en arrière-plan n'est pas repris, mais un script qu'il a lancé peut continuer à s'exécuter.",
 	"agents.update.stopAndUpdate": "Arrêter et mettre à jour",
 	"agents.update.state.scheduledTasks": "A des tâches planifiées, donc il vous attend.",
 	"agents.update.auto.title": "Mettre à jour les agents après chaque mise à jour",

@@ -82,6 +82,11 @@ async fn a_restored_session_is_told_once_what_its_records_say_it_may_have_missed
         "{handoff}"
     );
     assert!(dure_app::agent_provider_launch_prompt_is_valid(handoff));
+    // Dure saw neither what the last session ran nor how it ended (#4681).
+    assert!(
+        handoff.ends_with(agent_runtime_transition_apply::left_work::NOT_KNOWN),
+        "{handoff}"
+    );
 
     // Restored again before a session took it: the session that replaced
     // the one holding it is sent the same notice, which its Host holds.

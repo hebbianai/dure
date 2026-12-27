@@ -413,7 +413,7 @@ const MAX_WAKEUP_CALL_BYTES: usize = 8 * 1024;
 
 /// The attempts of one restart the journal is followed back through; a
 /// longer chain names no gap.
-const MAX_RESTART_ATTEMPTS: usize = 16;
+pub(super) const MAX_RESTART_ATTEMPTS: usize = 16;
 
 /// The time a committed restart took: from when it was asked for to its
 /// commit, when the new session was the Agent's. The old session stops right
