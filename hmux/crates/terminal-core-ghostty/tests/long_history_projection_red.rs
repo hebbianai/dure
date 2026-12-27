@@ -313,50 +313,6 @@ fn native_archive_projects_the_same_rows_from_every_row_of_a_line() {
     assert!(spacer_heads > 100, "{spacer_heads}");
 }
 
-/// A program can erase a row and leave it wrapped. The row index counts its
-/// blanks, so at a smaller width a view can come to a row of nothing else.
-#[test]
-fn native_archive_projects_the_blank_rows_its_index_counts() {
-    const COLUMNS: u16 = 40;
-    let mut core = Core::new_history_supplier(80, 4, 20_000).unwrap();
-    let mut output = "x".repeat(81);
-    // Erases the first row up to its end, and then the second one.
-    output += "\x1b[A\x1b[80G\x1b[1K\x1b[B\r\x1b[K\r\n";
-    output += &"tail\r\n".repeat(32);
-    core.write(output.as_bytes()).unwrap();
-    let offer = core.next_history_prefix_offer(8, 8_192).unwrap().unwrap();
-    let chunk = offer.encode_native_archive(1, 4 * 1024 * 1024).unwrap();
-    let mut archive = NativeHistoryArchive::new().unwrap();
-    archive.append(&chunk.bytes).unwrap();
-
-    let mut place = NativeHistoryAnchor {
-        logical_line_id: 2,
-        logical_cell_offset: 0,
-    };
-    let mut blank_rows = 0;
-    loop {
-        let movement = archive.move_rows(Some(place), COLUMNS, -1, 64).unwrap();
-        if movement.moved_rows == 0 {
-            break;
-        }
-        place = movement.anchor.unwrap();
-        for maximum_rows in [1, 3] {
-            let rows = archive.project(place, COLUMNS, maximum_rows).unwrap().rows;
-            assert_eq!(rows[0].anchor, place);
-            assert_eq!(rows.len(), maximum_rows);
-        }
-        blank_rows += u32::from(place.logical_cell_offset > 0);
-    }
-    assert_eq!((place.logical_line_id, place.logical_cell_offset), (1, 0));
-    assert!(blank_rows > 0, "no row of blanks was reached");
-
-    let outside = NativeHistoryAnchor {
-        logical_line_id: 1,
-        logical_cell_offset: 4_000,
-    };
-    assert!(archive.project(outside, COLUMNS, 3).is_err());
-}
-
 #[test]
 fn tracked_anchor_projection_visits_only_the_bounded_viewport() {
     let short = project_from_tracked_anchor(SHORT_HISTORY_ROWS);

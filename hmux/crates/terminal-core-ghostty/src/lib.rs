@@ -11,7 +11,7 @@ mod projected_cells;
 
 #[cfg(feature = "external-proof")]
 mod external {
-    use crate::history_rows::{StoredRowStarts, blank_row, rows_to_skip, wrap_from};
+    use crate::history_rows::{StoredRowStarts, rows_to_skip, wrap_from};
     use crate::projected_cells::{
         ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
         ProjectedTablesBuilder,
@@ -1123,15 +1123,7 @@ mod external {
                 projection.has_more_after = true;
             }
             if skipped > 0 && !wrap_from(&mut projection, anchor) {
-                // The engine leaves out the blanks a line ends with, but its row
-                // index counts them. The index refuses a place outside the line.
-                if self
-                    .move_rows(Some(anchor), columns, 1, 1)?
-                    .requires_projection
-                {
-                    return Err(CoreError(-4));
-                }
-                projection.rows.insert(0, blank_row(anchor, columns));
+                return Err(CoreError(-4));
             }
             if projection.rows.len() > maximum_rows {
                 projection.rows.truncate(maximum_rows);
