@@ -340,6 +340,32 @@ describe("durable Run commands", () => {
     expect.soft(formatRunsCommand(list, now)).toContain(`\t#12 ${state}`);
     expect(formatRunsCommand(show, now)).toContain(`Pull request #12: ${times}, opened 5h ago (${pr.url})`);
   });
+  it.each([
+    ["opened", "failed"], ["opened", "passed"], ["reopened", "running"],
+    ["merged", "running"], ["closed", "failed"], ["opened", undefined],
+  ])("shows %s with %s checks only while open and keeps them in JSON", async (state, result) => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    const checks = { state: result, headCommit: "abcdef12".repeat(5), atMs: now - 600_000 };
+    const pr = { number: 12, url: "https://github.com/example/app/pull/12", state,
+      openedAtMs: now - 3_600_000, ...(result ? { checks } : {}) };
+    f.page.runs[0] = { ...f.entry, pullRequests: [pr] };
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    const suffix = result && ["opened", "reopened"].includes(state) ? `, checks ${result}` : "";
+    expect.soft(formatRunsCommand(list, now).split("\n")[1]).toMatch(new RegExp(`#12 ${state}${suffix}$`));
+    const shown = formatRunsCommand(show, now);
+    if (suffix) {
+      expect.soft(shown).toContain(`checks ${result} on abcdef1 10m ago`);
+      expect.soft(shown).toContain("10m ago");
+    } else {
+      expect.soft(shown).not.toContain("checks ");
+      expect.soft(shown).not.toContain("on abcdef1");
+    }
+    expect(shown.includes(`${pr.url}/checks`)).toBe(Boolean(suffix) && result === "failed");
+  });
   it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
     const f = fixture();
     f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
@@ -2646,11 +2672,19 @@ describe("Run account switching", () => {
   function keepsForRest(f, busy = "agent_working", backgroundWork) {
     // `busy: null` is an Agent at rest.
     const request = f.requestBackend.getMockImplementation();
-    const kept = { busy, asks: [], change: undefined, target: undefined, changes: 0 };
+    const kept = { busy, backgroundWork, asks: [], holdReads: 0, change: undefined, target: undefined, changes: 0 };
     f.requestBackend.mockImplementation(async (backend, r) => {
       if (r.operation === "agent_runtime.projection.inspect") {
         const answer = await request(backend, r);
         return kept.change ? { result: { ...answer.result, atRest: kept.change } } : answer;
+      }
+      if (r.operation === "agent_runtime.at_rest.inspect") {
+        kept.holdReads += 1;
+        if (kept.cannotSay) {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_operation_unsupported" } });
+        }
+        return { result: { schemaVersion: 1, ...(kept.busy ? { reasonCode: kept.busy } : {}),
+          ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
       }
       if (r.operation !== "agent_runtime.transition" || !r.body.atRest) return request(backend, r);
       kept.asks.push(r);
@@ -2670,7 +2704,7 @@ describe("Run account switching", () => {
         choice: { account: { id: target.reference_id ?? null }, ...(launch ? { model: { id: launch.model ?? null } } : {}) },
         askedAtMs: 0, deadlineMs: atRest.withinMs };
       return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy,
-        ...(backgroundWork ? { backgroundWork } : {}) } };
+        ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
     });
     // The Agent rests, and its backend makes the switch.
     kept.rests = () => {
@@ -2728,6 +2762,55 @@ describe("Run account switching", () => {
     const said = errorOutput.mock.calls[0][0];
     expect(said).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
     expect(said.includes("Still running in the session (1 shell):\n  shell shell-1: Run the release checks")).toBe(named);
+  });
+
+  const shell = (id, label) => ({ items: [{ id, kind: "shell", label, startedUnixMs: 5 }],
+    counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false });
+
+  /** A --when-idle wait on `kept`'s backend. After each pause `then` gets the
+   * minutes waited; the wait gives up after `minutes`. */
+  async function waitMinutes(f, minutes, then) {
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const pause = async (ms) => { await clock.sleep(ms); then(clock.now() / 60_000); };
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: String(minutes * 60) } });
+    return { report, said: errorOutput.mock.calls.map(([line]) => line) };
+  }
+
+  it("--when-idle reads after ten minutes what holds the switch by then, and asks for nothing (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_working");
+    // The turn ends after a minute, and a shell it started runs on.
+    const { report, said } = await waitMinutes(f, 60, (waited) => {
+      if (waited >= 1) Object.assign(kept, { busy: "agent_background_work", backgroundWork: shell("shell-1", "Run the release checks") });
+      if (waited >= 15 && kept.change) kept.rests();
+    });
+    expect(said).toHaveLength(2);
+    expect(said[0]).toContain("(agent_working)");
+    expect(said[1]).toContain("(agent_background_work)");
+    expect(said[1]).toContain("shell shell-1: Run the release checks");
+    // A request could switch an Agent that ended meanwhile: only the first is one.
+    expect(kept.asks).toHaveLength(1);
+    expect(kept.holdReads).toBe(1);
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered", tries: 1,
+      reasonCode: "agent_background_work" } } });
+  });
+
+  it.each([
+    ["the same work holds it", () => {}, 1],
+    ["other work holds it since", (kept) => { kept.backgroundWork = shell("shell-2", "Watch the logs"); }, 2],
+    ["the work can't be named any more", (kept) => { kept.backgroundWork = undefined; }, 1],
+    ["nothing names what holds it", (kept) => { kept.busy = undefined; }, 1],
+    ["its backend can't be asked", (kept) => { kept.cannotSay = true; }, 1],
+  ])("--when-idle speaks up again only for something new: %s (#2961)", async (_label, change, notices) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const { report, said } = await waitMinutes(f, 25, (waited) => { if (waited >= 1) change(kept); });
+    expect(said).toHaveLength(notices);
+    expect(kept.holdReads).toBe(2);
+    // The switch waits on whatever the read says, until the time is up.
+    expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out", tries: 1 } });
   });
 
   it("--when-idle waits the same way for a Chat session (#3902)", async () => {

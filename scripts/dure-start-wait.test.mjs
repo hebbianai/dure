@@ -97,7 +97,10 @@ describe("withReceiptStartWait", () => {
       expect(report.startWait).toEqual(seen);
       expect(runReceiptSummary(report).startupGate).toBe("login");
     }
-    expect(runReceiptSummary({ receipt: held, startWait: { ...seen, on: "terminal" } }).startupGate).toBeNull();
+    const terminal = runReceiptSummary({ receipt: held, startWait: { ...seen, on: "terminal" } });
+    expect(terminal.startupGate).toBeNull();
+    // startWait's own lines say that the agent runs and doesn't work yet.
+    expect(terminal.error.message).toBe("Dure holds the task and types it once the agent takes one: do not send the task again.");
   });
 
   it("asks nothing of a delivered brief, a gate the receipt names or a start that failed", async () => {

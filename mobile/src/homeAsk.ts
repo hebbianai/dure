@@ -6,6 +6,7 @@
  */
 
 import type { ApprovalGate } from "./approvalGate";
+import { element } from "./dom";
 
 /** What became of the person's answer, under its card. */
 export interface HomeAskAnswer {
@@ -42,6 +43,16 @@ export interface HomeAsk<Card> {
 	): Promise<{ after: HomeAskAnswer | undefined; readAgain: boolean } | undefined>;
 	/** What the card says when the answer did not reach the computer. */
 	readonly failed: string;
+}
+
+/** A card's first line: what it is about, and the computer that asks. */
+export function askHead(name: string, computer: string): HTMLElement {
+	const head = element("div", "work-approval__head work-approval__head--named");
+	head.append(
+		element("span", "work-approval__agent", name),
+		element("span", "work-approval__where", computer),
+	);
+	return head;
 }
 
 /** Answers a card on its computer. Returns whether to read it again. */
