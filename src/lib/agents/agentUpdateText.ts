@@ -13,6 +13,10 @@ import { credentialAccountName } from "@/lib/agents/agentLaunchCredential";
 import { parkedCheckWords } from "@/lib/agents/ownLoginCause";
 import { sentences, t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import {
+	type NamedProcessV1,
+	processNames,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_working: "agents.update.state.working",
@@ -67,6 +71,27 @@ function stoppedText(
 	return stopped;
 }
 
+/** Processes by ID and program, a long list shortened as in the notice to
+ * the agent. */
+function processList(processes: readonly NamedProcessV1[]): string {
+	const { names, more } = processNames(processes);
+	return more === 0
+		? names
+		: t("agents.update.moreProcesses", { processes: names, count: more });
+}
+
+/** What "Restart anyway" asks: it names the processes the restart stops. With
+ * none to name, a script the agent started may still run. */
+export function stopBackgroundConfirmText(
+	processes: readonly NamedProcessV1[],
+): string {
+	return processes.length === 0
+		? t("agents.update.stopBackgroundConfirm")
+		: t("agents.update.stopProcessesConfirm", {
+				processes: processList(processes),
+			});
+}
+
 /** A row's state, in full: states wrap and are never cut. */
 export function agentUpdateRowText(
 	state: AgentUpdateRowState,
@@ -81,12 +106,18 @@ export function agentUpdateRowText(
 			);
 		case "updating":
 			return t("agents.update.state.updating");
-		case "updated":
+		case "updated": {
+			const running = state.agreed?.stillRunning ?? [];
+			if (running.length > 0)
+				return t("agents.update.state.stillRuns", {
+					processes: processList(running),
+				});
 			return t(
 				state.untold
 					? "agents.update.state.updatedUntold"
 					: "agents.update.state.updated",
 			);
+		}
 		case "waiting":
 			return state.reason
 				? t(WAIT_TEXT[state.reason])

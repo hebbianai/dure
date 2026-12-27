@@ -499,6 +499,7 @@ async fn an_agent_kept_awake_never_sleeps_until_that_is_lifted() {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: None,
         },
@@ -730,6 +731,7 @@ async fn a_restart_that_waits_for_scheduled_tasks_leaves_a_chat_with_its_own_cro
             wake_after_stop: true,
             scheduled_work_holds,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
         };
     let unheld = agent_runtime_transition_apply::deferred::hibernate(
@@ -923,6 +925,7 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
             wake_after_stop: false,
             scheduled_work_holds: false,
             stop_background_work: false,
+            stop_processes: Vec::new(),
             ended_conversation: None,
             expected_idle: None,
         },

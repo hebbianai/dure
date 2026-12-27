@@ -276,6 +276,11 @@ pub(super) async fn projected(
 /// says them (#2961). It only reads: it asks for no change, so it never ends
 /// work and never starts an Agent. Without a reason nothing it can name holds
 /// the change: none waits, the Agent rests or has ended, or can't be read.
+///
+/// Where a restart may end the background work of a terminal Agent now,
+/// `backgroundProcesses` names the processes such a restart stops when it
+/// carries them back as `stopProcesses` (#4681), also where no change waits.
+/// It is left out when there are none, or they can't be told.
 pub(crate) async fn holding(
     state: &ServiceState,
     body: AgentRuntimeInspectBodyV1,
@@ -291,6 +296,18 @@ pub(crate) async fn holding(
         )
     };
     let now = clock_at_least(0)?;
+    let terminal = match &observed {
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+            selection,
+            authority,
+        } => match &**authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                Some((selection.clone(), authority.clone()))
+            }
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+        },
+        _ => None,
+    };
     // The session is asked without the lock: a try at its Agent's rest
     // finds the lock free.
     let refusal = match (change, observed) {
@@ -305,7 +322,19 @@ pub(crate) async fn holding(
     };
     let mut answer =
         serde_json::json!({ "schemaVersion": AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 });
-    if let Some(refusal) = refusal.filter(|refusal| waits_on(refusal_reason(refusal))) {
+    let refusal = refusal.filter(|refusal| waits_on(refusal_reason(refusal)));
+    let ends_no_work = refusal
+        .as_ref()
+        .is_some_and(|refusal| refusal_reason(refusal) != AgentBusyReason::BackgroundWork.code());
+    if let Some((source, authority)) = terminal.filter(|_| !ends_no_work) {
+        let named = background_processes(state, &source, &authority).await;
+        if !named.is_empty()
+            && let Ok(named) = serde_json::to_value(named)
+        {
+            answer["backgroundProcesses"] = named;
+        }
+    }
+    if let Some(refusal) = refusal {
         answer["reasonCode"] = refusal_reason(&refusal).into();
         if let Some(work) = refusal
             .details
@@ -316,6 +345,23 @@ pub(crate) async fn holding(
         }
     }
     Ok(answer)
+}
+
+/// The processes a restart of `source` that ends its background work would
+/// stop, while it would be admitted (`stopBackgroundWork`).
+async fn background_processes(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+) -> Vec<left_work::NamedProcessV1> {
+    let Ok(inspection) = inspect_native_source(state, source, authority).await else {
+        return Vec::new();
+    };
+    let admitted = inspection.is_stop_boundary() || inspection.is_settled_with_background_work();
+    match inspection.live_provider_process().filter(|_| admitted) {
+        Some(provider) => left_work::named(state, provider).await,
+        None => Vec::new(),
+    }
 }
 
 /// The busy refusal `change` would get from `source` now, if any.

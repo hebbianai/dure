@@ -28,7 +28,10 @@ import {
 	waitsForBackgroundWorkOrAsked,
 } from "@/lib/agents/agentUpdate";
 import { backendSupportsStopBackgroundWork } from "@/lib/agents/agentUpdateAutomatic";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import {
+	agentBackgroundProcesses,
+	agentUpdateBackend,
+} from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
 	askAgentsToFinish,
@@ -44,6 +47,7 @@ import {
 import {
 	agentUpdateRowText,
 	agentUpdateStatusText,
+	stopBackgroundConfirmText,
 } from "@/lib/agents/agentUpdateText";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
@@ -51,6 +55,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { closeSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import type { BackgroundProcessV1 } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 function AgentUpdateListRow({
 	row,
@@ -76,17 +81,35 @@ function AgentUpdateListRow({
 	// on Update agents does, and carry them over.
 	const scheduled =
 		row.state.kind === "waiting" && row.state.reason === "scheduled_tasks";
-	const [confirmStopBackground, setConfirmStopBackground] = useState(false);
+	// "Restart anyway" first reads which processes it stops, and then asks with
+	// their names: the person agrees to that list and no other.
+	const [stopBackground, setStopBackground] = useState<
+		"reading" | readonly BackgroundProcessV1[] | null
+	>(null);
+	const reading = useRef(0);
+	const askStopBackground = async () => {
+		const read = ++reading.current;
+		setStopBackground("reading");
+		const processes = await agentBackgroundProcesses(row.agentId);
+		if (reading.current === read) setStopBackground(processes);
+	};
+	const dropStopBackground = () => {
+		reading.current += 1;
+		setStopBackground(null);
+	};
 	const server = useServerName(row.hostId);
 	const item = useRef<HTMLLIElement>(null);
 	useEffect(() => {
-		if (!canStopBackground) setConfirmStopBackground(false);
+		if (canStopBackground) return;
+		reading.current += 1;
+		setStopBackground(null);
 	}, [canStopBackground]);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
 		if (stoppedHere) item.current?.scrollIntoView?.({ block: "nearest" });
 	}, [stoppedHere]);
-	const showingConfirm = canStopBackground && confirmStopBackground;
+	const toConfirm =
+		canStopBackground && stopBackground !== "reading" ? stopBackground : null;
 	return (
 		<li
 			ref={item}
@@ -98,7 +121,7 @@ function AgentUpdateListRow({
 			<div
 				className={cn(
 					"flex items-center gap-2",
-					(restart?.action || startable || scheduled || (canStopBackground && !showingConfirm)) &&
+					(restart?.action || startable || scheduled || (canStopBackground && !toConfirm)) &&
 						"pe-2",
 				)}
 			>
@@ -186,22 +209,23 @@ function AgentUpdateListRow({
 						{t("agents.update.updateNow")}
 					</Button>
 				) : null}
-				{canStopBackground && !showingConfirm ? (
+				{canStopBackground && !toConfirm ? (
 					<Button
 						type="button"
 						size="sm"
 						variant="outline"
 						className="shrink-0"
-						onClick={() => setConfirmStopBackground(true)}
+						disabled={stopBackground === "reading"}
+						onClick={() => void askStopBackground()}
 					>
 						{t("agents.update.restartAnyway")}
 					</Button>
 				) : null}
 			</div>
-			{showingConfirm ? (
+			{toConfirm ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
-					<span className="text-xs text-status-warn">
-						{t("agents.update.stopBackgroundConfirm")}
+					<span className="min-w-0 text-xs break-words text-status-warn">
+						{stopBackgroundConfirmText(toConfirm)}
 					</span>
 					<div className="flex items-center gap-1.5">
 						<Button
@@ -209,8 +233,12 @@ function AgentUpdateListRow({
 							size="xs"
 							variant="destructive"
 							onClick={() => {
-								setConfirmStopBackground(false);
-								restartAgentOverBackgroundWork(row, agentUpdateBackend);
+								dropStopBackground();
+								restartAgentOverBackgroundWork(
+									row,
+									agentUpdateBackend,
+									toConfirm,
+								);
 							}}
 						>
 							{t("agents.update.stopAndUpdate")}
@@ -219,7 +247,7 @@ function AgentUpdateListRow({
 							type="button"
 							size="xs"
 							variant="ghost"
-							onClick={() => setConfirmStopBackground(false)}
+							onClick={dropStopBackground}
 						>
 							{t("common.cancel")}
 						</Button>

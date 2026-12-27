@@ -1382,6 +1382,45 @@ describe("Ask to finish", () => {
 		expect(getAgentUpdateRun().rows[0]?.state).toEqual({ kind: "updated" });
 	});
 
+	it("carries the processes the person agreed to lose once, and tells the restarted session what became of them (#4681)", async () => {
+		const notice = " Dure stopped these: 4242 (node).";
+		const agreed = {
+			stopped: [{ processId: 4242, program: "node" }],
+			stillRunning: [],
+			notice,
+		};
+		const backend = fakeBackend({
+			a: [WORKING, { kind: "updated", agreed }],
+		});
+		const list = [{ processId: 4242, startTime: "17", program: "node" }];
+		restartAgentOverBackgroundWork(candidate("a"), backend.deps, list);
+		await settled();
+		expect(backend.deps.update).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				stopBackgroundWork: true,
+				stopProcesses: list,
+			}),
+		);
+		// Refused for a turn that started: no later try carries the list.
+		expect(getAgentUpdateRun().rows[0]?.stopProcesses).toBeUndefined();
+
+		restartAgentOverBackgroundWork(candidate("a"), backend.deps, list);
+		await settled();
+		backend.hosts.a = { session: "session-a2", revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.messages).toEqual([
+			["a", "session-a2", startAgainText("0.2.150", notice)],
+		]);
+		expect(startAgainText("0.2.150", notice)).toMatch(
+			/still need it\. Dure stopped these/,
+		);
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual({
+			kind: "updated",
+			agreed,
+		});
+	});
+
 	it("clears the one-shot stopBackgroundWork flag if the backend refuses for a foreground turn", async () => {
 		const backend = fakeBackend({
 			a: [WORKING, { kind: "updated" }],

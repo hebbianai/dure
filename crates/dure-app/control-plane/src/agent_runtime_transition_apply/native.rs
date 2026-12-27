@@ -132,7 +132,11 @@ pub(super) async fn stop_source(
                     .await?;
             }
         }
-        return finish_source_stop(state, transition, authority).await;
+        let stopped = finish_source_stop(state, transition, authority).await?;
+        // Only now that the old session has ended. This stop waits for no
+        // rest, so the time it takes is taken from none.
+        left_work::stop_agreed(state, operation_id).await;
+        return Ok(stopped);
     }
 
     // The exact inspection has its own query timeout. This budget governs only

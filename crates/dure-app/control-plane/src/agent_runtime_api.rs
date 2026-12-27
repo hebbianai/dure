@@ -208,8 +208,10 @@ pub(super) async fn dispatch(
             }
         }
         "agent_runtime.hibernate" => {
-            let body = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_runtime_hibernate_request_invalid".to_string())?;
+            let body: agent_runtime_transition_apply::deferred::HibernateBodyV1 =
+                serde_json::from_value(request.body.clone())
+                    .map_err(|_| "agent_runtime_hibernate_request_invalid".to_string())?;
+            let asked = body.clone();
             let observation = boxed_operation(|| {
                 agent_runtime_transition_apply::deferred::hibernate(
                     state,
@@ -218,8 +220,21 @@ pub(super) async fn dispatch(
                 )
             })
             .await?;
-            serde_json::to_value(observation)
-                .map_err(|_| "agent_runtime_hibernate_response_invalid".into())
+            let mut answer = serde_json::to_value(observation)
+                .map_err(|_| "agent_runtime_hibernate_response_invalid")?;
+            // Only for a request that carried `stopProcesses`: no other client
+            // is answered a field it doesn't know.
+            let agreed = agent_runtime_transition_apply::deferred::after_agreed(
+                state,
+                &request.request_id,
+                &asked,
+            )
+            .await;
+            if let Some(agreed) = agreed {
+                answer["agreedProcesses"] = serde_json::to_value(agreed)
+                    .map_err(|_| "agent_runtime_hibernate_response_invalid")?;
+            }
+            Ok(answer)
         }
         "agent_runtime.wake" => {
             let body = serde_json::from_value(request.body.clone())

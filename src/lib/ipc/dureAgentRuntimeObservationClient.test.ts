@@ -174,6 +174,50 @@ describe("deferred runtime observation", () => {
 		expect(invokeCommand).toHaveBeenCalledTimes(2);
 	});
 
+	it("reads the processes a restart would stop, and says what became of those it carried (#4681)", async () => {
+		const answer = deferredEnvelope();
+		const process = { processId: 4242, startTime: "17", program: "node" };
+		const agreedProcesses = {
+			stopped: [{ processId: 4242, program: "node" }],
+			stillRunning: [],
+			notice: "told",
+		};
+		const invokeCommand = vi
+			.fn()
+			.mockResolvedValueOnce({
+				...answer,
+				result: { schemaVersion: 1, backgroundProcesses: [process] },
+			})
+			.mockResolvedValueOnce({ ...answer, result: { schemaVersion: 1 } })
+			.mockResolvedValueOnce({
+				...answer,
+				result: { ...answer.result, agreedProcesses },
+			});
+		const client = createDureAgentRuntimeClient({ invokeCommand });
+		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual([
+			process,
+		]);
+		expect(invokeCommand.mock.calls[0]?.[1]).toMatchObject({
+			operation: "agent_runtime.at_rest.inspect",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+		// An older backend answers the same read without them.
+		await expect(client.backgroundProcesses("agent-1")).resolves.toEqual([]);
+		await expect(
+			client.hibernate({
+				agentId: "agent-1",
+				expectedSourceRevision: 1,
+				wakeAfterStop: true,
+				stopBackgroundWork: true,
+				stopProcesses: [process],
+				routeAuthority: answer.routeAuthority,
+			}),
+		).resolves.toMatchObject({ agreedProcesses });
+		expect(invokeCommand.mock.calls[2]?.[1].body.stopProcesses).toEqual([
+			{ processId: 4242, startTime: "17" },
+		]);
+	});
+
 	it("does not turn lost wake response into another mutation", async () => {
 		const invokeCommand = vi
 			.fn()

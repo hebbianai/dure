@@ -25,6 +25,7 @@ import {
   parseRuntimeReclamation,
   parseAgentRuntimeTransitionEnvelope,
   parseAgentRuntimeWaitingEnvelope,
+  parseBackgroundProcesses,
   sameAgentExecutionProfile,
 } from "./contracts/agent-runtime.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
@@ -62,9 +63,9 @@ const HOLD_READ_MS = 10 * 60_000;
 /** Reads what holds the change that waits for an Agent's rest, each time
  * `everyMs` passed since that was last heard: the turn it waited for may have
  * ended and left work running (#2961). A read, which can't apply the change.
- * Resolves to the busy reason and the work behind it, or to nothing, also
- * where a backend can't be asked. A reader for every look (`everyMs` 0) gets
- * the `error` of a backend that has no such read. */
+ * Resolves to the busy reason, the work behind it and the processes a restart
+ * over that work would stop, or to nothing, also where a backend can't be
+ * asked. A reader for every look (`everyMs` 0) gets the `error` of a backend that has no such read. */
 export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, everyMs = HOLD_READ_MS }) => async (backend) => {
   if (now() - heardAt < everyMs) return undefined;
   heardAt = now();
@@ -73,7 +74,9 @@ export const runtimeHoldReader = ({ agentId, requestBackend, now, heardAt, every
     const { result } = await requestBackend({ ...backend.profile, deadlineMs: 10_000 }, { operation: "agent_runtime.at_rest.inspect",
       requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
     if (typeof result?.reasonCode !== "string") return undefined;
-    return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };
+    const backgroundProcesses = parseBackgroundProcesses(result.backgroundProcesses);
+    return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork),
+      ...(backgroundProcesses ? { backgroundProcesses } : {}) };
   } catch (error) {
     // Only a caller that acts on each read needs to hear that there is none.
     const failure = backendRequestFailure(error, backend.profile);
@@ -274,6 +277,8 @@ export async function collectAgentRuntimeCommand({
   atRest,
   wakeAfterStop = false,
   stopBackgroundWork = false,
+  // The processes the person agreed to lose by that restart (#4681).
+  stopProcesses,
   // What a sender wakes a resting terminal agent for (wakeAgentRuntime).
   message,
   requestBackend = performBackendProfileRequest,
@@ -297,7 +302,7 @@ export async function collectAgentRuntimeCommand({
   const stay = expectedJournalRevision !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
-    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop, stopBackgroundWork })
+    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop, stopBackgroundWork, stopProcesses })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
           expectedProviderConversationRef: conversationId, message })
@@ -328,7 +333,7 @@ export async function collectAgentRuntimeCommand({
     (changesLaunch && (action !== "switch" || provider !== undefined || launchSelection !== undefined || model === undefined ||
       invalidLaunchSelection({ model, effort }))) ||
     (atRest !== undefined && (action !== "switch" || onlyIfEnded || stay || expectedRevision === undefined)) ||
-    ((wakeAfterStop || stopBackgroundWork) && action !== "hibernate") ||
+    ((wakeAfterStop || stopBackgroundWork || stopProcesses) && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (shareConversations && action !== "switch") ||

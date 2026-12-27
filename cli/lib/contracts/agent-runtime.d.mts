@@ -295,6 +295,11 @@ export interface RuntimeHibernateIntent {
    * (`agent_runtime.hibernate.wake_after_stop.stop_background.v1`). Only
    * with `wakeAfterStop` and never with `scheduledWorkHolds`. */
   readonly stopBackgroundWork?: boolean;
+  /** The processes the person agreed to lose by that restart, as the backend
+   * named them (`parseBackgroundProcesses`). It stops those of them that it
+   * noted itself right before the stop. Only with `stopBackgroundWork`, and
+   * only to a backend that named them: an older one refuses the field. */
+  readonly stopProcesses?: readonly BackgroundProcessFenceV1[];
   /** Start an agent whose session already ended by itself again, on this
    * conversation or, with `null`, on a new one
    * (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`). The
@@ -310,6 +315,30 @@ export interface RuntimeWakeIntent {
   /** A caller's equality guard, never replacement identity authority. */
   readonly expectedProviderConversationRef?: string;
 }
+
+/** One process, told from a later one with its ID by its start time. */
+export interface BackgroundProcessFenceV1 {
+  readonly processId: number;
+  readonly startTime: string;
+}
+
+/** `program` is the program's name, never its arguments; it may be empty. */
+export interface NamedProcessV1 {
+  readonly processId: number;
+  readonly program: string;
+}
+
+export type BackgroundProcessV1 = BackgroundProcessFenceV1 & NamedProcessV1;
+
+export interface AgreedProcessesV1 {
+  readonly stopped: readonly NamedProcessV1[];
+  readonly stillRunning: readonly NamedProcessV1[];
+  readonly notice: string;
+}
+
+export function parseBackgroundProcesses(value: unknown): readonly BackgroundProcessV1[] | undefined;
+export function parseAgreedProcesses(value: unknown): AgreedProcessesV1 | undefined;
+export function processNames(processes: readonly NamedProcessV1[]): { readonly names: string; readonly more: number };
 
 export function agentRuntimeHibernateBody(
   intent: RuntimeHibernateIntent,

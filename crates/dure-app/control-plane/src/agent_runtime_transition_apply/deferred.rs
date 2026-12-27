@@ -38,6 +38,15 @@ pub(crate) struct HibernateBodyV1 {
     /// when false, so that existing attempt identities stay unchanged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) stop_background_work: bool,
+    /// The processes the person agreed to lose by that restart, exactly as
+    /// `backgroundProcesses` of `agent_runtime.at_rest.inspect` named them
+    /// (#4681). Once the old session has ended, Dure stops those of them that
+    /// it noted itself right before (`left_work`). Only with
+    /// `stop_background_work`. It needs no capability of its own: only a
+    /// backend that answered with that list is sent one. Left out when empty,
+    /// which stops none, so that existing attempt identities stay unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) stop_processes: Vec<left_work::AgreedProcessV1>,
     /// Start an Agent whose session already ended by itself again, on this
     /// conversation or, where its person chose so, on a new one
     /// (`agent_runtime.hibernate.wake_after_stop.ended_conversation.v1`).
@@ -160,6 +169,25 @@ pub(crate) async fn hibernate(
     hibernate_locked(state, attempt_id, body, AgentStartCauseV1::Request).await
 }
 
+/// What became of the processes that the restart `body` asked for under
+/// `attempt_id` was to stop. `None` where it carried no list, or made no stop
+/// of its own that this backend still knows of.
+pub(crate) async fn after_agreed(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: &HibernateBodyV1,
+) -> Option<left_work::AfterStopV1> {
+    if body.stop_processes.is_empty() {
+        return None;
+    }
+    let activation = body.activation();
+    let (_, domain) = HIBERNATION_WAYS
+        .iter()
+        .find(|(way, _)| *way == activation)?;
+    let (operation, _) = runtime_operation_identity(domain, &[attempt_id.as_bytes()]).ok()?;
+    left_work::after_agreed(state, &operation).await
+}
+
 /// [`hibernate`], for a caller that holds the Agent's operation lock from
 /// its own check on: a Chat's move to this build (#2553). `cause` is what
 /// starts the Agent when it wakes after its stop.
@@ -174,6 +202,8 @@ pub(crate) async fn hibernate_locked(
         || (body.wake_after_stop && body.expected_idle.is_some())
         || (body.scheduled_work_holds && !body.wake_after_stop)
         || (body.stop_background_work && (!body.wake_after_stop || body.scheduled_work_holds))
+        || (!body.stop_processes.is_empty() && !body.stop_background_work)
+        || body.stop_processes.len() > left_work::MOST_AGREED
         || body.ended_conversation.as_ref().is_some_and(|ended| {
             !body.wake_after_stop
                 || body.scheduled_work_holds
@@ -317,6 +347,9 @@ pub(crate) async fn hibernate_locked(
     let AdmissionOutcome::Transition(transition, prepared) = admission else {
         return Err("agent_runtime_transition_conflict".into());
     };
+    state
+        .left_work
+        .agree(&transition.intent.operation_id, &body.stop_processes);
     state.agent_runtime_recovery_wake.notify_one();
     // A stop that woke its runtime goes on to start it here, as recovery
     // would after a restart.

@@ -22,7 +22,10 @@ import {
 	SCHEDULED_WORK_HOLDS_CAPABILITY,
 	STOP_BACKGROUND_WORK_CAPABILITY,
 } from "@/lib/agents/agentUpdateAutomatic";
-import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import {
+	agentBackgroundProcesses,
+	agentUpdateBackend,
+} from "@/lib/agents/agentUpdateBackend";
 import {
 	AGENT_UPDATE_RETRY_MS,
 	addAgentUpdate,
@@ -55,6 +58,7 @@ const fake = vi.hoisted(() => ({
 	asks: {} as Record<string, object>,
 }));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
+	agentBackgroundProcesses: vi.fn(async () => []),
 	agentUpdateBackend: {
 		message: vi.fn(async () => "sent" as const),
 		asks: () => ({ ...fake.asks }),
@@ -1404,8 +1408,9 @@ describe("Background progress indicator and restarting over background work", ()
 			name: t("agents.update.restartAnyway"),
 		});
 		fireEvent.click(restartButton);
+		// Its backend names no process, so a script may still run.
 		expect(
-			screen.getByText(t("agents.update.stopBackgroundConfirm")),
+			await screen.findByText(t("agents.update.stopBackgroundConfirm")),
 		).toBeTruthy();
 		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
 
@@ -1425,5 +1430,86 @@ describe("Background progress indicator and restarting over background work", ()
 				screen.getByText(t("agents.update.state.updatedUntold")),
 			).toBeTruthy(),
 		);
+	});
+
+	it("names the processes Restart anyway stops before it asks, and restarts with exactly that list (#4681)", async () => {
+		seed(["Builder"]);
+		const background = {
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		} as const;
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-0": { activity: "working", backgroundWork: true },
+			} as never,
+		});
+		fake.resting = { "agent-0": background };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({
+			kind: "updated",
+			agreed: {
+				stopped: [],
+				stillRunning: [{ processId: 101, program: "node" }],
+				notice: "",
+			},
+		});
+		const processes = Array.from({ length: 10 }, (_, index) => ({
+			processId: 101 + index,
+			startTime: `${index}`,
+			program: "node",
+		}));
+		let answer: (named: typeof processes) => void = () => {};
+		vi.mocked(agentBackgroundProcesses).mockReturnValueOnce(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		useBackendCompatibilityStore.setState({
+			profiles: localBackendProfile([]),
+		});
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		const anyway = { name: t("agents.update.restartAnyway") };
+		fireEvent.click(await screen.findByRole("button", anyway));
+		// Nothing can be agreed to while the names are read.
+		const confirm = { name: t("agents.update.stopAndUpdate") };
+		expect(screen.getByRole("button", anyway)).toHaveProperty("disabled", true);
+		expect(screen.queryByRole("button", confirm)).toBeNull();
+
+		await act(async () => answer(processes));
+		const names = [101, 102, 103, 104, 105, 106, 107, 108]
+			.map((pid) => `${pid} (node)`)
+			.join(", ");
+		expect(
+			screen.getByText(
+				t("agents.update.stopProcessesConfirm", {
+					processes: t("agents.update.moreProcesses", {
+						processes: names,
+						count: 2,
+					}),
+				}),
+			),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.update.stopBackgroundConfirm")),
+		).toBeNull();
+		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole("button", confirm));
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({
+					stopBackgroundWork: true,
+					stopProcesses: processes,
+				}),
+			),
+		);
+		expect(
+			await screen.findByText(
+				t("agents.update.state.stillRuns", { processes: "101 (node)" }),
+			),
+		).toBeTruthy();
 	});
 });

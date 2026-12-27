@@ -420,6 +420,52 @@ export function agentConversationResumeArgs(conversationId, projectionContext, {
       : [])];
 }
 
+/** The most processes a restart is asked to stop. The backend names no more
+ * and refuses a longer list. */
+const MAX_BACKGROUND_PROCESSES = 64;
+const START_TIME = /^\d{1,20}$/;
+/** As the notice to the agent shortens them. */
+const MAX_NAMED_PROCESSES = 8;
+const PROGRAM = /^[\w.+-]{0,32}$/;
+const processId = (value) => Number.isSafeInteger(value) && value > 1 && value <= 0xffff_ffff;
+
+/** The processes a restart that ends an agent's background work stops when it
+ * carries them back (#4681), as `backgroundProcesses` of
+ * `agent_runtime.at_rest.inspect` names them: each with its ID, its start time
+ * and its program's name, never its arguments. Undefined where the backend
+ * names none, as an older one does, and for a list that can't be read whole:
+ * nobody can agree to a part they don't see. */
+export function parseBackgroundProcesses(value) {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
+    value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime) &&
+      typeof one.program === "string" && PROGRAM.test(one.program))
+    ? value.map(({ processId, startTime, program }) => ({ processId, startTime, program })) : undefined;
+}
+
+/** What became of the processes a restart carried, as its answer says it:
+ * those the backend stopped, those that still run although it tried, and what
+ * the restarted agent is to be told. Undefined when the answer has none. */
+export function parseAgreedProcesses(value) {
+  const list = (some) => Array.isArray(some) && some.length <= MAX_BACKGROUND_PROCESSES &&
+    some.every((one) => record(one) && processId(one.processId) && typeof one.program === "string" && PROGRAM.test(one.program));
+  if (!record(value) || !list(value.stopped) || !list(value.stillRunning) || typeof value.notice !== "string") return undefined;
+  const named = (some) => some.map(({ processId, program }) => ({ processId, program }));
+  return { stopped: named(value.stopped), stillRunning: named(value.stillRunning), notice: value.notice };
+}
+
+/** The first processes by ID and program, as "4242 (node), 4243 (zsh)", and
+ * how many `more` there are. */
+export function processNames(processes) {
+  return {
+    names: processes.slice(0, MAX_NAMED_PROCESSES)
+      .map(({ processId, program }) => program ? `${processId} (${program})` : String(processId)).join(", "),
+    more: Math.max(0, processes.length - MAX_NAMED_PROCESSES),
+  };
+}
+
+const validStopProcesses = (value) => Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
+  value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime));
+
 /** Parse destructive lifecycle input once, shared by CLI and desktop. Only
  * explicit journal/source fences are serialized, never observation metadata. */
 export function agentRuntimeHibernateBody({
@@ -428,6 +474,7 @@ export function agentRuntimeHibernateBody({
   wakeAfterStop = false,
   scheduledWorkHolds = false,
   stopBackgroundWork = false,
+  stopProcesses,
   endedConversation,
 }) {
   return isDureDomainIdV1(agentId) && Number.isSafeInteger(expectedSourceRevision) &&
@@ -435,6 +482,7 @@ export function agentRuntimeHibernateBody({
     typeof scheduledWorkHolds === "boolean" && (wakeAfterStop || !scheduledWorkHolds) &&
     typeof stopBackgroundWork === "boolean" &&
     (!stopBackgroundWork || (wakeAfterStop && !scheduledWorkHolds)) &&
+    (stopProcesses === undefined || (stopBackgroundWork && validStopProcesses(stopProcesses))) &&
     (endedConversation === undefined ||
       (wakeAfterStop && !scheduledWorkHolds && !stopBackgroundWork && record(endedConversation) &&
         (endedConversation.id === null ||
@@ -443,6 +491,7 @@ export function agentRuntimeHibernateBody({
     ? { schemaVersion: 1, agentId, expectedSourceRevision, ...(wakeAfterStop ? { wakeAfterStop } : {}),
         ...(scheduledWorkHolds ? { scheduledWorkHolds } : {}),
         ...(stopBackgroundWork ? { stopBackgroundWork } : {}),
+        ...(stopProcesses ? { stopProcesses: stopProcesses.map(({ processId, startTime }) => ({ processId, startTime })) } : {}),
         ...(endedConversation ? { endedConversation: { id: endedConversation.id } } : {}) }
     : undefined;
 }
