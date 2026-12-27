@@ -76,8 +76,8 @@ export function createModelOfferPresses(port: {
     try {
       await port.refresh();
       // The computer answers before its rows say that the model changes.
-      const still = () => port.hubs().some(({ sessions }) =>
-        sessions.some(({ presentation }) =>
+      const still = () => port.hubs().some((hub) =>
+        hub.hubId === hubId && hub.sessions.some(({ presentation }) =>
           presentation?.agentId === agentId && JSON.stringify(presentation.goOnWithModel) === JSON.stringify(offer)));
       if (problem === undefined && still()) await port.refresh();
     } catch {
