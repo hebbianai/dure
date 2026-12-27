@@ -421,6 +421,23 @@ async fn a_file_a_final_response_names_goes_with_it_once() {
 }
 
 #[tokio::test]
+async fn an_answer_that_is_only_files_is_alerted_by_their_names() {
+    let (mut mentioned, dure_home, conversation) = with_a_chart().await;
+    mentioned.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(dure_home.path(), true);
+    let (_subscriber, mut alerts) = mentioned.state.phone_hub.notices.join().unwrap();
+    let asked = post(&mentioned, &conversation, None, "p1", "Make the chart").await;
+    let mut turn = completed(&mentioned, &conversation, vec![asked], "turn-1").await;
+    turn.response = Some("```dure\nfile: chart.txt\n```".into());
+    turn.finished_at_ms = Some(crate::now_ms().unwrap());
+    until_posted(&mentioned, &turn).await;
+    let kept = messages(&mentioned, &conversation).await;
+    assert_eq!(kept[1]["body"], "");
+    assert_eq!(kept[1]["attachments"][0]["name"], "chart.txt");
+    assert_eq!(alerts.try_recv().unwrap().text, "chart.txt");
+}
+
+#[tokio::test]
 async fn an_answer_waits_for_its_files_and_a_notice_only_so_long() {
     use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
     async fn outcome(
