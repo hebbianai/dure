@@ -77,6 +77,17 @@ impl LogField for WaitTimes {
     }
 }
 
+/// The steps of a backend's start and how long each took, in milliseconds.
+pub struct StepTimes(pub Vec<(StartStep, Duration)>);
+impl sealed::Sealed for StepTimes {}
+impl LogField for StepTimes {
+    const MEASURE: bool = true;
+    fn value(&self) -> Value {
+        let named = |(step, took): &(StartStep, Duration)| (step.name().into(), took.value());
+        Value::Object(self.0.iter().map(named).collect())
+    }
+}
+
 /// A number the operating system gave: an exit code, a signal, an `errno`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemCode(pub i32);
@@ -371,10 +382,16 @@ macro_rules! log_codes {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum $set { $($(#[$code_doc])* $code),* }
 
+        impl $set {
+            pub(crate) fn name(self) -> &'static str {
+                match self { $(Self::$code => $name),* }
+            }
+        }
+
         impl sealed::Sealed for $set {}
         impl LogField for $set {
             fn value(&self) -> Value {
-                match self { $(Self::$code => $name.into()),* }
+                self.name().into()
             }
         }
     )*};
@@ -1002,6 +1019,40 @@ impl From<WriteStep> for SettingsStep {
     }
 }
 
+log_codes! {
+    /// A step of a backend's start, in the order they come.
+    StartStep {
+        /// Opening this log and that of slow statements.
+        OpenLogs => "open_logs",
+        /// The backend's own folder and what the last one published there.
+        PrepareFolder => "prepare_folder",
+        /// Hashing the backend's own program and Hmux's.
+        HashPrograms => "hash_programs",
+        /// Taking the locks and the socket of this backend's generation.
+        TakeGeneration => "take_generation",
+        /// Asking the backend this one replaces who it is.
+        IdentifyPrevious => "identify_previous",
+        InspectStore => "inspect_store",
+        /// Creating or upgrading the store, with the copy an upgrade takes.
+        MigrateStore => "migrate_store",
+        ConnectStore => "connect_store",
+        RebuildOperations => "rebuild_operations",
+        RebuildAgentStarts => "rebuild_agent_starts",
+        RebuildPluginChanges => "rebuild_plugin_changes",
+        RebuildPluginTargets => "rebuild_plugin_targets",
+        RebuildPluginOwnership => "rebuild_plugin_ownership",
+        /// Preparing what runs the Chats of each provider.
+        PrepareChats => "prepare_chats",
+        /// Writing what Dure adds to the providers' settings.
+        ProviderIntegrations => "provider_integrations",
+        /// Putting the backend's services together.
+        AssembleServices => "assemble_services",
+        /// This run's record, and those of runs that ended without a word.
+        RecordRun => "record_run",
+        PublishDescriptor => "publish_descriptor",
+    }
+}
+
 log_events! {
     /// This backend panicked at a place in its code. `message` is there only
     /// when it is a text of the program's own.
@@ -1010,6 +1061,31 @@ log_events! {
     /// An earlier backend ended without a word, as after a kill, a crash
     /// below its own code or a power loss. `ran_for` is up to its last sign.
     earlier_backend_lost(ran_for: Duration);
+
+    /// This backend took long from its start until it could answer first:
+    /// `total`, by its `steps`. `unnamed` is what no step accounts for, and
+    /// `schema_from` is none for a new store (#4458).
+    backend_start_slow(
+        total: Duration,
+        slowest: Option<StartStep>,
+        steps: StepTimes,
+        unnamed: Duration,
+        schema_from: Option<Count>,
+        schema_to: Option<Count>,
+    );
+
+    /// A backend's start failed or was stopped in `step`, after `total`,
+    /// before it could answer. Both schemas are none until the store's was
+    /// read (#4458).
+    backend_start_unfinished(
+        step: Option<StartStep>,
+        total: Duration,
+        slowest: Option<StartStep>,
+        steps: StepTimes,
+        unnamed: Duration,
+        schema_from: Option<Count>,
+        schema_to: Option<Count>,
+    );
 
     /// A Claude Chat helper is gone that should still run.
     chat_helper_gone(stage: HelperStage, end: HelperEnd, code: Option<SystemCode>);
@@ -1298,227 +1374,4 @@ log_events! {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Compiles only while none of these is a [`LogField`]: with one, `probe`
-    /// would be there twice, and the call could not choose. A new type made
-    /// for text would pass, so the seal and a review of this file stay the
-    /// guard against that.
-    #[test]
-    fn the_types_text_usually_comes_in_are_no_fields() {
-        trait OnlyOnce<Which> {
-            fn probe() {}
-        }
-        struct AsField;
-        impl<T: ?Sized> OnlyOnce<()> for T {}
-        impl<T: ?Sized + LogField> OnlyOnce<AsField> for T {}
-
-        macro_rules! not_a_field {
-            ($($kind:ty),* $(,)?) => { $(<$kind as OnlyOnce<_>>::probe();)* };
-        }
-        not_a_field!(
-            str,
-            &'static str,
-            String,
-            Box<str>,
-            std::borrow::Cow<'static, str>,
-            std::path::Path,
-            std::path::PathBuf,
-            std::ffi::OsString,
-            [u8],
-            Vec<u8>,
-            char,
-            std::io::Error,
-            Value,
-            std::panic::Location<'static>,
-            crate::ControlPlaneError,
-        );
-    }
-
-    #[test]
-    fn only_an_id_of_dures_own_shape_is_a_generation() {
-        let digits = "0123456789abcdef0123456789abcdef";
-        assert!(Generation::of(&format!("local-v1-{digits}")).is_some());
-        for other in [
-            digits.to_string(),
-            format!("local-v1-{digits}0"),
-            format!("local-v1-{}", digits.to_uppercase()),
-            "local-v1-a-token-someone-passed".into(),
-            "sk-0123456789abcdef0123456789abcdef".into(),
-        ] {
-            assert!(Generation::of(&other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    fn only_ids_of_dures_own_shape_are_an_agent_or_a_runtime() {
-        let digits = "0123456789abcdef0123456789abcdef";
-        assert!(AgentRef::of(&format!("agent-{digits}")).is_some());
-        assert!(RuntimeRef::of(&format!("codex-runtime-{}", &digits[..24])).is_some());
-        assert!(RuntimeRef::of(&format!("opencode-runtime-{}", &digits[..24])).is_some());
-        for other in [
-            format!("agent-{}", digits.to_uppercase()),
-            format!("agent-{digits}0"),
-            "agent-my-secret-name".into(),
-            digits.to_string(),
-        ] {
-            assert!(AgentRef::of(&other).is_none(), "{other}");
-        }
-        for other in [
-            format!("codex-runtime-{digits}"),
-            format!("someone-runtime-{}", &digits[..24]),
-            format!("codex-runtime-{}", &digits.to_uppercase()[..24]),
-            "codex-runtime-/home/someone/.ssh".into(),
-        ] {
-            assert!(RuntimeRef::of(&other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    fn each_kind_of_id_takes_the_shapes_dure_gives_it_and_never_a_key() {
-        let hex = |length: usize| "0123456789abcdef".repeat(4)[..length].to_string();
-        let agent = |id: &str| AgentId::of(&dure_app::AgentIdV1::new(id).unwrap());
-        let conversation =
-            |id: &str| ConversationId::of(&dure_app::AgentInteractionSessionIdV1::new(id).unwrap());
-        let change = |id: &str| ChangeId::of(&dure_app::OperationIdV1::new(id).unwrap());
-        for id in [
-            format!("agent-{}", hex(32)),
-            "agent-V1StGXR8".into(),
-            format!("agent-workflow-{}", hex(64)),
-        ] {
-            assert_eq!(agent(&id).unwrap().value(), id);
-        }
-        for provider in ["claude", "codex", "opencode", "pi"] {
-            let id = format!("{provider}-chat-{}", hex(24));
-            assert_eq!(conversation(&id).unwrap().value(), id);
-        }
-        let id = format!("runtime-transition-{}", hex(64));
-        assert_eq!(change(&id).unwrap().value(), id);
-
-        for other in [
-            // A capability has a word and hexadecimal digits as well.
-            format!("capability-interaction-{}", hex(48)),
-            format!("capability-worker-wake-{}", hex(64)),
-            hex(32),
-            hex(64),
-            "jane".into(),
-            format!("agent-jane-{}", hex(32)),
-            format!("agent-{}", hex(48)),
-            format!("agent-{}", hex(32).to_uppercase()),
-            format!("jane-chat-{}", hex(24)),
-            format!("codex-chat-{}", hex(48)),
-            format!("runtime-transition-jane-{}", hex(64)),
-        ] {
-            assert_eq!(agent(&other), None, "{other}");
-            assert_eq!(conversation(&other), None, "{other}");
-            assert_eq!(change(&other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn a_phones_answer_is_logged_by_ids_alone_and_each_on_its_own() {
-        let hex = "0123456789abcdef".repeat(2);
-        let answered = |phone: &str, session: &str, ask: &str| {
-            phone_answered(
-                PhoneId::of(phone),
-                SessionId::of(session),
-                AskId::of(ask),
-                PhoneAnswerKind::Question,
-                PhoneAnswerOutcome::Written,
-            )
-        };
-        let phone = format!("device_{}", &hex[..16]);
-        for session in [
-            format!("session-{hex}"),
-            format!("session_{hex}"),
-            format!("runtime-native-{hex}"),
-            format!("managed_shell_{hex}"),
-            format!("managed_rehost_{hex}"),
-            "term-4Kvv4TPp".into(),
-            "agent-xiM8m561".into(),
-        ] {
-            let event = answered(&phone, &session, "attention-7");
-            let fields: Vec<_> = event.fields().map(|(_, value)| value.clone()).collect();
-            let said = ["question", "written"];
-            let expected = [phone.as_str(), &session, "attention-7", said[0], said[1]];
-            assert_eq!(fields, expected);
-            assert!(!event.repeats(&answered(&phone, &session, "attention-8")));
-        }
-        let event = answered("Jane's phone", "session-jane", "attention-which database?");
-        for name in ["phone", "session", "ask"] {
-            assert_eq!(event.field(name), Some(&Value::Null), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_reason_has_the_shape_of_a_code() {
-        assert!(Reason::of("agent_queue_store_failed").is_some());
-        for other in [
-            "",
-            "Could not read it",
-            "/home/jane",
-            "jane@example.com",
-            "a-b",
-        ] {
-            assert!(Reason::of(other).is_none(), "{other}");
-        }
-    }
-
-    #[test]
-    fn a_refusal_of_the_system_is_its_number_alone() {
-        let refused = std::io::Error::from_raw_os_error(libc::ENOSPC);
-        assert_eq!(refused.system_code(), Some(SystemCode(libc::ENOSPC)));
-        let within = crate::ControlPlaneError::from(refused);
-        assert_eq!(within.system_code(), Some(SystemCode(libc::ENOSPC)));
-        let own = std::io::Error::other("/home/jane/secret can't be read");
-        assert_eq!(own.system_code(), None);
-        let said = crate::ControlPlaneError::Message("/home/jane/secret".into());
-        assert_eq!(said.system_code(), None);
-    }
-
-    #[test]
-    fn an_event_that_differs_only_in_what_it_measured_is_the_same_again() {
-        let lost = |seconds| earlier_backend_lost(Duration::from_secs(seconds));
-        assert!(lost(1).repeats(&lost(2)));
-        let gone = |code| {
-            chat_helper_gone(
-                HelperStage::Running,
-                HelperEnd::Exited,
-                Some(SystemCode(code)),
-            )
-        };
-        assert!(gone(1).repeats(&gone(1)));
-        assert!(!gone(1).repeats(&gone(2)));
-        assert!(!gone(1).repeats(&lost(1)));
-    }
-
-    #[test]
-    fn request_deadline_exceeded_logs_known_operation_elapsed_and_fixed_code() {
-        assert_eq!(
-            BackendOperation::of("agent_conversation.deliver_input"),
-            BackendOperation::AgentConversationDeliverInput
-        );
-        assert_eq!(
-            BackendOperation::of("unknown.secret.path"),
-            BackendOperation::Other
-        );
-        let first = request_deadline_exceeded(
-            BackendOperation::AgentConversationDeliverInput,
-            Duration::from_millis(20_005),
-            RequestDeadlineCode::BackendRequestDeadlineExceeded,
-        );
-        let second = request_deadline_exceeded(
-            BackendOperation::AgentConversationDeliverInput,
-            Duration::from_millis(20_500),
-            RequestDeadlineCode::BackendRequestDeadlineExceeded,
-        );
-        assert!(first.repeats(&second));
-        let other_op = request_deadline_exceeded(
-            BackendOperation::AgentConversationRead,
-            Duration::from_millis(20_005),
-            RequestDeadlineCode::BackendRequestDeadlineExceeded,
-        );
-        assert!(!first.repeats(&other_op));
-    }
-}
+mod tests;

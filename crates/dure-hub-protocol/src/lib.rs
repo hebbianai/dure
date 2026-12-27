@@ -33,6 +33,7 @@ pub mod agent_read;
 pub mod agent_remove;
 pub mod agent_setting;
 pub mod allow;
+pub mod attach;
 pub mod background_work;
 pub mod catalog;
 pub mod conversation;

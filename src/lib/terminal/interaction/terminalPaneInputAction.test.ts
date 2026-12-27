@@ -11,6 +11,13 @@ describe("terminal input argument boundary", () => {
 			expect.objectContaining({ text: "  echo '한글'\n", appendEnter: false }),
 		);
 	});
+	it("takes one line where nobody knows how the program reads a paste", async () => {
+		const send = vi.fn(async () => {});
+		const action = terminalPaneInputAction(send, { readsPasteMode: false });
+		expect(await action({ text: "one\ntwo" })).toMatchObject({ outcome: "refused" });
+		expect(send).not.toHaveBeenCalled();
+		expect(await action({ text: "one", appendEnter: true })).toEqual({ outcome: "applied" });
+	});
 	it.each([
 		{ text: "echo ok\u0003" },
 		{ text: "x".repeat(4097) },

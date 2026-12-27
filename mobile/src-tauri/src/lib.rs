@@ -3392,12 +3392,20 @@ async fn attach_hub_session(
             (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
             _ => None,
         };
-        let (transport, interrupt) =
-            hub_client::open_transport(relay, &entry.fingerprint, &entry.token, writable, &box_id)
-                .map_err(|error| CommandError {
-                    code: error.code().to_string(),
-                    message: error.to_string(),
-                })?;
+        let live = app.state::<LiveAttach>();
+        let opened = hub_client::open_transport(
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            writable,
+            &box_id,
+            |interrupt| live.wait_for_outcome(request, interrupt),
+        );
+        live.outcome_read(request);
+        let (transport, interrupt) = opened.map_err(|error| CommandError {
+            code: error.code().to_string(),
+            message: error.to_string(),
+        })?;
         relay::open_relayed_terminal_surface(transport, interrupt, &attaching, access)
             .map_err(CommandError::from)
     })
@@ -3664,6 +3672,7 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3706,6 +3715,7 @@ mod tests {
         };
         let newer = |newest_phone_feature| {
             let ack = HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
                 device_label: "phone".into(),
@@ -3757,6 +3767,7 @@ mod tests {
             (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
+                attach_outcome: false,
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
                 device_id: "device-1".into(),
                 device_label: "phone".into(),
@@ -3787,6 +3798,7 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3812,6 +3824,7 @@ mod tests {
         let catalog: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let ack = || dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3913,6 +3926,7 @@ mod tests {
             agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),
@@ -3989,6 +4003,7 @@ mod tests {
 
     fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
         let ack = dure_hub_protocol::hello::HubHelloAck {
+            attach_outcome: false,
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
             device_id: "device-1".into(),
             device_label: "phone".into(),

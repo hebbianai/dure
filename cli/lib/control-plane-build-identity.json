@@ -185,6 +185,7 @@
       "account_recovery.login_observation.v1",
       "account_recovery.boundary.v1",
       "account_usage.refresh.v1",
+      "account_usage.by_agent.v1",
       "provider_credential_profile.sign_in.v1",
       "provider_credential_profile.clear_name.v1",
       "provider_credential_profile.forget.v1",

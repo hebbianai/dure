@@ -87,49 +87,16 @@ impl WindowsNamedPipeTransport {
             if Instant::now() >= deadline {
                 return Err(TransportError::FirstByteTimeout);
             }
-            // SAFETY: encoded is NUL-terminated and remains live for the call.
-            // The flags request an overlapped local byte stream and allow the
-            // server to identify, but never delegate as, this client token.
-            let raw = unsafe {
-                CreateFileW(
-                    encoded.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    null(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    null_mut(),
-                )
-            };
-            if raw != INVALID_HANDLE_VALUE {
-                // SAFETY: CreateFileW returned one owned live handle.
-                let handle = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
-                let mode = PIPE_READMODE_BYTE;
-                // SAFETY: handle is a connected named-pipe client and mode is
-                // readable for the duration of the call.
-                if unsafe {
-                    SetNamedPipeHandleState(
-                        handle.as_raw_handle().cast(),
-                        &raw const mode,
-                        null(),
-                        null(),
-                    )
-                } == 0
-                {
-                    return Err(io_error(
-                        "set Hmux named pipe to byte mode",
-                        io::Error::last_os_error(),
-                    ));
+            match open_pipe(&encoded) {
+                Ok(handle) => {
+                    return Ok(Self {
+                        shared: PipeShared::new(handle)?,
+                    });
                 }
-                return Ok(Self {
-                    shared: PipeShared::new(handle)?,
-                });
-            }
-            let source = io::Error::last_os_error();
-            if source.raw_os_error()
-                != Some(i32::try_from(ERROR_PIPE_BUSY).expect("Win32 error fits i32"))
-            {
-                return Err(io_error("connect to Hmux Host named pipe", source));
+                Err(source) if !is_pipe_busy(&source) => {
+                    return Err(io_error("connect to Hmux Host named pipe", source));
+                }
+                Err(_) => {}
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -830,14 +797,93 @@ fn accept_outcome(interrupt: &ListenerInterrupt) -> Result<(), TransportError> {
     }
 }
 
+/// Creates one end of the private pipe at `address` for a client to connect
+/// to, for a caller that does its own reading and writing. It is overlapped.
+///
+/// This account owns the pipe, also when the process runs as administrator,
+/// and only it and the system may open it, and none of its sandboxed programs
+/// (low integrity). A client on another computer is refused. With `first` the
+/// name must be free; without, this adds an end to the pipe that is there,
+/// whose access list stays as its first end set it.
+///
+/// # Errors
+/// When the name is taken, or the pipe can't be created.
+pub fn create_server_end(address: &Path, first: bool) -> io::Result<OwnedHandle> {
+    let encoded = encode_local_pipe_address(address).map_err(into_io)?;
+    create_pipe_instance(&encoded, first).map_err(into_io)
+}
+
+/// Connects once to the pipe at `address`: overlapped, and letting the other
+/// end see who this is, never act as it. Who holds the other end is not
+/// checked: see
+/// [`verify_named_pipe_server_same_user`](crate::local_peer_identity::verify_named_pipe_server_same_user).
+///
+/// # Errors
+/// `NotFound` when nothing serves the name; one that [`is_pipe_busy`] knows
+/// when every end is taken for the moment.
+pub fn open_client_end(address: &Path) -> io::Result<OwnedHandle> {
+    open_pipe(&encode_local_pipe_address(address).map_err(into_io)?)
+}
+
+/// Every end of the pipe is taken, and the server makes another soon.
+#[must_use]
+pub fn is_pipe_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(i32::try_from(ERROR_PIPE_BUSY).expect("Win32 error fits i32"))
+}
+
+fn into_io(error: TransportError) -> io::Error {
+    match error {
+        TransportError::Io { source, .. } => source,
+        other => io::Error::other(other),
+    }
+}
+
+fn open_pipe(encoded: &[u16]) -> io::Result<OwnedHandle> {
+    // SAFETY: encoded is NUL-terminated and remains live for the call. The
+    // flags request an overlapped local byte stream and allow the server to
+    // identify, but never delegate as, this client token.
+    let raw = unsafe {
+        CreateFileW(
+            encoded.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreateFileW returned one owned live handle.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw.cast()) };
+    let mode = PIPE_READMODE_BYTE;
+    // SAFETY: handle is a connected named-pipe client and mode is readable for
+    // the duration of the call.
+    if unsafe {
+        SetNamedPipeHandleState(
+            handle.as_raw_handle().cast(),
+            &raw const mode,
+            null(),
+            null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(handle)
+}
+
 fn create_pipe_instance(
     encoded_address: &[u16],
     first: bool,
 ) -> Result<OwnedHandle, TransportError> {
-    let descriptor = PrivateSecurityDescriptor::new().map_err(|error| TransportError::Io {
-        operation: "create private Hmux named-pipe security descriptor",
-        source: error.into_io(),
-    })?;
+    let descriptor =
+        PrivateSecurityDescriptor::for_pipes().map_err(|error| TransportError::Io {
+            operation: "create private Hmux named-pipe security descriptor",
+            source: error.into_io(),
+        })?;
     let attributes = descriptor.attributes();
     let first_flag = if first {
         FILE_FLAG_FIRST_PIPE_INSTANCE
@@ -924,6 +970,8 @@ fn io_error(operation: &'static str, source: io::Error) -> TransportError {
     TransportError::Io { operation, source }
 }
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
