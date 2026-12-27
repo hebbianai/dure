@@ -225,7 +225,7 @@ mod tests {
             format!("{wake}\nOne more thing"),
             format!("{PREFIX}unfinished\n\n{wake}"),
         ] {
-            assert_eq!(InboxWake::joined(&input), [first.clone()]);
+            assert_eq!(InboxWake::joined(&input), std::slice::from_ref(&first));
             assert_eq!(InboxWake::read(&input), None);
         }
         assert_eq!(

@@ -827,10 +827,11 @@ pub(crate) async fn flush_session_wakes(
         return;
     };
     let queued = eligible_wakes(state, queued).await;
-    let due = queued
+    let due: Vec<_> = queued
         .iter()
         .filter(|entry| sessions.contains(&SessionWatchKey::of_session(&entry.session)))
-        .filter(|entry| !checking_at_rest(entry, now));
+        .filter(|entry| !checking_at_rest(entry, now))
+        .collect();
     retry_round(state, now, attempted, due).await;
 }
 
@@ -881,11 +882,11 @@ pub(crate) async fn retry_queued_wakes(
 /// An exact exit leaves every receipt on that generation waiting for the
 /// next session move. Remember the interval, but reserve the eight attempts
 /// for other sessions. An unreachable Host alone never proves exit.
-async fn retry_round<'a>(
+async fn retry_round(
     state: &ServiceState,
     now: i64,
     attempted: &mut HashMap<String, i64>,
-    due: impl IntoIterator<Item = &'a QueuedOrchestrationWakeV1>,
+    due: Vec<&QueuedOrchestrationWakeV1>,
 ) {
     let mut exited = BTreeSet::new();
     let mut remaining = WAKE_RETRY_ATTEMPTS_PER_TICK;
