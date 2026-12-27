@@ -5,6 +5,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -436,6 +437,11 @@ where
     claude_code_version: Option<String>,
     launch_failures: LaunchFailures,
 }
+
+/// What starts, attaches or opens a runtime. It is boxed so that a program that
+/// awaits it does not compile the whole start again.
+pub type ClaudeStructuredRuntimeFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, ClaudeStructuredRuntimeErrorV1>> + Send + 'a>>;
 
 impl<S> ClaudeStructuredRuntimeManager<S>
 where
@@ -1177,25 +1183,27 @@ where
         })
     }
 
-    pub async fn launch(
+    pub fn launch(
         &self,
         request: ClaudeStructuredLaunchRequestV1,
-    ) -> Result<ClaudeStructuredLaunchReceiptV1, ClaudeStructuredRuntimeErrorV1> {
-        let context = self
-            .runtime_context(&request.interaction_session_id)
-            .await?
-            .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
-        let launch_options = self
-            .committed_launch_options(&context)
-            .await?
-            .unwrap_or_default();
-        self.launch_context(
-            context,
-            launch_options,
-            LaunchCredential::Found(AccountLookup::Bound),
-        )
-        .await
-        .map_err(|failure| failure.error)
+    ) -> ClaudeStructuredRuntimeFuture<'_, ClaudeStructuredLaunchReceiptV1> {
+        Box::pin(async move {
+            let context = self
+                .runtime_context(&request.interaction_session_id)
+                .await?
+                .ok_or(ClaudeStructuredRuntimeErrorV1::RequestInvalid)?;
+            let launch_options = self
+                .committed_launch_options(&context)
+                .await?
+                .unwrap_or_default();
+            self.launch_context(
+                context,
+                launch_options,
+                LaunchCredential::Found(AccountLookup::Bound),
+            )
+            .await
+            .map_err(|failure| failure.error)
+        })
     }
 
     async fn launch_with_options(
@@ -1509,14 +1517,16 @@ where
     /// conversation. A live relay keeps its exact runtime generation; a relay
     /// proven dead is replaced through the same launch journal while preserving
     /// the logical interaction and provider conversation.
-    pub async fn attach_existing(
-        &self,
-        selection: &AgentRuntimeSelectionV1,
-        binding: &AgentInteractionBindingV1,
-    ) -> Result<AgentInteractionBindingV1, ClaudeStructuredRuntimeErrorV1> {
-        self.attach_existing_with_detail(selection, binding)
-            .await
-            .map_err(|failure| failure.error)
+    pub fn attach_existing<'a>(
+        &'a self,
+        selection: &'a AgentRuntimeSelectionV1,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> ClaudeStructuredRuntimeFuture<'a, AgentInteractionBindingV1> {
+        Box::pin(async move {
+            self.attach_existing_with_detail(selection, binding)
+                .await
+                .map_err(|failure| failure.error)
+        })
     }
 
     /// `attach_existing`, keeping what an unavailable account lacked so the
@@ -1791,13 +1801,15 @@ where
         Ok(replacement)
     }
 
-    pub async fn open(
+    pub fn open(
         &self,
         request: ClaudeStructuredOpenRequestV1,
-    ) -> Result<ClaudeStructuredOpenReceiptV1, ClaudeStructuredRuntimeErrorV1> {
-        self.open_with_detail(request)
-            .await
-            .map_err(|failure| failure.error)
+    ) -> ClaudeStructuredRuntimeFuture<'_, ClaudeStructuredOpenReceiptV1> {
+        Box::pin(async move {
+            self.open_with_detail(request)
+                .await
+                .map_err(|failure| failure.error)
+        })
     }
 
     /// `open`, keeping the failing layer's evidence for the spawn receipt.

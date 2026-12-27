@@ -20,7 +20,9 @@ use super::personal_route::mention_ids;
 
 #[cfg(test)]
 tokio::task_local! {
-    pub(crate) static BEFORE_ALERT: std::time::Duration;
+    /// A notice's read limit in a test, which passes once the answer is stored
+    /// and not when a busy machine reads slowly.
+    pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
 /// How the person's words are answered, as the agent that received them or
@@ -176,6 +178,8 @@ pub(super) async fn finish_with_read_limit(
         waiting: true,
         ..Finished::default()
     };
+    #[cfg(test)]
+    let limit = limit.map(|limit| LIMIT_PASSED_AFTER_STORING.try_get().unwrap_or(limit));
     let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
     // Receipt can be proven even while a first turn is still running.
     let initial = held_start(state, agent, &deliveries, may_have_finished, deadline).await?;
@@ -600,8 +604,10 @@ pub(crate) async fn conclude(
         _ => return Err(unavailable("reply_post_failed")),
     };
     #[cfg(test)]
-    if let Ok(delay) = BEFORE_ALERT.try_with(|delay| *delay) {
-        tokio::time::sleep(delay).await;
+    if let Ok(limit) = LIMIT_PASSED_AFTER_STORING.try_get() {
+        tokio::time::pause();
+        tokio::time::advance(limit).await;
+        tokio::time::resume();
     }
     state
         .phone_hub
