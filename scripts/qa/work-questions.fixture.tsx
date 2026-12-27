@@ -3,7 +3,8 @@
 // `?scene=` picks what shows: `one` (the default) is one question, `three`
 // three with one that takes several choices and own words, `sent` its answers
 // once the Host took them, `not-taken` the same question still open 5 seconds
-// later, and `answered` a question that was answered elsewhere.
+// later, `answered` a question that was answered elsewhere, and `kept` one whose
+// Host takes no answers any more, with what the person gave.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
