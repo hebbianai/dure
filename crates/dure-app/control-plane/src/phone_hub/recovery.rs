@@ -3,7 +3,8 @@
 //! #1246 S4): where it moves an expired sign-in, and when the same account
 //! continues an agent after its usage limit resets. Beside them, since when an
 //! agent rests (#3928), as `agent_runtime.resting.list` says, and whose request
-//! is still its lead's to answer (`lead_wait.rs`). All are the backend's
+//! is still its lead's to answer (`lead_wait.rs`), and when the limit a chat
+//! agent stopped at resets (`chat_limits.rs`). All are the backend's
 //! records, not a Host's reading, read from the store as the recovery API
 //! lists them (`provider_recovery_api.rs`). The alert watch reads a
 //! sign-out's move from the same record, by the same rule and from the same
@@ -30,11 +31,16 @@ impl AgentRecovery for BackendChats {
         let read = async {
             let resting = tokio::time::timeout(within / 2, resting_sessions(&backend.store));
             let leads = wait_for_leads(&backend, within / 2);
-            let recovery = recovery(&backend.store, super::alerts::now_ms());
-            let (recovery, resting, leads) = tokio::join!(recovery, resting, leads);
+            let now_ms = super::alerts::now_ms();
+            let recovery = recovery(&backend.store, now_ms);
+            let limits =
+                crate::chat_limits::resets(&backend, i64::try_from(now_ms).unwrap_or(i64::MAX));
+            let limits = tokio::time::timeout(within / 2, limits);
+            let (recovery, resting, leads, limits) = tokio::join!(recovery, resting, leads, limits);
             Recovery {
                 resting_sessions: resting.unwrap_or_default(),
                 wait_for_leads: leads,
+                limit_resets_at_ms: limits.unwrap_or_default(),
                 ..recovery
             }
         };

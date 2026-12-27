@@ -2260,4 +2260,4 @@ fn clock_ms() -> Result<i64, String> {
 
 #[cfg(test)]
 #[path = "agent_spawn_apply_tests.rs"]
-mod tests;
+pub(crate) mod tests;
