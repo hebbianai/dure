@@ -21,7 +21,11 @@ import {
 	useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+	type RestingAfterFailure,
+} from "@/lib/agents/agentStateModel";
 import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/dureAccountRecovery";
 import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
@@ -80,7 +84,7 @@ export function endedOnError(
 	previous: Readonly<Record<string, AgentDisplayState>>,
 	next: Readonly<Record<string, AgentDisplayState>>,
 ): boolean {
-	return previous !== next && Object.keys(next).some((id) => next[id] === "exited" && previous[id] === "error");
+	return previous !== next && Object.keys(next).some((id) => next[id] === "exited" && isFailedDisplayState(previous[id]));
 }
 
 export interface AgentRecoveryWaitRuntimeDependencies {
@@ -188,7 +192,7 @@ export function mergeRecoveryWaits(
 	const faults: Record<string, RecoveryFault> = {};
 	const faultsOver: Record<string, RecoveryFaultOver | null> = {};
 	const restingSince: Record<string, number> = {};
-	const restingAfterFailure: Record<string, true> = {};
+	const restingAfterFailure: Record<string, RestingAfterFailure> = {};
 	for (const [agentId, profileId] of agentProfiles(state)) {
 		const report = reported.get(profileId);
 		// A backend that keeps failing reports nothing.
@@ -199,7 +203,8 @@ export function mergeRecoveryWaits(
 		}
 		const since = report.lists.resting?.since[agentId];
 		if (since !== undefined) restingSince[agentId] = since;
-		if (report.lists.resting?.afterFailure[agentId]) restingAfterFailure[agentId] = true;
+		const failed = report.lists.resting?.afterFailure[agentId];
+		if (failed) restingAfterFailure[agentId] = failed;
 		const wait = report.lists.waits.find((entry) => entry.agentId === agentId);
 		if (wait) facts.waits[agentId] = wait.resumeAtMs;
 		const fault = report.lists.faults?.find((entry) => entry.agentId === agentId);

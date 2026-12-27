@@ -236,7 +236,12 @@ function glyphStateOf(
 	if (waits) {
 		const waitingAgent = agents.find((agent) => agent.waits);
 		const state = waitingAgent?.displayState;
-		if (state === "blocked" || state === "input" || state === "signedOut") {
+		if (
+			state === "blocked" ||
+			state === "input" ||
+			state === "signedOut" ||
+			state === "limit"
+		) {
 			return state;
 		}
 		// Orange corner dot for any message or question that waits for the person.
