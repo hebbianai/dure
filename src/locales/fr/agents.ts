@@ -861,7 +861,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.folderChanged": "Le dossier a changé après la question de Dure : rien n'a été approuvé. Vérifiez le dossier, puis répondez à nouveau.",
 	"agents.earlierProjects.title.one": "Faire confiance à ce projet sur {server} ?",
 	"agents.earlierProjects.title.other": "Faire confiance à ces {count} projets sur {server} ?",
-	"agents.earlierProjects.effect": "Vous les avez ajoutés à Dure auparavant. Les agents sur {server} pourront lire, modifier et exécuter le contenu des projets cochés et de leurs worktrees sans vous demander d'abord. Vous pouvez revenir sur ce choix dans les Réglages.",
+	"agents.earlierProjects.effect": "Ces projets étaient déjà dans Dure. Les agents sur {server} pourront lire, modifier et exécuter le contenu des projets cochés et de leurs worktrees sans vous demander d'abord. Vous pouvez revenir sur ce choix dans {settings}.",
 	"agents.earlierProjects.trustSome": "Faire confiance à {count}",
 	"agents.earlierProjects.failed": "Dure n'a pas pu finir d'enregistrer votre réponse sur {server}. Si la carte est toujours là, répondez à nouveau.",
 	"agents.earlierProjects.lateAnswer": "Votre réponse a mis trop de temps à atteindre {server}, ou l'horloge de cet ordinateur est décalée de plus de 5 minutes. Vérifiez l'horloge, puis répondez à nouveau.",

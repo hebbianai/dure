@@ -861,7 +861,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.folderChanged": "Dure 询问之后文件夹发生了变化，因此没有信任任何内容。请检查该文件夹，然后重新回答。",
 	"agents.earlierProjects.title.one": "信任 {server} 上的此项目吗？",
 	"agents.earlierProjects.title.other": "信任 {server} 上的这 {count} 个项目吗？",
-	"agents.earlierProjects.effect": "这是你之前添加到 Dure 的项目。信任后，{server} 上的智能体无需先询问你，即可读取、更改和运行所选项目及其工作树中的内容。你可以在设置中撤销。",
+	"agents.earlierProjects.effect": "这些项目之前就在 Dure 中。信任后，{server} 上的智能体无需先询问你，即可读取、更改和运行所选项目及其工作树中的内容。你可以在{settings}中撤销。",
 	"agents.earlierProjects.trustSome": "信任 {count} 个",
 	"agents.earlierProjects.failed": "Dure 未能在 {server} 上完整记录你的回答。如果卡片仍在，请重新回答。",
 	"agents.earlierProjects.lateAnswer": "你的回答过了太久才到达 {server}，或者这台电脑的时钟偏差超过 5 分钟。请检查时钟，然后重新回答。",

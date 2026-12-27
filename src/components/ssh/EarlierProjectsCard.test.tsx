@@ -14,6 +14,7 @@ const ipc = vi.hoisted(() => ({
 	read: vi.fn(),
 	trust: vi.fn(),
 	settle: vi.fn(),
+	questions: vi.fn(),
 	toast: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
@@ -21,6 +22,7 @@ vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 	readServerProjectTrust: ipc.read,
 	trustServerProjects: ipc.trust,
 	settleFolderQuestion: ipc.settle,
+	readFolderQuestions: ipc.questions,
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/dureBackendProfiles")>()),
@@ -42,17 +44,16 @@ const project = (name: string, sshHostId?: string): Project => ({
 	...(sshHostId ? { sshHostId } : {}),
 });
 const onRecord = (asked: string[], trusted: string[] = []): ServerProjectTrust => ({
-	asked: asked.map((name) => `/srv/${name}`),
+	asked: new Map(asked.map((name) => [`/srv/${name}`, `/srv/${name}`])),
 	trusted: trusted.map((name) => `/srv/${name}`),
 });
 
-function Corner({ questions = [], hidden = false }: { questions?: FolderQuestion[]; hidden?: boolean }) {
+function Corner({ hidden = false }: { hidden?: boolean }) {
 	const { waiting, answered, read } = useEarlierProjects(true);
 	return (
 		<EarlierProjectsCorner
 			waiting={waiting}
 			hidden={hidden}
-			questions={questions}
 			onAnswered={answered}
 			onFailed={read}
 		/>
@@ -100,6 +101,7 @@ beforeEach(() => {
 	});
 	ipc.read.mockResolvedValue(onRecord(["cedar", "maple"], ["oak"]));
 	ipc.trust.mockResolvedValue(undefined);
+	ipc.questions.mockResolvedValue([]);
 });
 afterEach(() => {
 	cleanup();
@@ -138,6 +140,85 @@ it("trusts only the projects the person leaves checked, and doesn't ask again", 
 	await connect(SERVER);
 	expect(card()).toBeNull();
 	expect(ipc.read).toHaveBeenCalledTimes(1);
+});
+
+it("keeps what the person left out while the card is away", async () => {
+	const { rerender } = render(<Corner />);
+	await connect(SERVER);
+	fireEvent.click(screen.getAllByRole("checkbox")[0]);
+	const checked = () => screen.getAllByRole<HTMLInputElement>("checkbox").map((box) => box.checked);
+	rerender(<Corner hidden />);
+	expect(card()).toBeNull();
+	rerender(<Corner />);
+	expect(checked()).toEqual([false, true]);
+	await connect();
+	await connect(SERVER);
+	expect(checked()).toEqual([false, true]);
+});
+
+it("takes no second answer while the first is on its way", async () => {
+	let done = () => {};
+	ipc.trust.mockReturnValue(new Promise<void>((resolve) => (done = resolve)));
+	const { rerender } = render(<Corner />);
+	await connect(SERVER);
+	await press(t("agents.folderTrust.trust"));
+	rerender(<Corner hidden />);
+	rerender(<Corner />);
+	await connect();
+	await connect(SERVER);
+	for (const button of screen.getAllByRole<HTMLButtonElement>("button")) expect(button.disabled).toBe(true);
+	// The read of a new connection that the answer overtakes asks nothing.
+	let late = (_: ServerProjectTrust) => {};
+	ipc.read.mockReturnValue(new Promise<ServerProjectTrust>((resolve) => (late = resolve)));
+	await connect();
+	await connect(SERVER);
+	done();
+	await settled();
+	late(onRecord(["cedar", "maple"], ["oak"]));
+	await settled();
+	expect(card()).toBeNull();
+});
+
+it("shows the repository that a worktree's answer trusts, in one row with it", async () => {
+	ipc.read.mockResolvedValue({
+		asked: new Map([
+			["/srv/maple", "/srv/cedar"],
+			["/srv/cedar", "/srv/cedar"],
+			["/srv/oak", "/srv/forest"],
+		]),
+		trusted: [],
+	});
+	render(<Corner />);
+	await connect(SERVER);
+	expect(listed()).toEqual(["cedar/srv/cedar/srv/maple", "oak/srv/forest/srv/oak"]);
+	fireEvent.click(screen.getAllByRole("checkbox")[0]);
+	await press(t("agents.earlierProjects.trustSome", { count: 1 }));
+	expect(ipc.trust.mock.calls).toEqual([[SERVER, ["/srv/oak"], false]]);
+});
+
+it("never asks about a project registered since", async () => {
+	const view = render(<Corner />);
+	await settled();
+	view.unmount();
+	useStore.setState(({ projects }) => ({ projects: [...projects, project("since", "box")] }));
+	render(<Corner />);
+	await connect(SERVER);
+	expect(ipc.read.mock.calls[0][1]).not.toContain("/srv/since");
+});
+
+it("asks again after a link that dropped while the answer was on its way", async () => {
+	let fail = (_: unknown) => {};
+	ipc.trust.mockReturnValueOnce(new Promise<void>((_, reject) => (fail = reject)));
+	render(<Corner />);
+	await connect(SERVER);
+	await press(t("agents.folderTrust.trust"));
+	await connect();
+	fail({ code: "backend_transport_eof", message: "gone" });
+	await settled();
+	expect(ipc.read).toHaveBeenCalledTimes(1);
+	await connect(SERVER);
+	expect(listed()).toHaveLength(2);
+	expect(screen.getByRole<HTMLButtonElement>("button", { name: t("agents.folderTrust.trust") }).disabled).toBe(false);
 });
 
 it("trusts nothing on Don't trust, nor on a press that began while the card was new", async () => {
@@ -190,7 +271,7 @@ it.each([
 });
 
 it("lets the starts go on that wait on that server", async () => {
-	const waits = (operationId: string, server?: string, accountGone = false): FolderQuestion => ({
+	const waits = (operationId: string, accountGone = false): FolderQuestion => ({
 		operationId,
 		folder: "/srv/cedar",
 		provider: "claude",
@@ -200,17 +281,18 @@ it("lets the starts go on that wait on that server", async () => {
 		askedAtMs: 1,
 		accountGone,
 		schedule: null,
-		...(server ? { server } : {}),
+		server: SERVER,
 	});
 	ipc.settle.mockResolvedValue({
 		state: "retry_required",
 		recovery: { error_code: "agent_spawn_waiting_for_folder_trust" },
 	});
-	render(
-		<Corner questions={[waits("one", SERVER), waits("gone", SERVER, true), waits("here"), waits("two", "other")]} />,
-	);
+	// Read once the trust is there: while one waits, its own card has the corner.
+	ipc.questions.mockResolvedValue([waits("one"), waits("gone", true)]);
+	render(<Corner />);
 	await connect(SERVER);
 	await press(t("agents.folderTrust.trust"));
+	expect(ipc.questions.mock.calls).toEqual([[SERVER]]);
 	expect(ipc.settle.mock.calls.map(([question, outcome]) => [question.operationId, outcome])).toEqual([
 		["one", "go_on"],
 	]);
@@ -218,14 +300,14 @@ it("lets the starts go on that wait on that server", async () => {
 	expect(ipc.toast).not.toHaveBeenCalled();
 });
 
-it("asks nothing more once every project there is trusted, and later where the server can't tell", async () => {
+it("asks later about those the server can't tell of, and never about trusted ones", async () => {
 	ipc.read.mockResolvedValue(onRecord([], ["cedar", "maple"]));
 	render(<Corner />);
 	await connect(SERVER);
 	await connect();
 	await connect(SERVER);
-	expect(ipc.read).toHaveBeenCalledTimes(2);
-	ipc.read.mockResolvedValue(onRecord([], ["cedar", "maple", "oak"]));
+	expect(ipc.read.mock.calls[1]).toEqual([SERVER, ["/srv/oak"]]);
+	ipc.read.mockResolvedValue(onRecord([], ["oak"]));
 	await connect();
 	await connect(SERVER);
 	await connect();
@@ -234,9 +316,17 @@ it("asks nothing more once every project there is trusted, and later where the s
 	expect(card()).toBeNull();
 });
 
-it("asks nothing where a server can't be read", async () => {
-	ipc.read.mockRejectedValue({ code: "backend_transport_capability_missing" });
+it("reads again where a read failed, but not a server that can't say", async () => {
+	ipc.read.mockRejectedValueOnce({ code: "backend_transport_timeout" });
 	render(<Corner />);
 	await connect(SERVER);
+	await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+	expect(listed()).toHaveLength(2);
+	expect(ipc.read).toHaveBeenCalledTimes(2);
+	ipc.read.mockReset().mockRejectedValue({ code: "backend_transport_capability_missing" });
+	await connect();
+	await connect(SERVER);
+	await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
 	expect(card()).toBeNull();
+	expect(ipc.read).toHaveBeenCalledTimes(1);
 });

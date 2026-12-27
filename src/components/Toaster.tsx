@@ -263,7 +263,6 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         <EarlierProjectsCorner
           waiting={earlierProjects.waiting}
           hidden={modalOpen || agentWaits || phonesToAllow.phones.length > 0}
-          questions={folderQuestions}
           onAnswered={earlierProjects.answered}
           onFailed={earlierProjects.read}
         />

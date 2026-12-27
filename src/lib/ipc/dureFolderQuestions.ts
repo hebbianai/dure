@@ -207,8 +207,9 @@ export const trustServerProjects = (
 /** What `server` has on record about projects there, by the folders asked about.
  * One it can't tell, or that may never be trusted, is in neither list. */
 export interface ServerProjectTrust {
-	/** A provider there would still ask about these. */
-	readonly asked: readonly string[];
+	/** A provider there would still ask about these, each with the folder that
+	 * trusting it means: a worktree's repository. */
+	readonly asked: ReadonlyMap<string, string>;
 	/** Every provider there trusts these. A server that doesn't say so yet names none. */
 	readonly trusted: readonly string[];
 }
@@ -226,9 +227,14 @@ export async function readServerProjectTrust(
 		{ kind: "complete_selected_snapshot" },
 	);
 	if (result.schemaVersion !== 1 || !Array.isArray(result.projects)) throw invalidResponse();
-	const asked = result.projects.map((entry) => asRecord(entry)?.project);
+	const asked = new Map<string, string>();
+	for (const entry of result.projects) {
+		const { project, folder } = asRecord(entry) ?? {};
+		if (!text(project) || !text(folder)) throw invalidResponse();
+		asked.set(project, folder);
+	}
 	const trusted = Array.isArray(result.trusted) ? result.trusted : [];
-	if (!asked.every(text) || !trusted.every(text)) throw invalidResponse();
+	if (!trusted.every(text)) throw invalidResponse();
 	return { asked, trusted };
 }
 

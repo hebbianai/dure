@@ -862,7 +862,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.folderChanged": "Dure が確認したあとにフォルダーが変わったため、何も信頼していません。フォルダーを確認してから、もう一度答えてください。",
 	"agents.earlierProjects.title.one": "{server} のこのプロジェクトを信頼しますか？",
 	"agents.earlierProjects.title.other": "{server} の {count} 件のプロジェクトを信頼しますか？",
-	"agents.earlierProjects.effect": "以前 Dure に追加したプロジェクトです。信頼すると、{server} のエージェントは、選択したプロジェクトとそのワークツリーの内容を、事前の確認なしに読み取り、変更、実行できます。設定で取り消せます。",
+	"agents.earlierProjects.effect": "すでに Dure にあったプロジェクトです。信頼すると、{server} のエージェントは、選択したプロジェクトとそのワークツリーの内容を、事前の確認なしに読み取り、変更、実行できます。{settings}で取り消せます。",
 	"agents.earlierProjects.trustSome": "{count} 件を信頼する",
 	"agents.earlierProjects.failed": "{server} への回答の記録を完了できませんでした。カードがまだ表示されている場合は、もう一度答えてください。",
 	"agents.earlierProjects.lateAnswer": "回答が {server} に届くまでに時間がかかりすぎたか、このコンピューターの時計が 5 分以上ずれています。時計を確認してから、もう一度答えてください。",

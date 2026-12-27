@@ -862,7 +862,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.folderTrust.folderChanged": "The folder changed after Dure asked you, so nothing was trusted. Check the folder, then answer again.",
 	"agents.earlierProjects.title.one": "Trust this project on {server}?",
 	"agents.earlierProjects.title.other": "Trust these {count} projects on {server}?",
-	"agents.earlierProjects.effect": "You added these to Dure earlier. Agents on {server} can then read, change and run what is in the checked projects and their worktrees without asking you first. You can take this back in Settings.",
+	"agents.earlierProjects.effect": "These projects were already in Dure. Agents on {server} can then read, change and run what is in the checked projects and their worktrees without asking you first. You can take this back in {settings}.",
 	"agents.earlierProjects.trustSome": "Trust {count}",
 	"agents.earlierProjects.failed": "Dure couldn't finish recording your answer on {server}. If the card is still here, answer again.",
 	"agents.earlierProjects.lateAnswer": "Your answer took too long to reach {server}, or this computer's clock is more than 5 minutes off. Check the clock, then answer again.",

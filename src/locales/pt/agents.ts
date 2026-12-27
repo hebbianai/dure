@@ -861,7 +861,7 @@ export const agents: Record<string, string> = {
 	"agents.folderTrust.folderChanged": "A pasta mudou depois que o Dure perguntou, então nada foi marcado como confiável. Confira a pasta e responda de novo.",
 	"agents.earlierProjects.title.one": "Confiar neste projeto em {server}?",
 	"agents.earlierProjects.title.other": "Confiar nestes {count} projetos em {server}?",
-	"agents.earlierProjects.effect": "Você os adicionou ao Dure antes. Os agentes em {server} poderão ler, alterar e executar o que há nos projetos marcados e nas worktrees deles sem perguntar antes. Você pode desfazer isso nos Ajustes.",
+	"agents.earlierProjects.effect": "Estes projetos já estavam no Dure. Os agentes em {server} poderão ler, alterar e executar o que há nos projetos marcados e nas worktrees deles sem perguntar antes. Você pode desfazer isso em {settings}.",
 	"agents.earlierProjects.trustSome": "Confiar em {count}",
 	"agents.earlierProjects.failed": "O Dure não conseguiu terminar de registrar sua resposta em {server}. Se o cartão ainda estiver aqui, responda de novo.",
 	"agents.earlierProjects.lateAnswer": "Sua resposta demorou demais para chegar a {server}, ou o relógio deste computador está com mais de 5 minutos de diferença. Confira o relógio e responda de novo.",

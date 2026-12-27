@@ -246,7 +246,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 
 	// The project stays where the answer isn't taken, and it is said why.
 	const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-	serverTrustMock.mockResolvedValue({ asked: ["/srv/repo"], trusted: [] });
+	serverTrustMock.mockResolvedValue({ asked: new Map([["/srv/repo", "/srv/repo"]]), trusted: [] });
 	for (const [code, reason] of [
 		["folder_trust_other_app", "other_app"],
 		["folder_trust_folder_shared", "shared_folder"],
@@ -272,7 +272,7 @@ it("trusts a folder the person adds on a server there, and no folder an agent wo
 	serverTrustMock.mockRejectedValueOnce(new Error("out of reach"));
 	expect((await host.state.addServerProject("box", "/srv/repo")).untrusted?.reason).toBe("other_app");
 	trustServerProjectsMock.mockRejectedValueOnce(refusal);
-	serverTrustMock.mockResolvedValue({ asked: [], trusted: ["/srv/repo"] });
+	serverTrustMock.mockResolvedValue({ asked: new Map(), trusted: ["/srv/repo"] });
 	expect(await host.state.addServerProject("box", "/srv/repo")).toEqual(trusted);
 	logged.mockRestore();
 

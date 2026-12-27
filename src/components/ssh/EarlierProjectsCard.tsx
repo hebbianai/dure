@@ -1,6 +1,7 @@
 import { FolderKey } from "lucide-react";
 import { Fragment, useId, useState } from "react";
 import { followTrust } from "@/components/agents/FolderQuestionCard";
+import { useServerName } from "@/components/agents/useFolderQuestionNames";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { FilePath } from "@/components/common/FilePath";
 import { KeepWhole } from "@/components/common/KeepWhole";
@@ -9,15 +10,13 @@ import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { folderTrustNames, goOnWhereTrusted } from "@/lib/agents/folderQuestions";
 import { t } from "@/lib/i18n";
-import { type FolderQuestion, trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
+import { trustServerProjects } from "@/lib/ipc/dureFolderQuestions";
 import { asRecord } from "@/lib/payloadGuards";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { goesByOtherApp, phoneServers, unpinnedServerLine } from "@/lib/settings/serverPhones";
+import { goesByOtherApp, unpinnedServerLine } from "@/lib/settings/serverPhones";
 import type { EarlierProjects } from "@/lib/spaces/earlierProjects";
 import { showErrorToast } from "@/lib/toast";
 import { visiblePath } from "@/lib/ui/visibleText";
 import { cn } from "@/lib/utils";
-import { useStore } from "@/store";
 
 function refusalLine(error: unknown, server: string): string {
 	const late = asRecord(error)?.code === "folder_trust_answer_expired";
@@ -27,63 +26,59 @@ function refusalLine(error: unknown, server: string): string {
 	);
 }
 
+/** How far the answer for one server is: the folders left out, whether it is on
+ *  its way, and whether the server went by another computer's app. Kept outside
+ *  the card, which is mounted anew when it comes back to the corner. */
+type AnswerProgress = { leftOut: ReadonlySet<string>; busy: boolean; taken: boolean };
+const UNANSWERED: AnswerProgress = { leftOut: new Set(), busy: false, taken: false };
+
 /** The corner card that asks once, for one server, which of the projects the
  *  person added there before they trust (#4448). As on the card of a waiting
  *  start, it never takes the focus, Don't trust comes before Trust, and a press
- *  that began while the card was new answers nothing.
+ *  that began while the card or its list was new answers nothing.
  *
  *  A server can go by the Dure app on another computer. The card then says so and
  *  offers to replace it, as a question of its own under the same guards. */
 function EarlierProjectsCard({
-	earlier: { server, projects },
-	questions,
+	earlier,
+	progress: { leftOut, busy, taken },
+	onProgress,
 	onAnswered,
 	onFailed,
 }: {
 	earlier: EarlierProjects;
-	/** The starts that wait for the person's answer about a folder. */
-	questions: readonly FolderQuestion[];
-	onAnswered: (server: string) => void;
+	progress: AnswerProgress;
+	onProgress: (next: Partial<AnswerProgress>) => void;
+	onAnswered: (earlier: EarlierProjects) => void;
 	/** What the server recorded of the answer isn't known: it is read again. */
 	onFailed: (server: string) => Promise<void>;
 }) {
-	const hosts = useStore((state) => state.sshHosts);
-	const profiles = useBackendCompatibilityStore((state) => state.profiles);
-	const name =
-		phoneServers(profiles, hosts).find(({ profileId }) => profileId === server)?.name ?? server;
-	const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
-	const [busy, setBusy] = useState(false);
-	const [taken, setTaken] = useState(false);
-	const { answers, pressHandlers } = useHeldAnswers(undefined, taken);
+	const { server, projects } = earlier;
+	const name = useServerName(server) ?? server;
+	const folders = projects.map(({ folder }) => folder);
+	const { answers, pressHandlers } = useHeldAnswers(undefined, [taken, folders]);
 	const titleId = useId();
 	const effectId = useId();
-	const chosen = projects.filter(({ id }) => !leftOut.has(id));
+	const chosen = projects.filter(({ folder }) => !leftOut.has(folder));
 	const count = projects.length;
 	const trust = async (replace: boolean) => {
-		setBusy(true);
+		onProgress({ busy: true });
 		try {
 			await trustServerProjects(
 				server,
-				chosen.map(({ path }) => path),
+				chosen.flatMap(({ paths }) => paths),
 				replace,
 			);
-			onAnswered(server);
-			for (const { question, outcome } of await goOnWhereTrusted(server, questions))
-				followTrust(outcome, {
-					provider: folderTrustNames(question, []).provider,
-					folder: visiblePath(question.folder),
-					agent: question.agentName,
-					profile: server,
-				});
 		} catch (error) {
-			if (goesByOtherApp(error)) return setTaken(true);
+			if (goesByOtherApp(error)) return onProgress({ busy: false, taken: true });
 			console.error("[earlier projects]", server, error);
-			setTaken(false);
 			showErrorToast(refusalLine(error, name));
-			await onFailed(server).catch((cause) => console.error("[earlier projects]", server, cause));
-		} finally {
-			setBusy(false);
+			await onFailed(server);
+			return onProgress({ busy: false, taken: false });
 		}
+		onAnswered(earlier);
+		onProgress(UNANSWERED);
+		await goOn(server);
 	};
 	return (
 		<section
@@ -106,29 +101,31 @@ function EarlierProjectsCard({
 				</h2>
 			</div>
 			<ul className="mt-3 max-h-56 overflow-y-auto rounded-md bg-muted px-2.5 py-1">
-				{projects.map(({ id, name: project, path }) => (
-					<li key={id}>
+				{projects.map(({ folder, name: project, paths }) => (
+					<li key={folder}>
 						<label className="flex items-start gap-2 py-1.5">
 							<input
 								type="checkbox"
 								className="mt-0.5 shrink-0"
-								checked={!leftOut.has(id)}
+								checked={!leftOut.has(folder)}
 								disabled={busy || taken}
-								onChange={({ target: { checked } }) =>
-									setLeftOut((before) => {
-										const after = new Set(before);
-										if (checked) after.delete(id);
-										else after.add(id);
-										return after;
-									})
-								}
+								onChange={({ target: { checked } }) => {
+									const after = new Set(leftOut);
+									if (checked) after.delete(folder);
+									else after.add(folder);
+									onProgress({ leftOut: after });
+								}}
 							/>
 							<span className="min-w-0 flex-1">
 								<span className="block text-sm break-words">{project}</span>
-								<FilePath
-									path={visiblePath(path)}
-									className="text-xs leading-4 text-muted-foreground"
-								/>
+								{[folder, ...paths.filter((path) => path !== folder)].map((path) => (
+									<span key={path} className="block">
+										<FilePath
+											path={visiblePath(path)}
+											className="text-xs leading-4 text-muted-foreground"
+										/>
+									</span>
+								))}
 							</span>
 						</label>
 					</li>
@@ -142,7 +139,10 @@ function EarlierProjectsCard({
 					text={
 						taken
 							? t("settings.mobile.answers.otherAppReplace", { server: name })
-							: t("agents.earlierProjects.effect", { server: name })
+							: t("agents.earlierProjects.effect", {
+									server: name,
+									settings: t("settings.dialog.title"),
+								})
 					}
 					name={name}
 				/>
@@ -157,7 +157,7 @@ function EarlierProjectsCard({
 							variant="outline"
 							disabled={busy}
 							onClick={(click) => {
-								if (answers(click)) setTaken(false);
+								if (answers(click)) onProgress({ taken: false });
 							}}
 						>
 							{t("common.cancel")}
@@ -182,7 +182,7 @@ function EarlierProjectsCard({
 							variant="outline"
 							disabled={busy}
 							onClick={(click) => {
-								if (answers(click)) onAnswered(server);
+								if (answers(click)) onAnswered(earlier);
 							}}
 						>
 							{t("agents.folderTrust.dontTrust")}
@@ -206,6 +206,22 @@ function EarlierProjectsCard({
 	);
 }
 
+/** The starts that began to wait there meanwhile go on where they are trusted now. */
+async function goOn(server: string): Promise<void> {
+	try {
+		for (const { question, outcome } of await goOnWhereTrusted(server))
+			followTrust(outcome, {
+				provider: folderTrustNames(question, []).provider,
+				folder: visiblePath(question.folder),
+				agent: question.agentName,
+				profile: server,
+			});
+	} catch (error) {
+		// Each keeps its own card.
+		console.error("[earlier projects]", server, error);
+	}
+}
+
 /** The corner's card for the first server with such projects, one at a time.
  *  `hidden` keeps the corner for a modal or a card that outranks it. */
 export function EarlierProjectsCorner({
@@ -215,15 +231,26 @@ export function EarlierProjectsCorner({
 }: {
 	waiting: readonly EarlierProjects[];
 	hidden: boolean;
-	questions: readonly FolderQuestion[];
-	onAnswered: (server: string) => void;
+	onAnswered: (earlier: EarlierProjects) => void;
 	onFailed: (server: string) => Promise<void>;
 }) {
+	const [progress, setProgress] = useState<Readonly<Record<string, AnswerProgress>>>({});
 	const first = waiting[0];
 	if (hidden || !first) return null;
 	return (
 		<CornerNotice>
-			<EarlierProjectsCard key={first.server} earlier={first} {...card} />
+			<EarlierProjectsCard
+				key={first.server}
+				earlier={first}
+				progress={progress[first.server] ?? UNANSWERED}
+				onProgress={(next) =>
+					setProgress((before) => ({
+						...before,
+						[first.server]: { ...(before[first.server] ?? UNANSWERED), ...next },
+					}))
+				}
+				{...card}
+			/>
 		</CornerNotice>
 	);
 }

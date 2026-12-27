@@ -242,15 +242,17 @@ export async function answerFolderQuestion(
 	return trustedOutcome(receipts);
 }
 
-/** Lets the starts go on that wait on `server`, once the person trusted
+/** Lets the starts go on that wait on `server` by now, once the person trusted
  * projects there: the backend reads the provider's record for each, and one it
  * doesn't trust keeps waiting. */
-export async function goOnWhereTrusted(server: string, waiting: Questions): Promise<
+export async function goOnWhereTrusted(
+	server: string,
+): Promise<
 	readonly { readonly question: FolderQuestion; readonly outcome: FolderTrustOutcome }[]
 > {
 	const settled = [];
-	for (const question of waiting) {
-		if (question.server !== server || question.accountGone) continue;
+	for (const question of await readFolderQuestions(server)) {
+		if (question.accountGone) continue;
 		// One that fails keeps its card.
 		const receipt = await settleFolderQuestion(question, "go_on").catch(() => undefined);
 		if (receipt && !waitsForFolderTrust(receipt))
