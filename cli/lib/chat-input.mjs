@@ -17,7 +17,8 @@ import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 // backend returns counts as delivered; a Chat runtime's terminal never does.
 
 const INSPECT = "agent_conversation.inspect";
-export const INSPECT_INPUT = "agent_conversation.inspect_input";
+const INSPECT_INPUT = "agent_conversation.inspect_input";
+const INPUT_WAIT = "agent_conversation.inspect_input.wait.v1";
 export const READ = "agent_conversation.read";
 export const READ_CAPABILITY = "agent_conversation.read.v7";
 const START_TURN = "agent_conversation.start_turn";
@@ -49,6 +50,29 @@ export function conversationRequest({ backend, requestBackend = performBackendPr
     }, { ...backend.transportOptions, maxResponseBytes: MAX_RESPONSE_BYTES,
       ...(deadlineMs === undefined ? {} : { deadlineMs }), ...(signal === undefined ? {} : { signal }) })).result;
   };
+}
+
+export const supportsInputWait = (backend) => backend.profile.expected?.capabilities?.includes(INPUT_WAIT);
+
+/** A sender only needs the kind and the number ahead. Never pass provider
+ * fields or a future kind through to a diagnostic or JSON receipt. */
+function inputWait(wait) {
+  switch (wait?.kind) {
+    case "turn":
+    case "question":
+    case "permission":
+    case "not_taken_up":
+      return { kind: wait.kind };
+    case "earlier":
+      if (Number.isSafeInteger(wait.count) && wait.count > 0) return { kind: wait.kind, count: wait.count };
+  }
+}
+
+export async function inspectChatInput(call, backend, interactionSessionId, clientMessageId) {
+  const waits = supportsInputWait(backend);
+  const answer = await call(INSPECT_INPUT, { schemaVersion: 1, interactionSessionId, clientMessageId },
+    waits ? INPUT_WAIT : INSPECT_INPUT);
+  if (answer?.input) return { inputId: clientMessageId, found: answer.input, wait: waits ? inputWait(answer.wait) : undefined };
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so

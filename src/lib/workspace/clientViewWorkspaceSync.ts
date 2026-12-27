@@ -1,4 +1,5 @@
 import type { DockviewApi } from "dockview-react";
+import { onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { createDureClientViewStateTransport } from "@/lib/ipc/dureClientView";
 import {
 	type DureClientViewLocalIdentityV1,
@@ -219,12 +220,16 @@ export function createClientViewWorkspaceSyncRuntime(
 	}
 	// Keep start in this synchronous task. Any pre-start local drift is now dirty
 	// and therefore enters the controller's existing three-way merge path.
-	void sync.start();
+	const started = sync.start();
+	const stopUps = onLocalBackendUp(() => {
+		if (sync.getSnapshot().phase === "offline") void started.then(() => sync.retry());
+	});
 
 	return () => {
 		if (disposed) return;
 		disposed = true;
 		stopStore();
+		stopUps();
 		stopDockviewRegistration();
 		stopSnapshot();
 		for (const subscription of dockviewSubscriptions.values()) {

@@ -97,6 +97,7 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 mod workflow;

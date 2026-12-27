@@ -4,7 +4,8 @@
 This script is published owner-only by Dure. It intentionally holds no Host
 token. Claude and Codex report through the exact-fenced Hmux runtime path
 embedded at publication, so app/backend restarts cannot drop turn boundaries.
-Failures are silent and never block the provider.
+Failures are silent and never block the provider. Only the hook of a question
+Claude asks stays, to hand Claude the person's answers.
 """
 
 import time
@@ -38,6 +39,8 @@ HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
 # provider-owned rules. It is the runtime embedded in this script, published
 # together with it.
 HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION = 4
+HMUX_QUESTION_WAIT_SUBCOMMAND = "internal-hmux-managed-question-wait"
+HMUX_QUESTION_WAIT_SCHEMA = "hmux-managed-question-wait-v1"
 AGENT_STATE_REPORT_MAX_WORKING_TTL_MS = 86_400_000
 MAX_RESPONSE_BYTES = 16 * 1024
 MAX_BODY_BYTES = 64 * 1024
@@ -524,11 +527,8 @@ def report_claude(native, fence, deadline, root=None):
     sends an announcement on only with a report that names its conversation,
     and says so; the hook keeps it until then."""
     announcement = announced_conversation(native, fence, root)
-    payload = fitting(
-        claude_hook_requests(
-            native, fence, None if announcement is None else announcement.process
-        )
-    )
+    process = None if announcement is None else announcement.process
+    payload = fitting(claude_hook_requests(native, fence, process))
     if payload is None:
         report_dropped("the Claude hook event")
         return
@@ -537,6 +537,30 @@ def report_claude(native, fence, deadline, root=None):
         "reportedConversationId"
     ) == native.get("session_id"):
         announcement.forget()
+    if (
+        native.get("hook_event_name") == "PermissionRequest"
+        and native.get("tool_name") == "AskUserQuestion"
+        and (response or {}).get("state") == "completed"
+        and response.get("payload") != "dropped_exited"
+    ):
+        wait_for_answers(json.loads(payload.decode("utf-8")))
+
+
+def wait_for_answers(report):
+    """Go on as the broker that waits for the person's answers to the question
+    this report raised. It prints them for Claude, or nothing."""
+    command = [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_QUESTION_WAIT_SUBCOMMAND]
+    request = {"expectedFence": report["expectedFence"], **report["claudeHook"]}
+    body = encoded({"schema": HMUX_QUESTION_WAIT_SCHEMA, **request})
+    frame = len(body).to_bytes(4, "big") + body
+    if os.name == "nt":
+        # Windows can not replace a process: this one stays beside the broker.
+        return subprocess.run(command, input=frame, check=False)
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    if os.write(writer, frame) == len(frame):
+        os.dup2(reader, 0)
+        os.execv(command[0], command)
 
 
 def report_codex(native, fence, deadline):
@@ -584,29 +608,25 @@ def report_dropped(what):
 
 def broker_refusal(response):
     """The exact Host refusal code in a broker response, or None."""
-    if not isinstance(response, dict) or response.get("state") != "refused":
+    if (response or {}).get("state") != "refused":
         return None
     failure = response.get("payload")
-    if not isinstance(failure, dict):
-        return None
-    code = failure.get("code")
+    code = failure.get("code") if isinstance(failure, dict) else None
     return code if isinstance(code, str) else None
 
 
 def deliver_to_hmux(payload, deadline):
     """Deliver one encoded request that `fitting` bounded, and return the
     broker's response, or None when it gave none."""
-    runtime = HMUX_RUNTIME_EXECUTABLE
-    if not os.path.isabs(runtime):
+    if not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
         return None
     try:
-        frame = len(payload).to_bytes(4, "big") + payload
         timeout = bounded_timeout(deadline, CLAUDE_SESSION_START_TIMEOUT_SECONDS)
         if timeout is None:
             return None
         completed = subprocess.run(
-            [runtime, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
-            input=frame,
+            [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
+            input=len(payload).to_bytes(4, "big") + payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
