@@ -4,6 +4,7 @@ import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { agentManagerCandidateDetails } from "@/lib/agents/relations/agentManagerOptions";
+import { pathBasename } from "@/lib/files/paths";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { recentAgent, waitsForPerson } from "@/lib/team/recentConversations";
 import type { TeamParty, TeamRecentConversation } from "@/lib/team/teamModel";
@@ -348,9 +349,39 @@ export function workRowDetails(
 	return details;
 }
 
+/** An agent as a found message names it: `reads` is all it says before its
+ * detail. An agent this app doesn't list has neither place nor start. */
+export interface AlikeAgent {
+	key: string;
+	reads: string;
+	branch?: string;
+	worktreePath?: string;
+	startedAt?: number;
+}
+
+/** What tells agents that read alike apart, by row key: their branch or
+ * folder where every one has its own, else when each started. */
+export function alikeAgentDetails(
+	agents: readonly AlikeAgent[],
+): ReadonlyMap<string, { where: string } | { startedAt: number }> {
+	const details = new Map<string, { where: string } | { startedAt: number }>();
+	for (const group of groupsOf(agents, (agent) => agent.reads)) {
+		const where = [
+			(agent: AlikeAgent) => agent.branch ?? "",
+			(agent: AlikeAgent) => pathBasename(agent.worktreePath ?? "", ""),
+		].find((of) => new Set(group.map(of)).size === group.length);
+		for (const agent of group) {
+			const place = where?.(agent);
+			if (place) details.set(agent.key, { where: place });
+			else if (!where && agent.startedAt !== undefined) details.set(agent.key, { startedAt: agent.startedAt });
+		}
+	}
+	return details;
+}
+
 /** The groups of two or more rows that `by` names alike, in list order. */
-function groupsOf(rows: readonly NamedWorkRow[], by: (row: NamedWorkRow) => string): NamedWorkRow[][] {
-	const groups = new Map<string, NamedWorkRow[]>();
+function groupsOf<R>(rows: readonly R[], by: (row: R) => string): R[][] {
+	const groups = new Map<string, R[]>();
 	for (const row of rows) {
 		const key = by(row);
 		const group = groups.get(key);

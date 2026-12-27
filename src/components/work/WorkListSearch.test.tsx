@@ -32,7 +32,9 @@ vi.mock("@/components/work/useWorkConversations", async (original) => ({
 	useWorkConversations: () => {
 		const choices = useWorkListChoices.getState();
 		const list = { rows: listed.rows, every: listed.every };
-		return { choices, ...organizeWorkRows(list, choices, () => ({ id: "p", name: "one" })), every: listed.every, selected: undefined };
+		const chosen = useWorkConversationStore((state) => state.selected);
+		const selected = listed.every.find((each) => each.key === chosen);
+		return { choices, ...organizeWorkRows(list, choices, () => ({ id: "p", name: "one" })), every: listed.every, selected };
 	},
 }));
 
@@ -55,7 +57,7 @@ const paused = () => act(() => vi.advanceTimersByTimeAsync(250));
 afterEach(() => {
 	cleanup();
 	useStore.setState(initial, true);
-	useWorkConversationStore.setState({ query: null, all: false });
+	useWorkConversationStore.setState({ query: null, all: false, columns: [], selected: null, match: null });
 	useChannelsView.setState({ messageJump: null });
 	vi.useRealTimers();
 });
@@ -230,10 +232,11 @@ describe("messages in the Work list's search (#3270)", () => {
 		expect(found().getByRole("button").textContent).toContain(t("work.conversations.yours", { text: "Published." }));
 	});
 
-	it("tells agents of one name apart, by computer and else by id", async () => {
+	it("tells agents of one name apart, by computer and else by branch", async () => {
 		const one = row("one", "Fixer", "p-dure", "a");
 		const two = row("two", "Fixer", "p-dure", "b");
 		const far = row("far", "Fixer", "p-dure", "c");
+		for (const each of [one, two]) if (each.agent) each.agent.app = { ...each.agent.app, branch: `agent/${each.agent.id}` };
 		if (far.direct) far.direct = { ...far.direct, key: "ssh-build dm-far", source: { profile: "ssh-build", server: "Build box" } };
 		seed();
 		listed.rows = listed.every = [one, two, far];
@@ -253,12 +256,39 @@ describe("messages in the Work list's search (#3270)", () => {
 			.map((item) => item.textContent ?? "");
 		expect(new Set(shown).size).toBe(3);
 		expect(shown[2]).toContain("Build box");
+		expect(shown[0]).toContain(" · agent/one");
+		expect(shown[1]).toContain(" · agent/two");
+		expect(shown.join()).not.toContain("dm-");
 		expect(shown[0]).toContain(t("common.backend.thisComputer"));
 		// Also where only one of them said it.
 		answers = { local: finds(hit("dm-one", 1, "the pool")) };
 		search("the pool");
 		await paused();
 		expect(found().getByRole("button").textContent).toContain(shown[0].split(" · ").slice(-1)[0]);
+	});
+
+	it("shows the opened match as picked, until the person picks something else", async () => {
+		seed();
+		answers.local = finds(hit("dm-docs", 7, "The docs moved."), hit("dm-docs", 3, "Old docs."), hit("dm-lead", 2, "New docs."));
+		const again = open();
+		search("docs");
+		await paused();
+		const picked = () =>
+			found()
+				.getAllByRole("button")
+				.map((item) => item.getAttribute("aria-current"));
+		expect(picked()).toEqual([null, null, null]);
+		fireEvent.click(found().getAllByRole("button")[1]);
+		again();
+		expect(picked()).toEqual([null, "true", null]);
+		fireEvent.click(found().getAllByRole("button")[2]);
+		again();
+		expect(picked()).toEqual([null, null, "true"]);
+		// The agent's own row: its conversation shows, at no message.
+		fireEvent.click(found().getAllByRole("button")[0]);
+		fireEvent.click(screen.getAllByRole("button", { name: /^Docs site/ })[0]);
+		again();
+		expect(picked()).toEqual([null, null, null]);
 	});
 
 	it("says which computers were not searched, and shows nothing of a conversation that is gone", async () => {

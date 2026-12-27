@@ -41,6 +41,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
+	const leaveMatch = useWorkConversationStore((state) => state.leaveMatch);
 	const toggleBandFolded = useWorkListViewStore(
 		(state) => state.toggleBandFolded,
 	);
@@ -80,9 +81,10 @@ export function WorkConversationList({ className }: { className?: string }) {
 		(row: WorkRow) => {
 			useWorkNewStore.getState().close();
 			clearWorkReminder(row);
+			leaveMatch();
 			select(row.key);
 		},
-		[select],
+		[leaveMatch, select],
 	);
 
 	const isFilteredEmpty =
@@ -221,7 +223,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								every={list.every}
 								nameOf={nameOf}
 								projectOf={projectOf}
-								shortId={shortId}
+								selected={newOpen ? undefined : list.selected?.key}
 								noAgents={found.length === 0}
 								onSelectRow={handleSelectRow}
 							/>

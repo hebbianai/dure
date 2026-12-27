@@ -4,12 +4,14 @@ import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useWorkMessageSearch } from "@/components/work/useWorkMessageSearch";
 import { rowTime } from "@/components/work/WorkConversationRow";
 import { t } from "@/lib/i18n";
+import { momentLabel } from "@/lib/ui/moment";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import { conversationKey } from "@/lib/team/teamModel";
 import { cn } from "@/lib/utils";
-import { workRowProvider } from "@/lib/work/conversationList";
+import { alikeAgentDetails, workRowProvider } from "@/lib/work/conversationList";
 import { messageExcerpt } from "@/lib/work/messageExcerpt";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 const computerName = (source: { server?: string }) => source.server ?? t("common.backend.thisComputer");
 
@@ -20,14 +22,15 @@ export function WorkMessageMatches({
 	every,
 	nameOf,
 	projectOf,
-	shortId,
+	selected,
 	noAgents,
 	onSelectRow,
 }: {
 	every: readonly WorkRow[];
 	nameOf(row: WorkRow): string;
 	projectOf(row: WorkRow): { name: string } | undefined;
-	shortId(id: string): string;
+	/** The key of the row that shows. */
+	selected: string | undefined;
 	/** The same words found no agent. */
 	noAgents: boolean;
 	onSelectRow(row: WorkRow): void;
@@ -35,10 +38,12 @@ export function WorkMessageMatches({
 	const direct = useDirectConversations();
 	const { sources } = direct;
 	const found = useWorkMessageSearch(direct);
+	const opened = useWorkConversationStore((state) => state.match);
 	if (!found) return null;
 	// The query and what it found stay in the list, to go back to.
-	const open = (row: WorkRow, seq: number) => {
+	const open = (row: WorkRow, conversation: string, seq: number) => {
 		onSelectRow(row);
+		useWorkConversationStore.getState().selectMatch({ row: row.key, conversation, seq });
 		const organization = row.direct && directConversations().workspaceOf(row.direct.source.profile)?.organization;
 		if (row.direct && organization !== undefined)
 			useChannelsView.getState().goToMessage(conversationKey(organization, row.direct.conversation), seq);
@@ -53,13 +58,21 @@ export function WorkMessageMatches({
 		const row = rows.get(key);
 		return row ? [{ key, message, row, name: nameOf(row), place: placeOf(row) }] : [];
 	});
-	// Agents that read alike are told apart by their conversations' ids, also
-	// where the words were found with only one of them.
-	const labels = new Map<string, number>();
-	for (const row of rows.values()) {
-		const label = `${nameOf(row)}\n${placeOf(row)}`;
-		labels.set(label, (labels.get(label) ?? 0) + 1);
-	}
+	// Also where the words were found with only one of those that read alike.
+	const details = alikeAgentDetails(
+		[...rows.values()].map((row) => ({
+			key: row.key,
+			reads: `${nameOf(row)}\n${placeOf(row)}`,
+			branch: row.agent?.app.branch,
+			worktreePath: row.agent?.app.worktreePath,
+			startedAt: row.agent?.startedAt,
+		})),
+	);
+	const detailOf = (row: WorkRow) => {
+		const detail = details.get(row.key);
+		if (!detail) return undefined;
+		return "where" in detail ? detail.where : t("work.search.started", { when: momentLabel(detail.startedAt, Date.now()) });
+	};
 	const notes = [
 		...(hits.length > 0 && found.more ? [t("work.search.more")] : []),
 		...found.missed.map(({ source, why }) =>
@@ -75,22 +88,28 @@ export function WorkMessageMatches({
 					</h3>
 					<ul className="flex flex-col gap-px px-1.5">
 						{hits.map(({ key, message, row, name, place }) => {
-							const same = (labels.get(`${name}\n${place}`) ?? 0) > 1;
+							const picked = selected === row.key && opened?.conversation === key && opened.seq === message.seq;
 							const [before = "", after = ""] =
 								message.shownAs === "local" ? t("work.conversations.yours", { text: "\n" }).split("\n") : [];
-							const where = [place, same ? shortId(message.conversation) : ""].filter(Boolean).join(" · ");
+							const where = [place, detailOf(row)].filter(Boolean).join(" · ");
 							return (
 								<li key={`${key} ${message.seq}`} className="[content-visibility:auto] [contain-intrinsic-size:auto_62px]">
 									<button
 										type="button"
 										data-slot="work-message-match"
-										className="flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-150 outline-none hover:bg-glass-tint-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-										onClick={() => open(row, message.seq)}
+										aria-current={picked || undefined}
+										className={cn(
+											"flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors duration-150 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+											picked ? "bg-glass-tint-selected text-foreground" : "hover:bg-glass-tint-hover",
+										)}
+										onClick={() => open(row, key, message.seq)}
 									>
 										<AgentActivityGlyph agent size={14} provider={workRowProvider(row)} className="h-4 items-center" />
 										<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 											<span className="flex min-w-0 items-center gap-1.5">
-												<span className="min-w-0 flex-1 truncate text-xs text-foreground/90">{name}</span>
+												<span className={cn("min-w-0 flex-1 truncate text-xs", picked ? "font-medium text-foreground" : "text-foreground/90")}>
+													{name}
+												</span>
 												<time className="shrink-0 text-meta text-muted-foreground tabular-nums">
 													{rowTime(message.createdAtMs, Date.now())}
 												</time>
