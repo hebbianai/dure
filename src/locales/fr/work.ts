@@ -288,4 +288,7 @@ export const work: Record<string, string> = {
 	"work.list.finished.confirmAction": "Nettoyer",
 	"work.list.finished.cleaning": "Nettoyage de {done} sur {total}…",
 	"work.list.finished.cleanUpPartialFailed": "Impossible de retirer {failed} agents terminés sur {total}. Réessayez.",
+	"work.importSession.action": "Importer une session CLI passée…",
+	"work.importSession.title": "Importer une session CLI passée",
+	"work.importSession.description": "Parcourez et reprenez d'anciennes sessions Claude Code, Codex ou Gemini CLI sur cet ordinateur ou sur des hôtes SSH connectés.",
 };

@@ -409,10 +409,10 @@ function TimelineRow({
 								{t("agents.chat.cloudContactLost.said")}
 								<span
 									data-selectable
-									lang={messageLang(lost.cause)}
+									lang={lost.causeCode ? undefined : messageLang(lost.cause)}
 									className="mt-0.5 block text-[0.92em]"
 								>
-									{lost.cause}
+									{lost.causeCode ? t(`agents.chat.cloudContactLost.cause.${lost.causeCode}`) : lost.cause}
 								</span>
 								<span className="mt-0.5 block">
 									{t(

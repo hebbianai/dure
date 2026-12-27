@@ -1,4 +1,4 @@
-import { spawnSync } from "./program-launch.mjs";
+import { environmentValue, spawnSync } from "./program-launch.mjs";
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -10,64 +10,53 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmdirSync,
   statSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join, win32 } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 
 /** The backend profile the app on this computer publishes to. */
 export const APP_BACKEND_ID = "local";
 
 export function appControlDirectory(environment = process.env) {
-  const channel = environment.DURE_APP_CHANNEL ?? environment.HEBBIAN_APP_CHANNEL ?? "stable";
+  const channel = environmentValue(environment, "DURE_APP_CHANNEL") ?? environmentValue(environment, "HEBBIAN_APP_CHANNEL") ?? "stable";
   if (!/^[a-z0-9-]{1,64}$/.test(channel)) throw new Error("Invalid Dure app channel.");
   const root = appRootDirectory(environment);
   return channel === "stable" ? root : join(root, "channels", channel);
 }
 
 export function appRootDirectory(environment = process.env, homeDirectory = homedir()) {
-  return environment.DURE_HOME || join(homeDirectory, ".dure");
+  return environmentValue(environment, "DURE_HOME") || join(homeDirectory, ".dure");
 }
 
 /** The refusals of `ensureAppRoot`: a root this account cannot keep private. */
 export const APP_ROOT_REFUSALS = new Set([
   "dure_root_foreign_owner",
+  "dure_root_open",
   "dure_root_owner_unread",
   "dure_root_protect_failed",
   "dure_root_unsafe_parent",
 ]);
 
 /**
- * Keep the Dure app root private to this account: the CLI's one owner of its
- * mode, with the rule the app and the backend keep in
- * `dure_session_runtime::application_home`. Every CLI path that can create
- * the root calls it first.
+ * Every CLI writer calls this before creating the Dure home. Keep the
+ * rules in sync with dure_session_runtime::application_home.
  *
- * - Missing: created owner-only, with any missing folder above it: `0700`,
- *   each level checked once made. The folder it is created in must be this
- *   account's or root's, and not open to others' writing unless it is
- *   sticky (`/tmp`); otherwise refused (`dure_root_unsafe_parent`). On
- *   Windows each folder gets a protected ACL for the owner and SYSTEM,
- *   inherited by what is made in it, and is checked before it takes its
- *   name (`checkStaged`).
- * - A folder this account owns: made `0700` through a descriptor opened
- *   without following a link. On Windows its ACL is left as it is.
- * - Owned by another account: refused (`dure_root_foreign_owner`), nothing
- *   changed. On Windows the Administrators group counts as this account, a
- *   folder in this account's profile is not read (`windowsRootOwner`), and
- *   one whose owner cannot be read is refused (`dure_root_owner_unread`).
- * - A link: refused when the link is not this account's or root's, or its
- *   folder is not this account's; otherwise left to its target, whose mode
- *   is not changed (`dure doctor` says when it is open). On Windows the CLI
- *   reads the folder a link or junction leads to; the link's own owner is
- *   the app's and the backend's check.
- * - Not a folder: refused (`dure_root_not_a_folder`).
+ * On Unix, create missing ancestors privately under a safe parent (owned
+ * by us or root, sticky if world-writable). Tighten our folder to 0700
+ * through an open descriptor. Leave an owned link and target unchanged.
+ * On Windows protect each new folder for its owner and SYSTEM before
+ * publishing it. Outside our profile an existing folder or junction target
+ * must be ours and closed to other accounts, and every link on the way to it
+ * must stand in our profile. Its ACL is left alone.
  *
- * Returns what it found: "created", "private", "tightened", "linked" or
- * "kept".
+ * Reject non-folders, foreign owners, folders open to others on Windows and
+ * unverifiable ownership. Return
+ * "created", "private", "tightened", "linked" or "kept".
  */
 export function ensureAppRoot(
   root,
@@ -80,6 +69,7 @@ export function ensureAppRoot(
     realpath = realpathSync.native,
   } = {},
 ) {
+  if (platform === "win32") refuseOpenLinks(root, { profile, realpath });
   if (!lstatOrNull(root)) {
     try {
       if (platform === "win32") createProtected(root, { run, systemRoot, profile, realpath });
@@ -112,6 +102,41 @@ export function ensureAppRoot(
 }
 
 /**
+ * Refuses, before a program reads its first record there, a Dure home that
+ * another Windows account owns or can open; it makes nothing. Node's stat
+ * can't say whose file a record is on Windows, so the home answers for all of
+ * them. In this account's profile nothing is read, as in `ensureAppRoot`, and
+ * elsewhere it is read once per process. A process that goes on asks again
+ * before each request: a home that was missing may be another account's now.
+ * Unix records carry their own owner and mode.
+ */
+export function requireClosedHome(
+  environment = process.env,
+  {
+    platform = process.platform,
+    run = spawnSync,
+    systemRoot = process.env.SystemRoot,
+    profile,
+    realpath = realpathSync.native,
+  } = {},
+) {
+  if (platform !== "win32") return;
+  for (const root of dureHomes(environment).keys()) {
+    refuseOpenLinks(root, { profile, realpath });
+    const found = lstatOrNull(root);
+    if (found) windowsRoot(root, found, { run, systemRoot, profile, realpath });
+  }
+}
+
+/** The folders this environment names as a Dure home, each with the variable
+ * that names it or could name another. */
+function dureHomes(environment) {
+  const orchestration = "DURE_ORCHESTRATION_HOME";
+  const named = environmentValue(environment, orchestration, "win32");
+  return new Map([...(named ? [[named, orchestration]] : []), [appRootDirectory(environment), "DURE_HOME"]]);
+}
+
+/**
  * The app root as `dure doctor` reports it: ok unless another account owns
  * it or other accounts can open it. A link's target is what is read, since
  * the app and the CLI leave a link to it. On Windows its owner is judged as
@@ -131,7 +156,9 @@ export function appRootDependency(
   const root = appRootDirectory(environment);
   const base = { id: "app-root", label: "Dure folder private to this account" };
   if (platform === "win32") {
-    return windowsRootRow(root, base, { run, systemRoot, profile, realpath });
+    const rows = [...dureHomes(environment)]
+      .map(([home, variable]) => windowsRootRow(home, { ...base, variable }, { run, systemRoot, profile, realpath }));
+    return rows.find((row) => !row.ok) ?? rows.at(-1);
   }
   let target;
   let found;
@@ -227,20 +254,23 @@ function lstatOrNull(path) {
   }
 }
 
-function appRootError(code, root) {
-  return Object.assign(new Error(`${code}: ${root}`), { code });
+function appRootError(code, root, advice) {
+  return Object.assign(new Error(`${code}: ${advice ?? root}`), { code });
 }
 
-/**
- * The Administrators group counts as this account on Windows, also as the
- * folder's owner: Windows Server gives it what an elevated process makes, and
- * it can read every account's files already. LocalSystem does not own a Dure
- * folder.
- */
+// Windows Server can give Administrators ownership of a folder made while elevated.
 const WINDOWS_ADMINISTRATORS = "S-1-5-32-544";
 
-/** The security read in this process, by folder. */
+/** How many links may lead on from one another; Windows itself follows 63. */
+const MAX_LINKS = 63;
+
+/** The security read in this process, by folder: its path and which one it is. */
 const windowsReads = new Map();
+
+/** `path` without the prefix that hands it to Windows as it stands, where it
+ * goes on with a share or a drive letter. */
+const withoutPrefix = (path) =>
+  path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\(?=[A-Za-z]:)/, "");
 
 /**
  * `value` as Windows compares paths, or undefined when it does not begin with
@@ -248,7 +278,7 @@ const windowsReads = new Map();
  * any case, one character for one (no `ß` to `SS`).
  */
 function windowsCanonical(value) {
-  const plain = value.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+  const plain = withoutPrefix(value);
   if (!/^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(plain)) return undefined;
   return [...win32.resolve(plain)]
     .map((character) => {
@@ -258,11 +288,7 @@ function windowsCanonical(value) {
     .join("");
 }
 
-/**
- * Whether `path` is `folder` or inside it, as Windows compares paths. A name
- * that only begins the same (`C:\Users\me2` for `C:\Users\me`) is not inside,
- * and neither is a path without a drive or a share.
- */
+/** Compare whole Windows path components on the same drive or share. */
 export function insideWindowsFolder(path, folder) {
   const inner = windowsCanonical(path);
   const outer = windowsCanonical(folder)?.replace(/\\+$/, "");
@@ -279,10 +305,8 @@ function accountProfile() {
   }
 }
 
-/**
- * Whether the real path `real` is inside this account's profile, where only
- * this account, administrators and SYSTEM can make anything.
- */
+/** Whether the resolved folder is under this account's profile, where only this
+ * account, administrators and SYSTEM can make anything. */
 function inProfile(real, { profile = accountProfile(), realpath }) {
   if (!real || !profile) return false;
   try {
@@ -300,36 +324,72 @@ function realOrUndefined(path, realpath) {
   }
 }
 
-function danglingLink(path) {
-  if (!lstatOrNull(path)?.isSymbolicLink()) return false;
+/** Whether `level` is really somewhere else than its parent folder: a drive
+ * mounted in a folder, or a junction to a drive by its internal name. Node's
+ * lstat shows both as plain folders. */
+function leadsElsewhere(level) {
+  const real = realOrUndefined(level, realpathSync.native);
+  const parent = realOrUndefined(dirname(level), realpathSync.native);
+  // Windows names no real path on some drives, such as one in memory, nor for
+  // a folder that this account may pass through but not open.
+  if (!real || !parent) return lstatSync(level).dev !== statSync(dirname(level)).dev;
+  const name = windowsCanonical(join(parent, basename(level)));
+  if (windowsCanonical(real) === name) return false;
+  // Not so for a short name (`PROGRA~1`), which its folder doesn't list.
+  if (windowsCanonical(dirname(real)) !== windowsCanonical(parent)) return true;
   try {
-    statSync(path);
-    return false;
-  } catch (error) {
-    return error?.code === "ENOENT";
+    return readdirSync(parent).some((entry) => windowsCanonical(join(parent, entry)) === name);
+  } catch {
+    return true;
   }
 }
 
 /**
- * Who owns the folder at `root` on Windows, after links and junctions:
- * - "profile": its real path is inside this account's profile, so its owner
- *   is not read;
- * - "this-account" or "another-account": read with PowerShell once per
- *   process; a read that fails throws `dure_root_owner_unread`;
- * - "missing": a link to nothing.
- * When Windows cannot name the real path (a folder on a volume with no drive
- * letter), the owner is read through `root` itself.
+ * Refuses a Windows root that a link outside the profile leads to, whether it
+ * is there yet or not: whoever can change the link decides which folder is the
+ * home. The way to the profile itself is the system's. Where a link in the
+ * profile leads is looked at the same way.
  */
-function windowsRootOwner(root, options) {
+function refuseOpenLinks(root, { profile = accountProfile(), realpath }, followed = 0) {
+  const end = profile && windowsCanonical(profile);
+  for (let level = resolve(withoutPrefix(root)); dirname(level) !== level; level = dirname(level)) {
+    if (end && windowsCanonical(level) === end) return;
+    const found = lstatOrNull(level);
+    if (!found) continue;
+    if (!found.isSymbolicLink() && !(process.platform === "win32" && leadsElsewhere(level))) continue;
+    if (followed > MAX_LINKS || !inProfile(realOrUndefined(dirname(level), realpath), { profile, realpath })) {
+      throw appRootError("dure_root_open", root,
+        `${level} is a link outside your profile, which other accounts may point elsewhere; use the folder it leads to, or one in your profile`);
+    }
+    if (found.isSymbolicLink()) {
+      refuseOpenLinks(resolve(dirname(level), readlinkSync(level)), { profile, realpath }, followed + 1);
+    }
+  }
+}
+
+// Windows can return ENOENT through a junction to a file. Only a link
+// whose target is also missing counts as dangling. When a volume lacks
+// a drive letter, read the owner through the original path.
+function windowsRootOwner(root, found, options) {
   const real = realOrUndefined(root, options.realpath);
-  if (real === undefined && danglingLink(root)) return "missing";
+  if (!found.isSymbolicLink()) {
+    if (!found.isDirectory()) throw appRootError("dure_root_not_a_folder", root);
+  } else {
+    const folder = statSync(root, { throwIfNoEntry: false });
+    if (!folder && !real && !statSync(resolve(dirname(root), readlinkSync(root)), { throwIfNoEntry: false })) {
+      return "missing";
+    }
+    if (!folder?.isDirectory()) throw appRootError("dure_root_not_a_folder", root);
+  }
   if (inProfile(real, options)) return "profile";
   return ownedHere(windowsSecurity(root, real ?? root, options)) ? "this-account" : "another-account";
 }
 
-/** `target`'s security, read once per process; a read that failed is tried again. */
+/** `target`'s security, read once per process; a read that failed is tried
+ * again, and so is a folder made anew at the same path. */
 function windowsSecurity(root, target, options) {
-  const key = windowsCanonical(target) ?? target;
+  const { dev, ino } = statSync(root, { bigint: true });
+  const key = `${dev}:${ino} ${windowsCanonical(target) ?? target}`;
   let read = windowsReads.get(key);
   if (!read) {
     read = readWindowsSecurity(target, options);
@@ -342,12 +402,15 @@ function windowsSecurity(root, target, options) {
 /** The existing root on Windows; see `ensureAppRoot`. */
 function windowsRoot(root, found, options) {
   const link = found.isSymbolicLink();
-  if (!link && !found.isDirectory()) throw appRootError("dure_root_not_a_folder", root);
-  const owner = windowsRootOwner(root, options);
+  const owner = windowsRootOwner(root, found, options);
   // A link to nothing holds nothing yet; writing through it fails on its own.
   if (owner === "missing") return "linked";
   if (owner === "another-account") throw appRootError("dure_root_foreign_owner", root);
-  if (link && !statSync(root).isDirectory()) throw appRootError("dure_root_not_a_folder", root);
+  if (owner === "this-account") {
+    const target = realOrUndefined(root, options.realpath) ?? root;
+    const read = windowsSecurity(root, target, options);
+    if (openTo(read).length > 0) throw appRootError("dure_root_open", root, howToClose(root, target, read));
+  }
   return link ? "linked" : "kept";
 }
 
@@ -358,51 +421,72 @@ const WINDOWS_GROUP_NAMES = new Map([
   ["S-1-5-32-545", "Users"],
 ]);
 
+/** Who else can open the `target` of `root`, and what to do. Closing a folder
+ * leaves what another account put in it that account's, so the command that
+ * shuts them out is only for an empty one. */
+function howToClose(root, target, read) {
+  const open = openTo(read);
+  const names = open.map((sid) => WINDOWS_GROUP_NAMES.get(sid) ?? sid).join(", ");
+  if (!isEmpty(root)) {
+    return `other accounts on this computer can open ${target} (${names}) and may have changed what is in it; ` +
+      "use a folder in your profile, or a new one";
+  }
+  const grants = [`"*${read.user}:(OI)(CI)F"`, '"*S-1-5-18:(OI)(CI)F"'].join(" ");
+  return `other accounts on this computer can open ${target} (${names}); run: ` +
+    `icacls "${target}" /inheritance:r /grant:r ${grants} /remove:g ${open.map((sid) => `*${sid}`).join(" ")}`;
+}
+
+function isEmpty(folder) {
+  try {
+    return readdirSync(folder).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `dure doctor`'s row on Windows: the owner as `ensureAppRoot` reads it, and
  * then the ACL, which is what keeps other accounts out. It says which other
  * accounts may read or write the folder, and the icacls line that closes it.
  */
-function windowsRootRow(root, base, options) {
-  if (!lstatOrNull(root)) return { ...base, ok: true, details: [{ path: root, state: "missing" }] };
-  const unreadable = (code) => ({
-    ...base,
-    ok: false,
-    guidance:
-      code === "dure_root_owner_unread"
-        ? `the owner of ${root} cannot be read; point DURE_HOME at a folder in your profile`
-        : `${root} cannot be read (${code ?? "unknown error"})`,
-    details: [{ path: root, state: code === "dure_root_owner_unread" ? "owner-unread" : "unreadable" }],
-  });
+function windowsRootRow(root, { variable, ...base }, options) {
+  const refused = (state, guidance) => ({ ...base, ok: false, guidance, details: [{ path: root, state }] });
+  const unreadable = ({ code, message }) => {
+    if (code === "dure_root_owner_unread") {
+      return refused("owner-unread", `the owner of ${root} cannot be read; point ${variable} at a folder in your profile`);
+    }
+    if (code === "dure_root_not_a_folder") return refused("not-a-folder", `${root} is not a folder`);
+    if (code === "dure_root_open") return refused("open", message.slice(`${code}: `.length));
+    return refused("unreadable", `${root} cannot be read (${code ?? "unknown error"})`);
+  };
   let owner;
   let read;
+  let found;
   const target = realOrUndefined(root, options.realpath) ?? root;
   try {
-    owner = windowsRootOwner(root, options);
-    if (owner === "missing") return unreadable("ENOENT");
+    refuseOpenLinks(root, options);
+    found = lstatOrNull(root);
+    if (!found) return { ...base, ok: true, details: [{ path: root, state: "missing" }] };
+    owner = windowsRootOwner(root, found, options);
+    if (owner === "missing") return unreadable({ code: "ENOENT" });
     read = windowsSecurity(root, target, options);
   } catch (error) {
-    return unreadable(error?.code);
+    return unreadable(error);
   }
   if (owner === "another-account") {
     return {
       ...base,
       ok: false,
-      guidance: `another account on this computer owns ${target}; point DURE_HOME at a folder you own`,
+      guidance: `another account on this computer owns ${target}; point ${variable} at a folder you own`,
       details: [{ path: root, target, state: "another-account" }],
     };
   }
   const open = openTo(read);
   if (open.length > 0) {
-    const names = open.map((sid) => WINDOWS_GROUP_NAMES.get(sid) ?? sid).join(", ");
-    const grants = [`"*${read.user}:(OI)(CI)F"`, '"*S-1-5-18:(OI)(CI)F"'].join(" ");
-    const removed = open.map((sid) => `*${sid}`).join(" ");
     return {
       ...base,
       ok: false,
-      guidance:
-        `other accounts on this computer can open ${target} (${names}); run: ` +
-        `icacls "${target}" /inheritance:r /grant:r ${grants} /remove:g ${removed}`,
+      guidance: howToClose(root, target, read),
       details: [{ path: root, target, state: "open", openTo: open }],
     };
   }
@@ -411,9 +495,12 @@ function windowsRootRow(root, base, options) {
 
 const ownedHere = ({ user, owner }) => owner === user || owner === WINDOWS_ADMINISTRATORS;
 
-/** Access that lets an account read or change a folder or what is in it. */
+/** Access that lets an account read or change a folder or what is in it: what
+ * Hmux counts as writing (`WRITES` in private_storage/windows/entry.rs), and
+ * reading. With the right to write attributes alone, an empty folder can be
+ * made a junction. */
 const WINDOWS_READ_OR_WRITE =
-  0x1 | 0x2 | 0x4 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000 | 0x8000_0000;
+  0x1 | 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000 | 0x4000_0000 | 0x8000_0000;
 
 /**
  * Who besides this account may read or write: every account an allowing
@@ -491,6 +578,8 @@ function createProtected(folder, options) {
     }
   }
   const staged = `${folder}.dure-new-${randomBytes(6).toString("hex")}`;
+  // No Unix mode on Windows. The profile supplies inherited access until
+  // protection is set. The backend itself refuses a home others can open.
   mkdirSync(staged);
   try {
     protectForOwner(staged, options);
@@ -535,7 +624,10 @@ function protectForOwner(folder, { run, systemRoot }) {
     [folder, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"],
     options,
   );
-  if (granted.status !== 0) throw appRootError("dure_root_protect_failed", folder);
+  // What an elevated process makes belongs to the Administrators group, and
+  // Hmux keeps its state only in a folder this account owns.
+  const owned = granted.status === 0 && run(win32.join(system32, "icacls.exe"), [folder, "/setowner", `*${sid}`], options);
+  if (!owned || owned.status !== 0) throw appRootError("dure_root_protect_failed", folder);
 }
 
 /** A new private folder, with the same inheritable Windows ACL as the app root. */
