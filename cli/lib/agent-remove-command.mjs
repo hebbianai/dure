@@ -20,7 +20,7 @@ import { formatRunCandidates } from "./run-candidates.mjs";
 import { localBackend } from "./run-parent.mjs";
 import { shortForm } from "./short-id.mjs";
 
-export const STOP_CALLER_CAPABILITY = "agent_runtime.stop.caller.v1";
+const STOP_CALLER_CAPABILITY = "agent_runtime.stop.caller.v1";
 
 /** The optional caller fields and required capability for a backend stop or
  * removal when this process runs inside an agent and `backend` understands
