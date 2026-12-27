@@ -10,6 +10,7 @@ import type { PairedDevice } from "@/lib/ipc/system";
 import type { EarlierProjects } from "@/lib/spaces/earlierProjects";
 import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
 import { openUpdateCard, resetUpdateNotices, upsertUpdateNotice } from "@/lib/updates/updateNotice";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -134,6 +135,47 @@ describe("Toaster key ask card", () => {
 		mocks.asks.mockResolvedValue([]);
 		render(<Toaster brief={false} />);
 		await vi.waitFor(() => expect(mocks.askHosts).toHaveBeenCalledWith([]));
+	});
+
+	it("names a server's folders too, by the server's name, after this computer's", () => {
+		mocks.folderNames.mockClear();
+		useStore.setState({ sshHosts: [host] });
+		useBackendCompatibilityStore.setState({
+			profiles: [{ id: "ssh-box", kind: "ssh", label: "ssh-box", sshHost: host }] as never,
+		});
+		const waits = (operationId: string, account: string | null, server?: string): FolderQuestion => ({
+			operationId,
+			folder: "/srv/cedar",
+			provider: "claude",
+			account,
+			agentName: "review",
+			askedBy: null,
+			askedAtMs: 1,
+			accountGone: false,
+			schedule: null,
+			server,
+		});
+		mocks.folders.mockReturnValue([
+			waits("run-1", "claude-work", "ssh-box"),
+			waits("run-1", null),
+			waits("run-2", null, "gone-box"),
+		]);
+		render(<Toaster brief={false} />);
+		const provider = "Claude Code";
+		expect(mocks.folderNames.mock.calls).toEqual([
+			[
+				[
+					{ operationId: "run-1", provider },
+					{
+						operationId: "run-1",
+						provider,
+						account: "claude-work",
+						server: { id: "ssh-box", name: "Build box" },
+					},
+					{ operationId: "run-2", provider, server: { id: "gone-box", name: "gone-box" } },
+				],
+			],
+		]);
 	});
 
 	it("names the folders that wait for the person's own phones, and none once none do", async () => {

@@ -26,6 +26,8 @@ export interface HubFolderQuestion {
 	schedule?: string;
 	/** The start can only be ended. */
 	account_gone?: boolean;
+	/** Where the start waits, when that is a server the computer has added. */
+	server?: { id: string; name: string };
 }
 
 /** What `hub_open` carries of them. Absent from an older computer. */
@@ -53,6 +55,7 @@ export const folderQuestionCommands = {
 				folder: question.folder,
 				providerId: question.provider_id,
 				account: question.account ?? null,
+				server: question.server?.id ?? null,
 				trust,
 			},
 		}),

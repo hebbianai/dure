@@ -16,6 +16,10 @@
 //! when empty, so an older phone never sees them, and an older hub reads
 //! `folder_answer_v1` as `HubRequest::Unsupported`. The phone sends an answer
 //! only where the catalog says `folder_answer`.
+//!
+//! The starts that wait on a server come in a field of their own, the catalog's
+//! `server_folder_questions` (#4448). A phone, or a hub, from before it would
+//! take one for the computer's own folder, so it must not see it at all.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use crate::versioned::{Document, DocumentError};
@@ -34,6 +38,15 @@ pub const MAX_FOLDER_QUESTION_PATH_BYTES: usize = 4096;
 
 /// The longest name of an account or an Agent, in code points.
 pub const MAX_FOLDER_QUESTION_NAME_CODE_POINTS: usize = 128;
+
+/// The server a start waits on, which the computer has as a backend.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FolderQuestionServer {
+    /// What the computer calls it by: the phone sends it back with its answer.
+    pub id: String,
+    /// The server by the name the person knows.
+    pub name: String,
+}
 
 /// One start that waits, as the phone shows it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,6 +77,9 @@ pub struct HubFolderQuestion {
     /// The start's account is gone, so it can only be ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_gone: bool,
+    /// Where the start waits. None: on the computer itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<FolderQuestionServer>,
 }
 
 /// A phone's answer to one question, as `HubRequest::FolderAnswerV1` carries
@@ -75,6 +91,9 @@ pub struct FolderAnswer {
     pub provider_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The [`FolderQuestionServer::id`] of a start that waits on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// Trust the folder, or end the start.
     pub trust: bool,
 }
@@ -171,6 +190,16 @@ mod tests {
         assert_eq!(answer.folder, asked.folder);
         assert_eq!(serde_json::to_value(&request).unwrap(), vector["request"]);
 
+        let there = vector["server_request"].clone();
+        let HubRequest::FolderAnswerV1 { answer } = serde_json::from_value(there.clone()).unwrap()
+        else {
+            panic!("{there}");
+        };
+        let server = catalog.server_folder_questions[0].server.as_ref();
+        assert_eq!(answer.server.as_ref(), server.map(|server| &server.id));
+        let request = HubRequest::FolderAnswerV1 { answer };
+        assert_eq!(serde_json::to_value(&request).unwrap(), there);
+
         for result in vector["results"].as_array().unwrap() {
             let read: HubFolderAnswerResult = serde_json::from_value(result.clone()).unwrap();
             assert_ne!(read.outcome, FolderAnswerOutcome::Unknown, "{result}");
@@ -184,9 +213,14 @@ mod tests {
     fn a_catalog_without_questions_says_nothing_of_them() {
         let mut catalog: HubCatalog = serde_json::from_value(vector()["catalog"].clone()).unwrap();
         catalog.folder_questions.clear();
+        catalog.server_folder_questions.clear();
         catalog.folder_answer = false;
         let written = serde_json::to_value(&catalog).unwrap();
         assert!(written.get("folder_questions").is_none(), "{written}");
+        assert!(
+            written.get("server_folder_questions").is_none(),
+            "{written}"
+        );
         assert!(written.get("folder_answer").is_none(), "{written}");
         let older: HubCatalog = serde_json::from_value(json!({
             "hub_catalog_version": crate::catalog::HUB_CATALOG_VERSION,

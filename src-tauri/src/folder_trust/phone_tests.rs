@@ -34,6 +34,7 @@ fn answer(person: &Person, trust: bool) -> FolderAnswer {
         folder: person.folder.to_str().unwrap().into(),
         provider_id: "claude".into(),
         account: None,
+        server: None,
         trust,
     }
 }
@@ -200,11 +201,7 @@ fn a_phone_is_shown_what_the_backend_holds() {
         { "operationId": "start-9", "account": "Other" },
     ]))
     .unwrap();
-    let named = names
-        .into_iter()
-        .map(|named| (named.operation_id.clone(), named))
-        .collect();
-    let shown = described(&held, &named);
+    let shown = described(HERE, &held, &by_start(names));
     assert_eq!(shown.len(), 3);
     assert_eq!(shown[0].folder, "/work/one");
     assert_eq!(shown[0].account_name.as_deref(), Some("Work"));
@@ -226,9 +223,13 @@ fn an_answered_start_leaves_the_phones_while_it_goes_on() {
         start("start-1", "/work", "claude", None),
         start("start-2", "/other", "claude", None),
     ]);
+    let kept = BTreeMap::from([(HERE.to_owned(), (1, held.clone()))]);
     let asked = |going_on: &[&str]| {
-        let going_on = going_on.iter().map(|start| (*start).to_owned()).collect();
-        still_asked(described(&held, &BTreeMap::new()), &going_on)
+        let going_on = going_on
+            .iter()
+            .map(|start| (HERE.to_owned(), (*start).to_owned()))
+            .collect();
+        asked_now(&kept, &BTreeMap::new(), &going_on)
             .into_iter()
             .map(|asked| asked.operation_id)
             .collect::<Vec<_>>()
@@ -236,4 +237,76 @@ fn an_answered_start_leaves_the_phones_while_it_goes_on() {
     assert_eq!(asked(&["start-1"]), ["start-2"]);
     assert_eq!(asked(&[]), ["start-1", "start-2"]);
     assert_eq!(agent_name(&held, "start-1"), "outside");
+}
+
+/// A server names its starts itself. What the window calls one, and an answer to
+/// it, stays with that server's, also where this computer or another server has a
+/// start of the same name. A phone is shown none whose server has no name yet.
+#[test]
+fn a_question_on_a_server_is_its_own() {
+    let names: Vec<QuestionNames> = serde_json::from_value(json!([
+        { "operationId": "start-1", "account": "Mine" },
+        { "operationId": "start-1", "askedBy": "planner", "server": { "id": "ssh-box", "name": "build-box" } },
+    ]))
+    .unwrap();
+    let named = by_start(names);
+    let held = |folder: &str| holding(&[start("start-1", folder, "claude", None)]);
+    let mut kept = BTreeMap::new();
+    keep(&mut kept, "a-box", 3, &held("/srv/unnamed"));
+    keep(&mut kept, "ssh-box", 2, &held("/srv/cedar"));
+    keep(&mut kept, HERE, 1, &held("/work"));
+    let shown = |going_on: &[&str]| {
+        let going_on = going_on
+            .iter()
+            .map(|place| ((*place).to_owned(), "start-1".to_owned()));
+        asked_now(&kept, &named, &going_on.collect())
+            .into_iter()
+            .map(|asked| {
+                (
+                    asked.folder,
+                    asked.server.map(|server| server.name),
+                    asked.asked_by,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let here = ("/work".to_owned(), None, None);
+    let there = (
+        "/srv/cedar".to_owned(),
+        Some("build-box".to_owned()),
+        Some("planner".to_owned()),
+    );
+    assert_eq!(shown(&[]), [here.clone(), there.clone()]);
+    assert_eq!(shown(&[HERE]), [there]);
+    assert_eq!(shown(&["ssh-box"]), [here]);
+}
+
+#[test]
+fn an_older_reading_never_lands_after_a_newer_one() {
+    let mut kept = BTreeMap::new();
+    let newer = holding(&[]);
+    keep(&mut kept, "ssh-box", 2, &newer);
+    keep(
+        &mut kept,
+        "ssh-box",
+        1,
+        &holding(&[start("start-1", "/srv", "claude", None)]),
+    );
+    assert_eq!(kept["ssh-box"], (2, newer));
+}
+
+/// The server's backend reads the provider's record for each of these again.
+#[test]
+fn after_a_trust_the_starts_of_that_provider_and_account_may_go_on() {
+    let mut gone = start("start-4", "/srv", "claude", None);
+    gone["accountGone"] = json!(true);
+    let held = holding(&[
+        start("start-0", "/srv/elsewhere", "claude", None),
+        start("start-1", "/srv/cedar", "claude", None),
+        start("start-2", "/srv/cedar", "claude", Some("claude-work")),
+        start("start-3", "/srv/cedar", "codex", None),
+        gone,
+    ]);
+    let waiting = waiting(&held);
+    assert_eq!(may_go_on(&waiting, &waiting[1]), ["start-1", "start-0"]);
 }

@@ -41,15 +41,17 @@ function askerName({ askedBy }: FolderQuestion, agents: readonly Agent[]): strin
 	return agent ? agentDisplayName(agent) : (askedBy.agentId ?? askedBy.sessionId);
 }
 
+type ServerLists = Parameters<typeof phoneServers>;
+
 /** The server that backend profile `profileId` reaches, by its whole name, as
  *  the Hosts list has it. */
+const serverName = (profileId: string, hosts: ServerLists[1], profiles: ServerLists[0]) =>
+	phoneServers(profiles, hosts).find((it) => it.profileId === profileId)?.name ?? profileId;
+
 export function useServerName(profileId: string | undefined): string | undefined {
 	const hosts = useStore((state) => state.sshHosts);
 	const profiles = useBackendCompatibilityStore((state) => state.profiles);
-	return (
-		profileId &&
-		(phoneServers(profiles, hosts).find((it) => it.profileId === profileId)?.name ?? profileId)
-	);
+	return profileId && serverName(profileId, hosts, profiles);
 }
 
 /** The same, the Agent that asked for the start, and the server it is on. */
@@ -65,16 +67,25 @@ export function useFolderQuestionNames(question: FolderQuestion) {
 export function useNameFolderQuestions(questions: readonly FolderQuestion[]): void {
 	const accounts = useStore((state) => state.accounts);
 	const agents = useStore((state) => state.agents);
+	const hosts = useStore((state) => state.sshHosts);
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	const named = useMemo(
 		() =>
 			JSON.stringify(
-				questions.slice(0, MAX_NAMED).map((question) => ({
-					operationId: question.operationId,
-					...folderTrustNames(question, accounts),
-					askedBy: askerName(question, agents),
-				})),
+				// This computer's own first: no server's take their room.
+				[...questions.filter((it) => !it.server), ...questions.filter((it) => it.server)]
+					.slice(0, MAX_NAMED)
+					.map((question) => ({
+						operationId: question.operationId,
+						...folderTrustNames(question, question.server ? NOT_LISTED : accounts),
+						askedBy: askerName(question, agents),
+						server: question.server && {
+							id: question.server,
+							name: serverName(question.server, hosts, profiles),
+						},
+					})),
 			),
-		[questions, accounts, agents],
+		[questions, accounts, agents, hosts, profiles],
 	);
 	useEffect(() => {
 		// An app that serves no phones has no such command.

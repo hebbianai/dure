@@ -36,6 +36,7 @@ import { renderComputerAsks } from "./workWaits";
 
 /** What a computer serves, as the shared vector has it. */
 const [asked, gone, scheduled] = vector.catalog.folder_questions as HubFolderQuestion[];
+const [onServer] = vector.catalog.server_folder_questions as HubFolderQuestion[];
 
 function hub(id: string, folderQuestions: HubFolderQuestion[], reachable = true): HubSessions {
 	return { hubId: id, hubLabel: `Mac ${id}`, reachable, sessions: [], folderQuestions };
@@ -59,7 +60,7 @@ describe("the folder card", () => {
 			t("home.folderAsk.title", { provider: "Antigravity" }),
 			t("home.folderAsk.account", { account: "Work" }),
 			t("home.folderAsk.askedBy", { asker: "planner", agent: "report-builder" }),
-			t("home.folderAsk.effectAntigravity"),
+			t("home.folderAsk.effectAntigravity", { where: t("home.folderAsk.onComputer") }),
 			"Mac a",
 		])
 			expect(card.textContent).toContain(said);
@@ -73,7 +74,26 @@ describe("the folder card", () => {
 		const effect = t("home.folderAsk.effectCodex");
 		expect(said(codex)).toBe(effect);
 		const { account: _account, account_name: _name, ...own } = codex;
-		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect }));
+		expect(said(own)).toBe(t("home.folderAsk.effectCodexOwnLogin", { effect, where: t("home.folderAsk.onComputer") }));
+	});
+
+	it("names the server the folder is on, instead of the computer that tells of it", () => {
+		const server = onServer.server!.name;
+		const card = draw([onServer]);
+		for (const said of [
+			t("home.folderAsk.titleOnServer", { provider: "Claude Code", server }),
+			t("home.folderAsk.effectClaude", { where: t("home.folderAsk.onServer", { server }) }),
+		])
+			expect(card.textContent).toContain(said);
+		expect(card.querySelector(".work-approval__where")?.textContent).toBe(server);
+		expect(card.textContent).not.toContain("Mac a");
+		expect(draw([{ ...onServer, account_gone: true }]).textContent).toContain(server);
+	});
+
+	it("keeps a server's start apart from the computer's of the same name", () => {
+		const { server: _server, ...here } = onServer;
+		const [there, own] = folderCards([hub("a", [onServer, here])]);
+		expect(folderCardKey(there!)).not.toBe(folderCardKey(own!));
 	});
 
 	it("breaks the path only between folders", () => {
@@ -226,10 +246,24 @@ describe("answering from home", () => {
 		expect(answers()).toEqual([
 			["hub_folder_answer", {
 				id: "qa-hub",
-				input: { operationId: operation_id, folder, providerId: provider_id, account, trust },
+				input: { operationId: operation_id, folder, providerId: provider_id, account, server: null, trust },
 			}],
 		]);
 		expect(root.querySelector(".folder-ask")).toBeNull();
+	});
+
+	it("answers a server's question for that server, through the computer", async () => {
+		native.hubOpen.mockResolvedValue(probe([onServer]));
+		outcome("trusted");
+		await open();
+		await press("home.folderAsk.trust");
+		const { operation_id, folder, provider_id, server, trust } = vector.server_request;
+		expect(answers()).toEqual([
+			["hub_folder_answer", {
+				id: "qa-hub",
+				input: { operationId: operation_id, folder, providerId: provider_id, account: null, server, trust },
+			}],
+		]);
 	});
 
 	it.each([

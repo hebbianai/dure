@@ -70,18 +70,20 @@ impl Answer {
         body
     }
 
-    /// Signs it for the server that `profile_id` reaches, and sends it.
+    /// Signs it for the server that `profile_id` reaches, and sends it, while
+    /// the person may answer so (`may`).
     async fn send<R: tauri::Runtime>(
         self,
         app: &tauri::AppHandle<R>,
-        profile_id: &str,
+        (profile_id, replace): (&str, bool),
         folder: FolderQuestion,
-        replace: bool,
+        may: impl Fn() -> Result<(), HostHubFailure>,
     ) -> Result<(), HostHubFailure> {
         let (answer, about) = (self.clone(), folder.clone());
         let bytes = move |server: &str, at_ms| answer.bytes(&about, server, at_ms);
         let request = |signed: &SignedAnswer| self.request(&folder, signed);
-        send_signed(app, (profile_id, replace), self.operation(), bytes, request).await
+        let server = (profile_id, replace);
+        send_signed(app, server, self.operation(), may, bytes, request).await
     }
 }
 
@@ -92,6 +94,7 @@ async fn send_signed<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     (profile_id, replace): (&str, bool),
     operation: &'static str,
+    may: impl Fn() -> Result<(), HostHubFailure>,
     bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
     request: impl Fn(&SignedAnswer) -> Value,
 ) -> Result<(), HostHubFailure> {
@@ -104,7 +107,28 @@ async fn send_signed<R: tauri::Runtime>(
             Ok(())
         }
     };
-    answer_server(app, (profile_id, &machine), (replace, NO_KEY), bytes, send).await
+    let server = (profile_id, &machine);
+    answer_server(app, server, (replace, NO_KEY), may, bytes, send).await
+}
+
+/// The person is at the main window, which took the answer.
+fn at_the_window() -> Result<(), HostHubFailure> {
+    Ok(())
+}
+
+/// The person pressed Trust for the start `operation_id` on that server, on their
+/// own paired phone. A server that goes by another app refuses it: only the main
+/// window's card can replace that one.
+pub(super) async fn give_from_phone<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    profile_id: &str,
+    operation_id: &str,
+    question: FolderQuestion,
+    may: impl Fn() -> Result<(), HostHubFailure>,
+) -> Result<(), HostHubFailure> {
+    Answer::Give(operation_id.to_owned())
+        .send(app, (profile_id, false), question, may)
+        .await
 }
 
 fn elsewhere(why: String) -> HostHubFailure {
@@ -123,7 +147,7 @@ pub(crate) async fn server_folder_trust_give<R: tauri::Runtime>(
     main_window_only(&window, "server_folder_trust_give").map_err(elsewhere)?;
     let app = window.app_handle();
     Answer::Give(operation_id)
-        .send(app, &profile_id, question, replace)
+        .send(app, (&profile_id, replace), question, at_the_window)
         .await
 }
 
@@ -146,6 +170,7 @@ pub(crate) async fn server_projects_trust<R: tauri::Runtime>(
         window.app_handle(),
         (&profile_id, replace),
         "folder_trust.give_projects",
+        at_the_window,
         move |server, at_ms| project_trust_bytes(server, &chosen, at_ms),
         |signed| projects_request(&folders, signed),
     )
@@ -191,8 +216,9 @@ pub(crate) async fn server_folder_trust_take_back<R: tauri::Runtime>(
         provider: grant.provider,
         account: grant.account,
     };
+    let app = window.app_handle();
     Answer::TakeBack(grant.at_ms)
-        .send(window.app_handle(), &profile_id, folder, replace)
+        .send(app, (&profile_id, replace), folder, at_the_window)
         .await
 }
 

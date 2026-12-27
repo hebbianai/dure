@@ -40,6 +40,7 @@ export function folderCardKey({ hubId, question }: FolderCard): string {
 		question.folder,
 		question.provider_id,
 		question.account ?? null,
+		question.server?.id ?? null,
 	]);
 }
 
@@ -118,10 +119,16 @@ const OWN_LOGIN_EFFECTS: Readonly<Record<string, string>> = {
 	codex: "home.folderAsk.effectCodexOwnLogin",
 };
 
-function trustEffect({ provider_id, account }: HubFolderQuestion, provider: string): string {
-	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider });
+function trustEffect(
+	{ provider_id, account, server }: HubFolderQuestion,
+	provider: string,
+): string {
+	const where = server
+		? t("home.folderAsk.onServer", { server: server.name })
+		: t("home.folderAsk.onComputer");
+	const effect = t(EFFECTS[provider_id] ?? "home.folderAsk.effect", { provider, where });
 	const ownLogin = account ? undefined : OWN_LOGIN_EFFECTS[provider_id];
-	return ownLogin ? t(ownLogin, { effect }) : effect;
+	return ownLogin ? t(ownLogin, { effect, where }) : effect;
 }
 
 /** The path whole, on a new line only after a folder, not inside a name. */
@@ -156,14 +163,18 @@ export function renderFolderCard(
 	const head = element("div", "work-approval__head");
 	head.append(
 		element("span", "work-approval__agent", question.schedule ?? agent),
-		element("span", "work-approval__where", card.hubLabel),
+		element("span", "work-approval__where", question.server?.name ?? card.hubLabel),
 	);
 	item.append(
 		head,
 		element(
 			"p",
 			"needs-you__ask",
-			gone ? t("home.folderAsk.goneTitle", { agent }) : t("home.folderAsk.title", { provider }),
+			gone
+				? t("home.folderAsk.goneTitle", { agent })
+				: question.server
+					? t("home.folderAsk.titleOnServer", { provider, server: question.server.name })
+					: t("home.folderAsk.title", { provider }),
 		),
 	);
 	if (!gone) {

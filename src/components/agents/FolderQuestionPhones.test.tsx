@@ -8,10 +8,11 @@ const mocks = vi.hoisted(() => ({
 	listen: vi.fn(async (_event: string, _heard: (event: { payload: unknown }) => void) => () => {}),
 	note: vi.fn(),
 	error: vi.fn(),
+	list: vi.fn(async (_agentId: string, _options: { work: { profile: string } }) => {}),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 vi.mock("@/lib/toast", () => ({ showToast: mocks.note, showErrorToast: mocks.error }));
-vi.mock("@/lib/agents/unlistedAgentListing", () => ({ listUnlistedAgent: vi.fn(async () => {}) }));
+vi.mock("@/lib/agents/unlistedAgentListing", () => ({ listUnlistedAgent: mocks.list }));
 
 const agent = "review";
 const folder = "/Users/dev/outside";
@@ -23,11 +24,11 @@ afterEach(() => {
 });
 
 describe("a Trust pressed on the person's phone", () => {
-	const trusted = async (receipt: unknown) => {
+	const trusted = async (receipt: unknown, server?: string) => {
 		render(<FolderQuestionPhones waiting={[]} />);
 		const [event, heard] = mocks.listen.mock.calls[0];
 		expect(event).toBe("folder-trust://from-phone");
-		const payload = { agentName: agent, folder, provider: "claude", phone, receipts: [receipt] };
+		const payload = { agentName: agent, folder, provider: "claude", phone, receipts: [receipt], server: server ?? null };
 		await act(async () => heard({ payload }));
 	};
 
@@ -37,6 +38,13 @@ describe("a Trust pressed on the person's phone", () => {
 		expect(mocks.note.mock.calls).toEqual([[said, { ms: 6_000, path: folder }]]);
 		for (const name of [agent, folder, phone]) expect(said).toContain(name);
 		expect(mocks.error).not.toHaveBeenCalled();
+	});
+
+	it("lists the agent that started on the server it is on", async () => {
+		await trusted({ state: "succeeded", plan: { agentId: "agent-1" } }, "ssh-box");
+		expect(mocks.list.mock.calls.map(([id, { work }]) => [id, work.profile])).toEqual([
+			["agent-1", "ssh-box"],
+		]);
 	});
 
 	it("says instead that the agent couldn't start", async () => {

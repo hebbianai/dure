@@ -285,7 +285,7 @@ pub(crate) async fn hub_host_phone_answers<R: tauri::Runtime>(
         })
     };
     let put = || put_key(&app_data, &machine, replace);
-    answer_with_key(replace, NO_KEY, answer, put).await
+    answer_with_key((replace, NO_KEY), &|| Ok(()), answer, put).await
 }
 
 async fn put_key(
@@ -300,11 +300,13 @@ async fn put_key(
 
 /// Sign the person's answer about a folder for the server `machine` (`bytes`, by its
 /// ID and when it counts as given), and `send` it. The server refuses with `no_key` while no
-/// app's key is there. The caller has checked that the person gave it.
+/// app's key is there. The caller has checked that the person gave it, and `may`
+/// says so again right before anything is written there or signed.
 pub(crate) async fn answer_server<R, S>(
     app: &tauri::AppHandle<R>,
     (profile_id, machine): (&str, &OneMachine),
     (replace, no_key): (bool, &str),
+    may: impl Fn() -> Result<(), HostHubFailure>,
     bytes: impl Fn(&str, u64) -> Vec<u8> + Clone + Send + 'static,
     send: impl Fn(SignedAnswer) -> S,
 ) -> Result<(), HostHubFailure>
@@ -320,18 +322,21 @@ where
         let (app_data, server, bytes) = (app_data.clone(), server.clone(), bytes.clone());
         let at = |signer: &mut Signer| signer.folder_answer_at(now_ms());
         let signed = in_the_keystore(move || sign(&app_data, &server, at, bytes)).await;
-        send(signed.map_err(unprepared)?).await
+        let signed = signed.map_err(unprepared)?;
+        // The keychain can hold the signature up for long.
+        may()?;
+        send(signed).await
     };
     let put = || put_key(&app_data, machine, replace);
-    answer_with_key(replace, no_key, answer, put).await
+    answer_with_key((replace, no_key), &may, answer, put).await
 }
 
 /// Give `answer`, after `put` put this app's key there where the person replaces
 /// another's, or where the Host has none, which it refuses with `no_key`: its
-/// backend was set up before an app did.
+/// backend was set up before an app did. Each of them only while `may` allows it.
 async fn answer_with_key<A, P>(
-    replace: bool,
-    no_key: &str,
+    (replace, no_key): (bool, &str),
+    may: &impl Fn() -> Result<(), HostHubFailure>,
     answer: impl Fn() -> A,
     put: impl FnOnce() -> P,
 ) -> Result<(), HostHubFailure>
@@ -339,13 +344,16 @@ where
     A: Future<Output = Result<(), HostHubFailure>>,
     P: Future<Output = Result<(), HostHubFailure>>,
 {
+    may()?;
     if !replace {
         match answer().await {
             Err(failure) if failure.code == no_key => {}
             answered => return answered,
         }
     }
+    may()?;
     put().await?;
+    may()?;
     answer().await
 }
 
@@ -392,6 +400,16 @@ mod tests {
 
     /// What was done, in order, where the Host answers with `codes` ("" for yes).
     async fn done(replace: bool, codes: &[&'static str], put: &'static str) -> (String, String) {
+        done_while(usize::MAX, replace, codes, put).await
+    }
+
+    /// The same where the answer counts for as many steps as `allowed`.
+    async fn done_while(
+        allowed: usize,
+        replace: bool,
+        codes: &[&'static str],
+        put: &'static str,
+    ) -> (String, String) {
         let done = std::sync::Mutex::new((String::new(), codes.iter()));
         let said = |code: &str| match code {
             "" => Ok(()),
@@ -406,12 +424,39 @@ mod tests {
             done.lock().unwrap().0.push_str("put ");
             said(put)
         };
-        let ended = answer_with_key(replace, NO_KEY, answer, place).await;
+        let left = std::sync::Mutex::new(allowed);
+        let may = || {
+            let mut left = left.lock().unwrap();
+            *left = left
+                .checked_sub(1)
+                .ok_or_else(|| said("ended").unwrap_err())?;
+            Ok(())
+        };
+        let ended = answer_with_key((replace, NO_KEY), &may, answer, place).await;
         let did = done.lock().unwrap().0.trim().to_owned();
         (
             did,
             ended.err().map_or(String::new(), |failure| failure.code),
         )
+    }
+
+    /// A phone that the person took their word back from meanwhile neither puts the
+    /// key there nor has another answer signed.
+    #[tokio::test]
+    async fn nothing_more_is_done_once_the_answer_no_longer_counts() {
+        for (allowed, did) in [
+            (0, ""),
+            (1, "answer"),
+            (2, "answer put"),
+            (3, "answer put answer"),
+        ] {
+            let codes = [NO_KEY, ""];
+            let ended = if allowed < 3 { "ended" } else { "" };
+            assert_eq!(
+                done_while(allowed, false, &codes, "").await,
+                (did.to_owned(), ended.to_owned())
+            );
+        }
     }
 
     #[tokio::test]
