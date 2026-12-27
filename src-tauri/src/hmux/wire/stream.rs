@@ -1,19 +1,19 @@
 use std::collections::VecDeque;
 
 use hmux_client::{
+    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, ClientError, FrameBody,
+    ProviderConversationIdentityDescriptor, RetryDirective,
     project_agent_identity as project_agent_identity_descriptor,
     project_agent_runtime_state as project_agent_runtime_state_descriptor,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
     project_working_directory_projection as project_working_directory_descriptor,
-    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, ClientError, FrameBody,
-    ProviderConversationIdentityDescriptor, RetryDirective,
 };
 use serde::Serialize;
 
 use super::observer::{
-    project_agent_identity, project_agent_runtime_state, project_provider_conversation_identity,
-    project_working_directory, ObserverAgentIdentity, ObserverAgentRuntimeState,
-    ObserverProviderConversationIdentity, ObserverWorkingDirectory,
+    ObserverAgentIdentity, ObserverAgentRuntimeState, ObserverProviderConversationIdentity,
+    ObserverWorkingDirectory, project_agent_identity, project_agent_runtime_state,
+    project_provider_conversation_identity, project_working_directory,
 };
 use super::session::SessionSummary;
 use crate::structured_terminal_access::{AttachedStream, StructuredTerminalDelivery};

@@ -303,7 +303,10 @@ fn the_gateway_relays_only_state_and_conversation_identity_for_an_agent() {
     assert_eq!(ack.actual_fence, fixture.fence());
     assert_eq!(ack.selected_capabilities.len(), facts.len());
     for fact in facts {
-        assert!(ack.selected_capabilities.iter().any(|c| c == fact), "{fact}");
+        assert!(
+            ack.selected_capabilities.iter().any(|c| c == fact),
+            "{fact}"
+        );
     }
     let FrameBody::AgentRuntimeState(seed) = relay.next_body() else {
         panic!("expected the current state without a terminal seed");

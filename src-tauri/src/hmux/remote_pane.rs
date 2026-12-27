@@ -1,11 +1,11 @@
 use super::structured_terminal::StructuredTerminalReservation;
 use super::wire::stream::{StructuredTerminalAttachFailure, StructuredTerminalAttachReceipt};
-use super::{retirement::PaneAttachmentIdentity, validate_identifier, HmuxManager};
+use super::{HmuxManager, retirement::PaneAttachmentIdentity, validate_identifier};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 use hmux_ssh_transport::{
-    abandon_unpresented_creation_over_ssh, depart_gracefully_over_ssh, RemoteCatalogSession,
-    RemoteSessionClass, RemoteSessionLifecycle, RemoteUnpresentedCreationAbandonRequest,
-    SessionFence, SessionRetirementReceipt, SshExecConfig,
+    RemoteCatalogSession, RemoteSessionClass, RemoteSessionLifecycle,
+    RemoteUnpresentedCreationAbandonRequest, SessionFence, SessionRetirementReceipt, SshExecConfig,
+    abandon_unpresented_creation_over_ssh, depart_gracefully_over_ssh,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -468,8 +468,9 @@ fn remote_fence(session: &RemoteCatalogSession) -> Result<SessionFence, String> 
 #[cfg(test)]
 mod tests {
     use super::{
-        remote_fence, validate_remote_session, RemotePaneAuthority, RemotePaneDeparture,
-        RemotePaneOperations, RemotePendingCreationAuthority, MAX_REMOTE_PANE_AUTHORITIES,
+        MAX_REMOTE_PANE_AUTHORITIES, RemotePaneAuthority, RemotePaneDeparture,
+        RemotePaneOperations, RemotePendingCreationAuthority, remote_fence,
+        validate_remote_session,
     };
     use crate::hmux::HmuxManager;
     use std::sync::mpsc;
@@ -563,15 +564,19 @@ mod tests {
     fn exited_or_malformed_remote_sessions_fail_before_dialing() {
         let mut exited = session();
         exited.lifecycle = RemoteSessionLifecycle::Exited;
-        assert!(validate_remote_session(&exited)
-            .unwrap_err()
-            .starts_with("remote_hmux_session_exited:"));
+        assert!(
+            validate_remote_session(&exited)
+                .unwrap_err()
+                .starts_with("remote_hmux_session_exited:")
+        );
 
         let mut malformed = session();
         malformed.channel_epoch = "07".into();
-        assert!(remote_fence(&malformed)
-            .unwrap_err()
-            .starts_with("remote_hmux_session_fence_invalid:"));
+        assert!(
+            remote_fence(&malformed)
+                .unwrap_err()
+                .starts_with("remote_hmux_session_fence_invalid:")
+        );
     }
 
     #[test]
@@ -792,10 +797,12 @@ mod tests {
             .unwrap_err();
 
         assert!(error.contains("capacity is exhausted"));
-        assert!(!manager
-            .pending_remote_creations
-            .lock()
-            .unwrap()
-            .contains_key("pane-owner"));
+        assert!(
+            !manager
+                .pending_remote_creations
+                .lock()
+                .unwrap()
+                .contains_key("pane-owner")
+        );
     }
 }

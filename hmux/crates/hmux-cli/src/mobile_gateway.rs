@@ -2901,14 +2901,14 @@ where
             } else {
                 ConnectionOptions::new(attach_role, authorization_proof)
             }
-                // A Host that advertises scoped grants distinguishes them from
-                // its legacy launch proof through this negotiated capability.
-                // Older Hosts omit it and authenticate the fallback manifest
-                // token through their existing path.
-                .with_optional_capabilities(&optional_capabilities)
-                // The peer's cursor, verbatim. See `relayed_reconnect_cursor`
-                // for why it is neither clamped nor repaired on the way past.
-                .with_reconnect_cursor(relayed_cursor.clone());
+            // A Host that advertises scoped grants distinguishes them from
+            // its legacy launch proof through this negotiated capability.
+            // Older Hosts omit it and authenticate the fallback manifest
+            // token through their existing path.
+            .with_optional_capabilities(&optional_capabilities)
+            // The peer's cursor, verbatim. See `relayed_reconnect_cursor`
+            // for why it is neither clamped nor repaired on the way past.
+            .with_reconnect_cursor(relayed_cursor.clone());
             with_relayed_terminal_selection(
                 options,
                 terminal_selection,
