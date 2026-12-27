@@ -16,9 +16,9 @@ const ROOM_READ_MS = 5 * 60_000;
 interface KnownLimit {
 	readonly credentialId?: string;
 	readonly limit?: FailureLimit;
-	/** The agent's backend has said when it resets, and so says it alone: one
-	 * that names no time since has none, and no reading here takes its place. */
-	readonly backendTimes?: true;
+	/** When it resets, as the agent's backend last said. No reading here takes
+	 * its place, also while the backend can't be asked. */
+	readonly backendResetAtMs?: number;
 }
 
 /** The limit each failure was first seen to reach, for every view of it: one
@@ -67,14 +67,16 @@ export function useFailureLimit({
 		return stopped && listed?.attentionId === stopped.itemId ? listed.resetsAtMs : undefined;
 	});
 	const backendResetAtMs = stopped && (chatResetAtMs ?? terminalResetAtMs);
-	const backendTimes = backendResetAtMs !== undefined;
 	useEffect(() => {
-		if (key === undefined || !backendTimes) return;
+		if (key === undefined || backendResetAtMs === undefined) return;
 		useKnownLimits.setState(
-			(limits) => (limits[key]?.backendTimes ? limits : remember(limits, key, { ...limits[key], backendTimes })),
+			(limits) =>
+				limits[key]?.backendResetAtMs === backendResetAtMs
+					? limits
+					: remember(limits, key, { ...limits[key], backendResetAtMs }),
 			true,
 		);
-	}, [key, backendTimes]);
+	}, [key, backendResetAtMs]);
 	const words = stopped?.cause?.words;
 	// The login the turn failed on, where its backend says so.
 	const login = stopped?.login;
@@ -129,7 +131,7 @@ export function useFailureLimit({
 		};
 	}, [key, reason, failedAtMs, words, provider, currentCredentialId, model, reading, roomRead]);
 	const knownLimit = known?.limit;
-	const resetsAtMs = backendResetAtMs ?? (known?.backendTimes ? undefined : knownLimit?.resetsAtMs);
+	const resetsAtMs = backendResetAtMs ?? known?.backendResetAtMs ?? knownLimit?.resetsAtMs;
 	// A reset that has passed no longer says when the agent can go on.
 	const passed = useClockValue((now) => resetsAtMs !== undefined && now >= resetsAtMs, resetsAtMs !== undefined);
 	// Another login's room is not what the agent runs on now.

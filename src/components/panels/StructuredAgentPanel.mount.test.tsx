@@ -2302,8 +2302,9 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		listed(failedTurnPage.latestFailure.itemId);
 		expect(limit()).toMatchObject({ resetsAtMs });
 		expect(mocks.published?.surface.presentation.recovery?.limit).toMatchObject({ resetsAtMs });
+		// It stays while the backend can't be asked.
 		act(() => useAgentAttention.setState({ chatLimits: {} }));
-		expect(limit()?.resetsAtMs).toBeUndefined();
+		expect(limit()).toMatchObject({ resetsAtMs });
 	});
 
     it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {

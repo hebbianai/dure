@@ -864,7 +864,7 @@ it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and
 	else {
 		const { page } = chatComposerSessionFixture("claude");
 		failed("usage_limit", { page: page && { ...page, latestFailure: { itemId, createdAtMs: 14_021, reason: "usage_limit", userInput: "Review the login" } } }, groupedChat);
-		useAgentAttention.setState({ chatLimits: { chatty: resetsAtMs } });
+		useAgentAttention.setState({ chatLimits: { chatty: { agentId: "chatty", terminalEpoch: "interaction-chatty:timeline-1", attentionId: itemId, resetsAtMs } } });
 	}
 	cleanup();
 	useStore.setState({ agents: [kind === "terminal" ? grouped : groupedChat] });
@@ -1311,15 +1311,18 @@ it("drops the backend's reset once it has passed, and names no other in its plac
 	}
 });
 
-it("drops the reset when the backend lists the agent no more, as after a move to another account (#4740)", async () => {
+it("keeps the reset the backend named while the backend can't be asked (#4740)", async () => {
 	const at = Date.now();
 	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
 	failed("usage_limit", {}, agent, true, 15_006);
 	await screen.findByText(resetsText(at + 2 * HOUR_MS));
 	backendLists(at + 90 * HOUR_MS);
 	backendLists();
-	expect(saysReset()).toBe(false);
-	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+	expect(screen.getByText(resetsText(at + 90 * HOUR_MS))).toBeTruthy();
+	// Its next answer corrects the time.
+	backendLists(at + 80 * HOUR_MS);
+	expect(screen.getByText(resetsText(at + 80 * HOUR_MS))).toBeTruthy();
+	expect(screen.queryByText(resetsText(at + 90 * HOUR_MS))).toBeNull();
 });
 
 it("says no reset of an agent that went on, while its backend's last list still names it (#4740)", async () => {
