@@ -975,6 +975,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "Concluir reinício",
 	"agents.restart.checkFailed": "O Dure não conseguiu verificar se o reinício ainda está em andamento. Tente de novo.",
 	"agents.restart.finishFailed": "Não foi possível concluir o reinício: {error}",
+	"agents.restart.settingsNotKept": "O modelo e o esforço de {name} podem não ter sido mantidos: o Dure deste servidor não consegue lê-los. Verifique-os antes de continuar.",
 	"agents.keepAwake.on": "Manter ativo",
 	"agents.keepAwake.off": "Permitir repouso",
 	"agents.keepAwake.failed": "Não foi possível alterar se {name} permanece ativo. Tente novamente.",
@@ -1052,5 +1053,7 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "Foi pedido que encerre o trabalho em segundo plano. Aguarda até que encerre.",
 	"agents.update.state.tryingAgain": "Reinício recusado. Tentando de novo.",
 	"agents.update.state.updatedUntold": "Atualizado. O Dure diz a ele para retomar o trabalho em segundo plano.",
+	"agents.update.hideProgress": "Ocultar progresso",
+	"agents.update.goesOn": "A atualização continua.",
 	"agents.remove.keptFolder": "A pasta será mantida: {path}",
 };

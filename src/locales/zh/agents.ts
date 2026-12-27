@@ -974,6 +974,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "完成重启",
 	"agents.restart.checkFailed": "Dure 无法确认重启是否仍在进行。请重试。",
 	"agents.restart.finishFailed": "无法完成重启：{error}",
+	"agents.restart.settingsNotKept": "{name} 的模型和推理强度可能未保留：此服务器上的 Dure 无法读取。请在继续前检查。",
 	"agents.keepAwake.on": "保持唤醒",
 	"agents.keepAwake.off": "允许休息",
 	"agents.keepAwake.failed": "无法更改 {name} 是否保持唤醒。请重试。",
@@ -1051,5 +1052,7 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "已请它结束后台工作，正在等它结束。",
 	"agents.update.state.tryingAgain": "重新启动被拒绝，正在重试。",
 	"agents.update.state.updatedUntold": "已更新。Dure 会告诉它重新开始后台工作。",
+	"agents.update.hideProgress": "隐藏进度",
+	"agents.update.goesOn": "更新会继续进行。",
 	"agents.remove.keptFolder": "文件夹将保留：{path}",
 };

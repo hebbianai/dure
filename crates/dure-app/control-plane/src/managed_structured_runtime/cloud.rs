@@ -422,7 +422,8 @@ impl ManagedStructuredRuntimeManager<SqliteDomainStore> {
                 _ => return Err(unsupported()),
             };
         self.runtime_registry
-            .register(binding.clone(), commands)
+            .register_attached(&self.conversation_service, &binding, commands)
+            .await
             .map_err(|_| conflict())?;
         Ok(binding)
     }

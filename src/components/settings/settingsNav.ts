@@ -83,9 +83,17 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("team.flows.settings.leave"), t("team.flows.settings.freeze"), t("team.flows.start.join"), t("team.flows.start.create")],
       })] : []),
       page("servers", Server, t("settings.nav.servers"), {
-        ...(backends ? { backends: [t("settings.backends.title"), ...labels("backends"), "SSH", t("settings.backends.status.outdated"),
+        ...(backends ? { backends: [t("settings.backends.title"), ...labels("backends"), t("settings.backends.status.outdated"),
           t("settings.backends.status.behind"), t("settings.backends.messages.scope.any"), t("settings.backends.messages.scope.introduced"),
           t("settings.backends.relays.add"), t("settings.nav.serverMessages"), ...features] } : {}),
+        servers: [
+          t("ssh.hosts.title"),
+          t("common.addSshHost"),
+          t("ssh.ports.menu"),
+          t("settings.nav.keyword.portForwarding"),
+          "Port forwarding",
+          "SSH",
+        ],
         environments: [t("environments.title"), t("environments.suspend"), t("environments.resume"), t("environments.destroy"), "VM"],
       }),
     ] },

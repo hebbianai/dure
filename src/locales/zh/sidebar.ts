@@ -50,5 +50,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.moreEmpty": "所有视图均已显示。右键点击图标即可隐藏。",
 	"sidebar.rail.hide": "隐藏",
 	"sidebar.rail.hideWhenNothingWaits": "没有等待事项时隐藏",
+	"sidebar.rail.pin": "固定",
+	"sidebar.rail.pinItem": "固定 {name}",
 	"sidebar.recentFiles.title": "最近文件",
 };

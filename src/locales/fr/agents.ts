@@ -974,6 +974,7 @@ export const agents: Record<string, string> = {
 	"agents.restart.finish": "Finir le redémarrage",
 	"agents.restart.checkFailed": "Dure n’a pas pu vérifier si le redémarrage est toujours en cours. Réessayez.",
 	"agents.restart.finishFailed": "Impossible de terminer le redémarrage : {error}",
+	"agents.restart.settingsNotKept": "Le modèle et l’effort de {name} n’ont peut-être pas été conservés : le Dure de ce serveur ne peut pas les lire. Vérifiez-les avant de continuer.",
 	"agents.keepAwake.on": "Garder éveillé",
 	"agents.keepAwake.off": "Autoriser le repos",
 	"agents.keepAwake.failed": "Impossible de modifier si {name} reste éveillé. Réessayez.",
@@ -1051,5 +1052,7 @@ export const agents: Record<string, string> = {
 	"agents.update.state.asked": "Invité à terminer son travail en arrière-plan. Attend qu’il le fasse.",
 	"agents.update.state.tryingAgain": "Redémarrage refusé. Nouvel essai en cours.",
 	"agents.update.state.updatedUntold": "Mis à jour. Dure lui dit de reprendre son travail en arrière-plan.",
+	"agents.update.hideProgress": "Masquer la progression",
+	"agents.update.goesOn": "La mise à jour continue.",
 	"agents.remove.keptFolder": "Son dossier est conservé : {path}",
 };

@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BackendSignInState } from "@/lib/agents/backendSignIn";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import {
+	launchPermissionDescription,
+	launchPermissionLabel,
+} from "@/lib/agents/providerPermissions";
 import { t } from "@/lib/i18n";
 import { agentFixture } from "@/test/agentFixtures";
 import type { NewAgentCheckout } from "@/lib/work/newAgentDraft";
@@ -86,6 +90,39 @@ it("names the agent in a place as its Work row does", async () => {
 		t("work.new.agentWorksHere", { name: agentTitle(app, { sessionTitle: {}, sessionCwd: {} }) }),
 	);
 	expect(own.textContent).not.toContain("launch-name");
+});
+
+it("shows permission descriptions and danger tone for bypass_approvals in the permission submenu", async () => {
+	const state = newState(false, { kind: "own" });
+	state.choices.permission = "bypass_approvals";
+	render(<WorkNewRunLine state={state} disabled={false} onFolder={vi.fn()} />);
+	fireEvent.keyDown(
+		screen.getByRole("button", { name: t("work.new.runSettings") }),
+		{ key: "Enter" },
+	);
+	const trigger = item(t("agents.chat.permissionLabel"))!;
+	expect(trigger.querySelector(".text-destructive")?.textContent).toBe(
+		launchPermissionLabel("bypass_approvals"),
+	);
+	fireEvent.keyDown(trigger, { key: "Enter" });
+	for (const permission of [
+		"inherit",
+		"require_approvals",
+		"auto_edit",
+		"bypass_approvals",
+	] as const) {
+		const radio = await screen.findByRole("menuitemradio", {
+			name: new RegExp(launchPermissionLabel(permission)),
+		});
+		expect(radio.textContent).toContain(
+			launchPermissionDescription(permission),
+		);
+		if (permission === "bypass_approvals") {
+			expect(radio.className).toContain("text-destructive");
+		} else {
+			expect(radio.className).not.toContain("text-destructive");
+		}
+	}
 });
 
 describe("signing in on a server (#3940)", () => {

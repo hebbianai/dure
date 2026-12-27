@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { AgentUpdateNotice } from "@/components/agents/AgentUpdateNotice";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
 import { AgentToolbarSurfaceProvider } from "@/components/agents/useAgentToolbarControls";
 import { WorkMain } from "@/components/work/WorkMain";
@@ -16,6 +17,8 @@ import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeL
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import { startAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { ensureLangLoaded, setLang, t } from "@/lib/i18n";
@@ -59,6 +62,9 @@ import "@/index.css";
 // scheduled prompts (`chat-scheduled`), or it ended without applying
 // (`chat-ended`), as a model or effort pick can (`pending-ended`). A scene
 // named `-menu` opens the menu that says so.
+// An `update-` scene has an agent update in the corner, its list closed and
+// the hint on its × open by keyboard focus: one agent still waits
+// (`update-running`), or the update stopped at one (`update-stopped`).
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
@@ -67,6 +73,7 @@ const conversationId = "fixture-conversation";
 const working = scene.includes("pending");
 // The large window follows the source pane's offer for a pre-update Host.
 const largeUpdate = scene.startsWith("large-update-");
+const updateProgress = scene.startsWith("update-");
 const refused = scene.includes("refused");
 const busy = scene.includes("busy");
 const chatMove = scene.startsWith("chat-");
@@ -221,6 +228,8 @@ const hostState = {
 
 await ensureLangLoaded(language);
 setLang(language);
+// As the app's useAppLanguage does: Korean wraps only between words.
+document.documentElement.lang = language;
 useStore.setState({
 	language,
 	uiPrefs: {
@@ -419,13 +428,64 @@ if (workView) {
 		.getState()
 		.select(agentKey(LOCAL_BACKEND_PROFILE, agent.id));
 }
+if (updateProgress) {
+	const answers: Record<string, AgentUpdateRowState> = {
+		builder: { kind: "updated" },
+		"release-reviewer": scene.startsWith("update-stopped")
+			? { kind: "start_failed", cause: null }
+			: { kind: "waiting", reason: "agent_working", message: "" },
+	};
+	const answer = async (agentId: string) => answers[agentId]!;
+	startAgentUpdate(
+		Object.keys(answers).map((name) => ({
+			agentId: name,
+			sessionId: name,
+			name,
+			profileId: LOCAL_BACKEND_PROFILE,
+			fromVersion: "0.3.83",
+			toVersion: "0.3.84",
+		})),
+		{
+			update: ({ agentId }) => answer(agentId),
+			check: answer,
+			startAgain: answer,
+			host: (agentId) => ({
+				session: agentId,
+				revision: "1",
+				resting: { kind: "ready", scheduled: false },
+			}),
+			asks: () => ({}),
+			setAsk: () => {},
+			message: async () => "sent",
+			restartAnswered: () => {},
+			focused: () => new Set(),
+			watchHosts: () => () => {},
+			tick: () => () => {},
+			now: () => 0,
+		},
+	);
+}
 createRoot(document.getElementById("root") as HTMLElement).render(
 	workView ? <Work /> : (
 		<AgentToolbarSurfaceProvider value={runtime.surface}>
 			<Pane />
+			{updateProgress && <AgentUpdateNotice />}
 		</AgentToolbarSurfaceProvider>
 	),
 );
+if (updateProgress) {
+	window.setTimeout(() => {
+		// The hint answers only focus that a key moved.
+		document.body.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
+		);
+		document
+			.querySelector<HTMLElement>(
+				`button[aria-label="${t("agents.update.hideProgress")}"]`,
+			)
+			?.focus();
+	}, 300);
+}
 if (scene.endsWith("-menu")) {
 	const label = t("agents.runtime.viewLabel");
 	window.setTimeout(() => {

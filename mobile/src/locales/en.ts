@@ -1108,4 +1108,5 @@ export const en: Record<string, string> = {
   "talk.receipt.read": "Read",
   "talk.receipt.answered": "Answered",
   "talk.delivery.unconfirmed": "{agent} may not have received this. You can send it again.",
+  "team.notDelivered.other": "{agent} didn't get this.",
 };
