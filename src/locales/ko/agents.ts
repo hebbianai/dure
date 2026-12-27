@@ -286,6 +286,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.moveSideUnknown": "{account} (조직 알 수 없음)",
 	"agents.chat.lifecycle.turn_interrupted": "세션 재시작으로 응답 중단됨",
 	"agents.chat.lifecycle.turn_started": "응답 시작됨",
+	"agents.chat.backendNotStarted": "이 컴퓨터의 Dure 백엔드가 아직 시작되지 않았습니다. Dure가 계속 시도합니다.",
 	"agents.chat.loadFailed": "Chat을 불러오지 못했습니다.",
 	"agents.chat.opaqueValue": "이 값을 표시할 수 없습니다.",
 	"agents.chat.loadEarlierHistory": "이전 기록 보기",

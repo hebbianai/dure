@@ -30,6 +30,7 @@ import {
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { useBackendStart, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import {
 	type AboutComputerChoice,
@@ -79,10 +80,14 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 
 	const { sessionId, worktreePath } = agent;
 	const [claim, setClaim] = useState<WorkClaimV1 | undefined>(undefined);
+	const [claimFailed, setClaimFailed] = useState(false);
+	const [reads, setReads] = useState(0);
+	useReadAtBackendStart(profile, claimFailed, () => setReads((read) => read + 1));
 
 	useEffect(() => {
 		let cancelled = false;
 		setClaim(undefined);
+		setClaimFailed(false);
 		if (!profile) return;
 		const target = {
 			sessionId,
@@ -103,11 +108,12 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 			.catch((error) => {
 				if (cancelled || workClaimUnsupported(error)) return;
 				setClaim(undefined);
+				setClaimFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [profile, sessionId, worktreePath]);
+	}, [profile, sessionId, worktreePath, reads]);
 
 	const issueNumber = parseClaimIssueNumber(claim?.issue);
 
@@ -247,8 +253,15 @@ export function useWorkSideAboutLaunch(
 		errorTitle?: string;
 	}>({});
 
+	const [inspectFailed, setInspectFailed] = useState(false);
+	const [inspections, setInspections] = useState(0);
+	useReadAtBackendStart(resolvedProfileId, inspectFailed, () => setInspections((read) => read + 1));
+	const start = useBackendStart(resolvedProfileId);
+	// A backend that is up and fails this read leaves Auto and the choice.
+	const unread = start === "starting" || start === "failed";
 	useEffect(() => {
 		setInspected(undefined);
+		setInspectFailed(false);
 		setFailure({});
 		if (!resolvedProfileId) return;
 		let cancelled = false;
@@ -258,11 +271,12 @@ export function useWorkSideAboutLaunch(
 			})
 			.catch(() => {
 				// Best-effort read; stored selection or Auto still applies.
+				if (!cancelled) setInspectFailed(true);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, agent.sessionId, resolvedProfileId]);
+	}, [agent.id, agent.sessionId, resolvedProfileId, inspections]);
 
 	const catalogSource = useMemo(
 		() =>
@@ -299,6 +313,7 @@ export function useWorkSideAboutLaunch(
 				catalogError: catalog.error,
 				editable,
 				busy: switching,
+				unread,
 			}),
 		[
 			agent.provider,
@@ -309,6 +324,7 @@ export function useWorkSideAboutLaunch(
 			catalog.error,
 			editable,
 			switching,
+			unread,
 		],
 	);
 

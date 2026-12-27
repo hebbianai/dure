@@ -286,6 +286,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.moveSideUnknown": "{account} (organisation inconnue)",
 	"agents.chat.lifecycle.turn_interrupted": "Tour interrompu par un redémarrage de session",
 	"agents.chat.lifecycle.turn_started": "Tour démarré",
+	"agents.chat.backendNotStarted": "Le backend Dure de cet ordinateur n'a pas encore démarré. Dure continue d'essayer.",
 	"agents.chat.loadFailed": "Impossible de charger le Chat.",
 	"agents.chat.opaqueValue": "Cette valeur ne peut pas être affichée.",
 	"agents.chat.loadEarlierHistory": "Afficher l’historique précédent",

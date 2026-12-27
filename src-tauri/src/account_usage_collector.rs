@@ -985,7 +985,7 @@ mod tests {
         ] {
             assert_eq!(collector.refresh(provider, not_asked).await, None);
         }
-        backend.startup_failed_for_test();
+        backend.start_attempt_failed_for_test();
         follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
         assert_eq!(
             collector

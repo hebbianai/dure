@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import { WorkSideFiles } from "@/components/work/WorkSideFiles";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { TEXT_PREVIEW_BYTES } from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
@@ -738,4 +739,11 @@ describe("WorkSideFiles", () => {
 		});
 		expect(reopened.querySelector('[data-slot="text-viewer-cut"]')).toBeNull();
 	});
+});
+
+it("says that it reads files its messages would bring while this computer's backend starts (#4418)", () => {
+	const files = render(<WorkSideFiles starting />);
+	expect(files.container.textContent).toBe(t("work.conversation.reading"));
+	files.rerender(<WorkSideFiles />);
+	expect(files.container.textContent).toBe(t("work.side.files.empty"));
 });

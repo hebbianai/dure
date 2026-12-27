@@ -287,6 +287,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.moveSideUnknown": "{account}（组织未知）",
 	"agents.chat.lifecycle.turn_interrupted": "轮次因会话重启而中断",
 	"agents.chat.lifecycle.turn_started": "轮次已开始",
+	"agents.chat.backendNotStarted": "本机的 Dure 后端尚未启动。Dure 会继续尝试。",
 	"agents.chat.loadFailed": "无法加载 Chat。",
 	"agents.chat.opaqueValue": "无法显示此值。",
 	"agents.chat.loadEarlierHistory": "显示更早的历史记录",
