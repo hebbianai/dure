@@ -387,6 +387,21 @@ describe("press hold", () => {
     }
   });
 
+  it("keeps the hold while something beside the row scrolls, as a chat does in a wide window", () => {
+    const chat = document.createElement("div");
+    document.body.append(chat);
+    try {
+      bind();
+
+      at("pointerdown");
+      chat.dispatchEvent(new Event("scroll", { bubbles: false }));
+      wait(HOLD_DELAY_MS);
+      expect(held).toHaveLength(1);
+    } finally {
+      chat.remove();
+    }
+  });
+
   it("cancels the hold when the row rect drifts farther than HOLD_CANCEL_PX before ripening", () => {
     let currentRect = ROW_RECT;
     node.getBoundingClientRect = () => currentRect;

@@ -80,9 +80,9 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   const detachTransient = (): void => {
     if (!transientAttached) return;
     transientAttached = false;
-    doc.removeEventListener("scroll", cancel, true);
+    doc.removeEventListener("scroll", onScroll, true);
     doc.removeEventListener("visibilitychange", cancel);
-    win?.removeEventListener("scroll", cancel, true);
+    win?.removeEventListener("scroll", onScroll, true);
     win?.removeEventListener("pointerdown", onForeignDown, true);
     win?.removeEventListener("pointermove", onMove);
     win?.removeEventListener("pointerup", finish);
@@ -94,9 +94,9 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
   const attachTransient = (): void => {
     if (transientAttached) return;
     transientAttached = true;
-    doc.addEventListener("scroll", cancel, { capture: true, passive: true });
+    doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
     doc.addEventListener("visibilitychange", cancel);
-    win?.addEventListener("scroll", cancel, { capture: true, passive: true });
+    win?.addEventListener("scroll", onScroll, { capture: true, passive: true });
     win?.addEventListener("pointerdown", onForeignDown, true);
     win?.addEventListener("pointermove", onMove);
     win?.addEventListener("pointerup", finish);
@@ -112,6 +112,14 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     activePointerId = undefined;
     startRect = undefined;
     detachTransient();
+  };
+
+  /** Only a scroll that carries the row ends its press. In a wide window the
+   * list stands beside a chat, which scrolls by itself while its agent writes. */
+  const onScroll = (event: Event): void => {
+    const scrolled = event.target;
+    if (scrolled instanceof Node && !scrolled.contains(node)) return;
+    cancel();
   };
 
   const clearSelection = (): void => doc.getSelection()?.removeAllRanges();
