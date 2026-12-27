@@ -797,11 +797,22 @@ impl TerminalReplay {
         // attempt: it chooses in that dialog (an arrow picking an option),
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
-        // Text the person typed is a prompt of theirs even before the
-        // provider reported anything; only keys that choose and what its
-        // sign-in takes are left for its first report to settle
-        // (`record_controller_write`).
-        if matches!(edit, ControllerDraftEdit::Inserted(_))
+        // Before any state or dialog report, a counted line can still be
+        // erased or turn out to be an option number. Settle it on Enter
+        // or at the first report, while the draft protects the line.
+        let startup_line = self.before_startup_answer()
+            && !matches!(
+                self.unsubmitted_controller_draft,
+                ControllerDraft::Uncounted { .. }
+            );
+        // After an answer, Up at the prompt can already recall a line,
+        // even if the program acknowledged Enter before the first report.
+        let may_recall = self.provider_start == ProviderStart::Unreported
+            && self.past_start_question
+            && !self.start_held()
+            && self.keys_reach_line_editor()
+            && edit == ControllerDraftEdit::InsertedUncounted;
+        if (may_recall || (matches!(edit, ControllerDraftEdit::Inserted(_)) && !startup_line))
             && !self.sign_in_takes_text(Instant::now())
         {
             self.spend_fresh_prompt();
@@ -1563,6 +1574,14 @@ impl TerminalReplay {
         u64::try_from(elapsed.as_millis()).ok()
     }
 
+    /// The program may be waiting for its first choice without reporting
+    /// either a dialog or a process state.
+    fn before_startup_answer(&self) -> bool {
+        !self.has_agent_runtime_state()
+            && self.program_state().is_none()
+            && !self.past_start_question
+    }
+
     /// A PTY submit consumes input authority, not provider activity. Retain
     /// the legacy bounded estimate only until a semantic reporter owns state.
     pub fn record_controller_submit(
@@ -1570,6 +1589,15 @@ impl TerminalReplay {
         write: SubmitWrite,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        // What the Enter answered depends on the line it submits, so read it
+        // before the submit empties it.
+        let (submitted, write) = match write {
+            SubmitWrite::Queueable if self.working_prompt() => {
+                (SubmittedInput::QueuedPrompt, SubmitWrite::Queueable)
+            }
+            SubmitWrite::Queueable => (SubmittedInput::Prompt, SubmitWrite::Admitted),
+            _ => (self.submitted_input(write), write),
+        };
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported, unless its sign-in took the text.
@@ -1581,20 +1609,17 @@ impl TerminalReplay {
             | SubmitWrite::Resubmit => {
                 self.spend_fresh_prompt();
             }
-            SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
-                self.spend_fresh_prompt();
+            SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => {
+                let startup_text = self.input_before_provider_start
+                    && self.unsubmitted_controller_draft.has_counted_text()
+                    && submitted != SubmittedInput::DialogAnswer;
+                if (write == SubmitWrite::OrdinaryText || startup_text)
+                    && !self.sign_in_takes_text(Instant::now())
+                {
+                    self.spend_fresh_prompt();
+                }
             }
-            SubmitWrite::OrdinaryText | SubmitWrite::OrdinaryEnter => {}
         }
-        // What the Enter answered depends on the line it submits, so read it
-        // before the submit empties it.
-        let (submitted, write) = match write {
-            SubmitWrite::Queueable if self.working_prompt() => {
-                (SubmittedInput::QueuedPrompt, SubmitWrite::Queueable)
-            }
-            SubmitWrite::Queueable => (SubmittedInput::Prompt, SubmitWrite::Admitted),
-            _ => (self.submitted_input(write), write),
-        };
         let pressed_at = self.enter_reached_line(write);
         self.follow_sent_message(write, pressed_at.as_ref());
         if self.submits_a_persons_line(write) {
@@ -1645,10 +1670,6 @@ impl TerminalReplay {
         {
             self.record_controller_write();
         }
-        // The submit bytes already crossed the PTY boundary, so the draft is
-        // no longer unsubmitted even if the fallible provider fold fails, and
-        // the turn it starts has its own reports to answer an earlier Escape.
-        self.replace_controller_draft(ControllerDraft::Empty);
         // The submitted input no longer holds prompts back; their senders'
         // next attempts meet the turn it starts instead. What it released is
         // published below with anything else the submit changed.
@@ -1662,7 +1683,14 @@ impl TerminalReplay {
             }
             let prompt = pressed_at.as_ref().and_then(PromptFrame::around);
             self.note_program_at_submit(submitted, prompt, write, now);
+        }
+        // The PTY accepted the line. Even without a runtime state yet,
+        // pending input now waits as a submit the first report can acknowledge.
+        if provider_reports_turns || self.has_pending_controller_input() {
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
+        }
+        self.change_controller_draft(ControllerDraft::Empty);
+        if provider_reports_turns {
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
         }
@@ -1688,19 +1716,23 @@ impl TerminalReplay {
     ///   one, Up and Enter after an answer, may be that recall reaching the
     ///   provider's prompt before the program's rest is ingested, so it is
     ///   `UncountedInDialog`;
-    /// - a line with text the Host counted never answers.
+    /// - before the first state, one digit may choose an option. Any other
+    ///   counted text is a prompt.
     ///
-    /// Text written with the Enter and anything admitted for a sender are a
-    /// prompt, whatever the program reports. A program that has not drawn
-    /// its dialog yet, or never reports one, leaves the stricter answer.
+    /// Text submitted as a prompt and anything admitted for a sender
+    /// keep the stricter answer, whatever the program reports.
     fn submitted_input(&self, write: SubmitWrite) -> SubmittedInput {
+        let startup = self.before_startup_answer() && self.has_unsubmitted_controller_draft();
         if !(write == SubmitWrite::OrdinaryEnter
-            && (self.terminal_dialog_open() || self.start_held()))
+            && (startup || self.terminal_dialog_open() || self.start_held()))
         {
             return SubmittedInput::Prompt;
         }
         match &self.unsubmitted_controller_draft {
             ControllerDraft::Empty => SubmittedInput::DialogAnswer,
+            ControllerDraft::Counted(text) if startup && text.chars() == 1 && text.is_digits() => {
+                SubmittedInput::DialogAnswer
+            }
             ControllerDraft::Uncounted {
                 with_counted_text: false,
             } => match self.pending_controller_input.unacknowledged_submit() {
