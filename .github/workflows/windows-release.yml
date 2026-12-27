@@ -1,0 +1,118 @@
+name: Windows release build
+
+# Builds the Windows installer of every finished release from the release's own
+# commit, and installs, uses and uninstalls it on hosted Windows (#1954). It
+# publishes nothing: no release, tag or update feed, only artifacts kept for 3 days.
+#
+# Release never waits for it. It starts once Release has completed, in a
+# concurrency group of its own, and takes no hosted macOS runner: the inputs that
+# Windows can't build come from earlier runs (scripts/windows-release-inputs.mjs).
+#
+# A maintainer can start it for an earlier release, for 14 days after that release:
+# gh workflow run windows-release.yml -f tag=vX.Y.Z
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to build (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One release at a time. Without `queue: max` a third run would cancel the second.
+concurrency:
+  group: windows-release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  inputs:
+    name: Find the release and its build inputs
+    if: >-
+      github.repository == 'hebbianai/dure' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read # the release's and the nightly's artifacts
+      contents: read
+    outputs:
+      tag: ${{ steps.inputs.outputs.tag }}
+      sha: ${{ steps.inputs.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Find the release and its build inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+          TAG: ${{ inputs.tag }}
+        run: node scripts/windows-release-inputs.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.inputs.outputs.helpers-artifact }}
+          run-id: ${{ steps.inputs.outputs.helpers-run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/linux-supply
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.inputs.outputs.proof-artifact }}
+          run-id: ${{ steps.inputs.outputs.proof-run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/windows-supply
+      - name: Put the release's checkout helpers beside the proof
+        # The nightly's own helpers belong to its commit.
+        run: |
+          mkdir "$RUNNER_TEMP/helpers"
+          tar -xzf "$RUNNER_TEMP/linux-supply/linux-supply.tar.gz" -C "$RUNNER_TEMP/helpers" ./remote-git-checkout-helper
+          tar -czf "$RUNNER_TEMP/windows-supply/checkout-helper.tar.gz" -C "$RUNNER_TEMP/helpers/remote-git-checkout-helper" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-desktop-supply-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-supply/*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  installer:
+    name: Windows installer
+    needs: inputs
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-desktop-build.yml
+    with:
+      ref: ${{ needs.inputs.outputs.sha }}
+      retention-days: 3
+
+  # Nobody waits for this run, so a failed one opens an issue.
+  report:
+    name: Report a failed build
+    needs: [inputs, installer]
+    if: >-
+      ${{ always() && github.event_name == 'workflow_run' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The Windows build of a release failed
+      body: >-
+        The [Windows build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of ${{ needs.inputs.outputs.tag || 'the last release' }} did not finish. It builds the release's Windows
+        installer, installs it, starts the app, opens a terminal and uninstalls it. The release itself is not
+        affected, and no Windows installer is published yet.

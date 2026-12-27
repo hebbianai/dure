@@ -27,6 +27,7 @@ vi.mock("@/components/terminal/structured/StructuredTerminalView", () => ({
 
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
+import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
 import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 
@@ -90,6 +91,12 @@ it("stands on the pane's own surface, under the title the terminal has", () => {
 	expect(request().surfaceId).toBe("window:main:desktop:space-a:pane:pane-a");
 	request().onTitle("deploy");
 	expect(useStore.getState().sessionTitle["session-a"]).toBe("deploy");
+});
+
+it("says in the pane's header and tab that the terminal ended", () => {
+	render(pane(true));
+	request().onExit({ exitCode: 3 });
+	expect(getHmuxPaneHealth("space-a:pane-a")?.state).toBe("ended");
 });
 
 it("lets go before the pane closes, and watches again if it stays", async () => {
