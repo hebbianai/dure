@@ -7,6 +7,7 @@ import {
 	useBackendLogins,
 } from "@/lib/agents/backendLoginRegistry";
 
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { childNeedsSignIn } from "@/lib/work/startSignIn";
 import type { FailedStart } from "@/lib/work/failedStart";
 import type { SshHostConfig } from "@/types";
@@ -276,5 +277,29 @@ describe("useBackendLoginRegistries", () => {
 		const before = page.result.current;
 		page.rerender();
 		expect(page.result.current).toBe(before);
+	});
+});
+
+describe("this computer's logins while its backend starts (#4418)", () => {
+	const tell = (start: "starting" | "failed" | "up" | null) =>
+		act(async () => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));
+
+	it("are being read, not failed, and are read again once it is up", async () => {
+		registry.get.mockReset().mockRejectedValue(new Error("not started yet"));
+		await tell("starting");
+		const menu = renderHook(() => useBackendLogins("local", "claude", { open: false, observe: false }));
+		const names = renderHook(() => useBackendLoginNames("local", "codex"));
+		await waitFor(() => expect(registry.get).toHaveBeenCalledTimes(2));
+		expect(menu.result.current).toMatchObject({ loading: true, failed: false });
+		await tell("failed");
+		expect(menu.result.current).toMatchObject({ failed: true });
+		registry.get.mockResolvedValue(snapshot("claude-work"));
+		await tell("up");
+		await waitFor(() => expect(menu.result.current.registry?.profiles).toHaveLength(1));
+		await waitFor(() => expect(names.result.current?.profiles).toHaveLength(1));
+		expect(registry.get).toHaveBeenCalledTimes(4);
+		menu.unmount();
+		names.unmount();
+		await tell(null);
 	});
 });

@@ -3,7 +3,15 @@ use crate::fixture_executable::write_fixture_executable;
 use crate::timeline_bridge_test_support::{
     conversation_with_reference, newest_page, turn_boundaries,
 };
+use cloud::repository::Repository;
 use tempfile::TempDir;
+
+fn unknown() -> Repository {
+    Repository {
+        name: None,
+        seen_by: AgentCloudRepositoryV1::Unknown,
+    }
+}
 
 const THREAD: &str = "889433a9-049b-4b5a-af2f-8a8be49e0a34";
 
@@ -31,7 +39,7 @@ async fn requires_a_cloud_capable_codex() {
     }
 }
 
-async fn cloud(script: &str) -> (TempDir, CodexCloud, AgentInteractionBindingV1) {
+async fn client(script: &str) -> (TempDir, CodexCloud, AgentInteractionBindingV1) {
     let (temp, service, binding) = conversation_with_reference("codex", None).await;
     let program = fixture(
         &temp,
@@ -93,7 +101,7 @@ async fn finished(
 
 #[tokio::test]
 async fn text_and_links_reach_work_and_the_next_input_resumes_the_returned_uuid() {
-    let (temp, provider, binding) = cloud(&format!(r#"
+    let (temp, provider, binding) = client(&format!(r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}","thread_url":"https://chatgpt.com/c/thread"}}'
 echo '{{"type":"turn.started"}}'
 echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"commentary","text":"Looking"}}}}'
@@ -146,7 +154,10 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
     );
     assert_eq!(
         std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
-        "hello first\nhello again\n"
+        format!(
+            "hello first\n\n\n{}hello again\n",
+            result::request(&cloud::result_branch(&binding), &unknown())
+        )
     );
 }
 
@@ -165,7 +176,7 @@ async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() 
         ),
         (r#"echo '{"type":"turn.started"}'"#, "cloud_not_resumable"),
     ] {
-        let (temp, mut provider, binding) = cloud(script).await;
+        let (temp, mut provider, binding) = client(script).await;
         provider.environment_id = None;
         let error = provider
             .start(&binding, &intent(&binding, "first"))
@@ -201,7 +212,7 @@ async fn losing_a_started_turn_reports_only_the_client_exit() {
             "rate_limit",
         ),
     ] {
-        let (temp, provider, binding) = cloud(&format!(
+        let (temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -229,7 +240,9 @@ echo '{{"type":"turn.started"}}'
         assert!(text.contains("Check the thread in Codex before asking again."));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            cloud::without_push_request(
+                &std::fs::read_to_string(temp.path().join("prompts")).unwrap()
+            ),
             first.input
         );
     }
@@ -237,7 +250,7 @@ echo '{{"type":"turn.started"}}'
 
 #[tokio::test]
 async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
-    let (_temp, provider, binding) = cloud("while [ -f args ]; do sleep 0.05; done").await;
+    let (_temp, provider, binding) = client("while [ -f args ]; do sleep 0.05; done").await;
     let first = intent(&binding, "first");
     let turn = tokio::select! {
         _ = provider.service.start_turn(&provider, &first, None) => {
@@ -280,7 +293,7 @@ async fn an_error_does_not_hide_the_terminal_event() {
             "TurnFailed usage_limit",
         ),
     ] {
-        let (_temp, provider, binding) = cloud(&format!(
+        let (_temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -337,7 +350,7 @@ async fn failed_cloud_turns_keep_their_reason_and_identify_the_detail() {
             "is rate limiting this account",
         ),
     ] {
-        let (_temp, provider, binding) = cloud(&format!(
+        let (_temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -391,7 +404,7 @@ async fn an_old_cli_is_recorded_on_the_follow_up() {
 }
 
 async fn cli_failure_on_follow_up(code: &str, words: &str) {
-    let (temp, provider, binding) = cloud(&format!(
+    let (temp, provider, binding) = client(&format!(
         r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -431,7 +444,7 @@ echo '{{"type":"turn.completed"}}'
 
 #[tokio::test]
 async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_on_resume() {
-    let (_temp, provider, binding) = cloud(r#"echo '{"type":"turn.started"}'"#).await;
+    let (_temp, provider, binding) = client(r#"echo '{"type":"turn.started"}'"#).await;
     for id in ["first", "again"] {
         provider
             .service
@@ -449,7 +462,7 @@ async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_o
 
 #[tokio::test]
 async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
-    let (temp, provider, binding) = cloud(&format!(
+    let (temp, provider, binding) = client(&format!(
         r#"
 trap 'echo interrupted > stopped; exit 130' INT
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -515,7 +528,7 @@ fn cloud_ids_carry_the_scope_but_never_urls_or_secrets() {
 
 #[tokio::test]
 async fn a_changed_login_never_falls_back_to_the_default() {
-    let (temp, provider, mut binding) = cloud("exit 1").await;
+    let (temp, provider, mut binding) = client("exit 1").await;
     binding.execution_profile = AgentExecutionProfileV1::CredentialReference {
         reference_id: "missing".into(),
         credential_generation: Some("generation-1".into()),
@@ -540,7 +553,7 @@ async fn a_changed_login_never_falls_back_to_the_default() {
 /// its folder (#3202).
 #[tokio::test]
 async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
-    let (_temp, provider, mut binding) = cloud("exit 1").await;
+    let (_temp, provider, mut binding) = client("exit 1").await;
     let (login, folder) = provider
         .profiles
         .forgotten_login_for_test("codex", "codex-work")
@@ -566,7 +579,7 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
 #[tokio::test]
 async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
     let (_temp, provider, mut binding) =
-        cloud("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
+        client("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
     binding.provider_conversation_ref = Some(THREAD.into());
     let (_tx, rx) = oneshot::channel();
     let error = provider
@@ -583,7 +596,7 @@ async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
 
 #[tokio::test]
 async fn an_active_turn_error_after_start_does_not_requeue_the_message() {
-    let (_temp, provider, binding) = cloud(&format!(
+    let (_temp, provider, binding) = client(&format!(
         r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -608,7 +621,7 @@ echo '{{"type":"turn.failed","error":{{"message":"remote thread already has an a
 
 #[tokio::test]
 async fn an_automatic_turn_keeps_the_normal_cloud_failure_row() {
-    let (_dir, mut provider, binding) = cloud(&format!(
+    let (_dir, mut provider, binding) = client(&format!(
         r#"
 if [ "$4" = resume ]; then echo 'Error: remote thread already has an active turn' >&2; exit 1; fi
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -639,5 +652,292 @@ echo '{{"type":"turn.completed"}}'
         &newest_page(&provider.service, &binding).await,
         "cloud_turn_failed",
         "Check the thread",
+    );
+}
+
+fn cloud_results(page: &AgentTimelinePageV1) -> Vec<AgentCloudResultV1> {
+    page.rows
+        .iter()
+        .filter_map(|row| AgentCloudResultV1::read(&row.item.body))
+        .collect()
+}
+
+/// The agent pushes from the cloud, here from a clone, names its commit, and
+/// is corrected once. The branch is in the project before the turn reads as
+/// finished, so whoever waits for the turn finds it.
+#[tokio::test]
+async fn the_branch_an_agent_pushed_is_in_the_project_when_its_turn_ends() {
+    let (temp, provider, binding) = client(&format!(
+        r#"
+branch=$(sed -n 's/^Branch `\(.*\)` at `COMMIT`.*/\1/p' prompts)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.test
+export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.test
+git -C cloud commit -q --allow-empty -m work
+git -C cloud push -q origin "HEAD:refs/heads/$branch"
+commit=$(git -C cloud rev-parse HEAD)
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+printf '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"Done.\\n\\nBranch `%s` at `%s`"}}}}\n' "$branch" "$commit"
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(temp.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "--bare", "origin.git"]);
+    git(&["init", "-q", "."]);
+    git(&["init", "-q", "cloud"]);
+    let origin = temp.path().join("origin.git");
+    for repository in [".", "cloud"] {
+        git(&[
+            "-C",
+            repository,
+            "remote",
+            "add",
+            "origin",
+            origin.to_str().unwrap(),
+        ]);
+    }
+    let branch = cloud::result_branch(&binding);
+    for (at, id) in ["first", "again"].into_iter().enumerate() {
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, id), None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        let pushed = git(&["-C", "cloud", "rev-parse", "HEAD"]);
+        assert_eq!(git(&["rev-parse", &format!("refs/heads/{branch}")]), pushed);
+        let results = cloud_results(&page);
+        assert_eq!(results.len(), at + 1);
+        assert_eq!(
+            results[at],
+            AgentCloudResultV1 {
+                branch: branch.clone(),
+                commit: pushed,
+                state: AgentCloudResultStateV1::Here,
+            }
+        );
+        let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
+        let turn = outcome.turn_completed.unwrap();
+        assert_eq!(turn.cloud_result.as_ref(), results.last());
+        assert!(turn.final_response.unwrap().starts_with("Done."));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_pushed_commit_says_nothing_about_a_branch() {
+    let (_temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Nothing to change."}}}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    assert!(cloud_results(&finished(&provider, &binding).await).is_empty());
+}
+
+/// The backend stopped between the answer and the branch. The turn had
+/// finished, so nobody is told that the agent may still be working.
+#[tokio::test]
+async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
+    let (_temp, provider, binding) = client("while [ -f args ]; do sleep 0.05; done").await;
+    let first = intent(&binding, "first");
+    let turn = tokio::select! {
+        _ = provider.service.start_turn(&provider, &first, None) => {
+            panic!("the turn was confirmed without a thread")
+        }
+        turn = async {
+            loop {
+                if let Some(turn) = newest_page(&provider.service, &binding).await.active_turn {
+                    return turn;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => turn,
+    };
+    let journal = Journal::new(provider.service.clone(), &binding)
+        .await
+        .unwrap();
+    let (branch, commit) = (cloud::result_branch(&binding), "a".repeat(40));
+    // The last answer counts when an earlier one named a commit too.
+    let answers = [&"b".repeat(40), &commit].map(|commit| AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::Assistant,
+        markdown: format!("Done.\n\nBranch `{branch}` at `{commit}`"),
+    });
+    append(&journal, &turn, answers).await.unwrap();
+    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.")
+        .await
+        .unwrap();
+    let page = newest_page(&provider.service, &binding).await;
+    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnCompleted"]);
+    assert_eq!(
+        cloud_results(&page),
+        [AgentCloudResultV1 {
+            branch,
+            commit,
+            state: AgentCloudResultStateV1::NotFetched,
+        }]
+    );
+}
+
+/// The rule of #4429 for each repository: only a private one is asked for a
+/// push by default, and the conversation always says what Dure added.
+#[tokio::test]
+async fn only_a_private_repository_is_asked_for_a_push_by_default() {
+    use AgentCloudRepositoryV1::{Internal, Private, Public, Unknown};
+    let github = Some("git@github.com:sample/repo.git");
+    for (origin, gh, order, seen_by) in [
+        (github, "echo private", "Fix it.", Private),
+        (github, "echo private", "Fix it. Don't publish.", Private),
+        (github, "echo public", "Fix it.", Public),
+        (github, "echo public", "Fix it and push it.", Public),
+        (github, "echo internal", "Fix it.", Internal),
+        (github, "exit 1", "Fix it.", Unknown),
+        (
+            Some("https://example.test/sample/repo"),
+            "echo private",
+            "Fix it.",
+            Unknown,
+        ),
+        (None, "echo private", "Fix it.", Unknown),
+    ] {
+        let name = (origin == github).then(|| "sample/repo".to_owned());
+        let repository = Repository { name, seen_by };
+        let (temp, mut provider, binding) = client(&format!(
+            r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"turn.completed"}}'
+"#
+        ))
+        .await;
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(temp.path())
+                .args(arguments)
+                .status();
+            assert!(status.unwrap().success(), "{arguments:?}");
+        };
+        git(&["init", "-q", "."]);
+        if let Some(origin) = origin {
+            git(&["remote", "add", "origin", origin]);
+        }
+        let program = temp.path().join("gh");
+        write_fixture_executable(
+            &program,
+            format!("#!/bin/sh\necho \"$*\" > gh.args\n{gh}\n"),
+        );
+        provider.forge = Forge::at(program);
+        let mut first = intent(&binding, "first");
+        first.input = order.into();
+        provider
+            .service
+            .start_turn(&provider, &first, None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+
+        let branch = cloud::result_branch(&binding);
+        let request = result::request(&branch, &repository);
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            format!("{order}\n\n{request}")
+        );
+        let by_default = seen_by == Private;
+        assert_eq!(
+            request.contains("unless the user says not to publish"),
+            by_default
+        );
+        assert_eq!(
+            request.contains("Only publish what the user asks for"),
+            !by_default
+        );
+        assert!(request.contains(&branch) && request.contains("never force a push"));
+        if repository.name.is_some() {
+            assert!(request.contains("sample/repo"));
+            assert_eq!(
+                std::fs::read_to_string(temp.path().join("gh.args"))
+                    .unwrap()
+                    .trim(),
+                "api --hostname github.com repos/sample/repo --jq .visibility"
+            );
+        }
+        let added = AgentCloudPushRequestV1 {
+            branch,
+            repository: seen_by,
+        }
+        .into_body();
+        assert_eq!(
+            page.rows
+                .iter()
+                .filter(|row| row.item.body == added)
+                .count(),
+            1
+        );
+        // It stands in the turn, before anything the agent says.
+        let at = |body: &dyn Fn(&AgentTimelineItemBodyV1) -> bool| {
+            page.rows
+                .iter()
+                .position(|row| body(&row.item.body))
+                .unwrap()
+        };
+        assert!(
+            at(&|body| *body == added)
+                > at(&|body| matches!(
+                    body,
+                    AgentTimelineItemBodyV1::Message {
+                        role: AgentTimelineMessageRoleV1::User,
+                        ..
+                    }
+                ))
+        );
+    }
+}
+
+/// The thread keeps what Dure added, so every thread that can be resumed says
+/// so, also when its first turn never began.
+#[tokio::test]
+async fn a_thread_whose_first_turn_never_began_still_says_what_dure_added() {
+    let (_temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.failed","error":{{"message":"No capacity"}}}}'
+"#
+    ))
+    .await;
+    let first = intent(&binding, "first");
+    let _ = provider.service.start_turn(&provider, &first, None).await;
+    let page = newest_page(&provider.service, &binding).await;
+    assert_eq!(
+        page.binding.provider_conversation_ref.as_deref(),
+        Some(THREAD)
+    );
+    let added = AgentCloudPushRequestV1 {
+        branch: cloud::result_branch(&binding),
+        repository: AgentCloudRepositoryV1::Unknown,
+    }
+    .into_body();
+    assert_eq!(
+        page.rows
+            .iter()
+            .filter(|row| row.item.body == added)
+            .count(),
+        1
     );
 }

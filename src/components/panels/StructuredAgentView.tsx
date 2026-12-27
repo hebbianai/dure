@@ -307,6 +307,7 @@ function StructuredAgentViewContent({
 					toolbarControls.slot(
 						"account",
 						<AgentCredentialSwitcher
+							model={runtime.launchSelection?.presentation.loaded ? runtime.launchSelection.presentation.model : null}
 							agentId={agent.id}
 							provider={agent.provider}
 							open={accountMenuOpen}

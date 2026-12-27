@@ -1,3 +1,8 @@
+/** Wait on one exact operation Hmux holds, then publish it once; never admits another operation. */
+export const managedRehostFinishCommand = ({ agentId, operationId, sourceSessionId, sourceWorkspaceId, backendId }) => [
+  "hmux", "rehost", "finish", agentId, "--from-session", sourceSessionId, "--workspace", sourceWorkspaceId,
+  "--operation-id", operationId, "--confirm-restart", ...(backendId ? ["--backend", backendId] : []), "--json"];
+
 export const MANAGED_REHOST_SOURCE_GUIDANCE =
   "If source lookup is unavailable, use the saved original target: dure hmux rehost status <original-session-id> --workspace <original-workspace-id> --operation-id <same-operation-id>. Do not resolve a new name or start another operation.";
 

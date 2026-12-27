@@ -151,6 +151,10 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+The same job first tests `dure-private-files` with `pnpm private-files:windows`:
+what keeps sign-in files to one account is an access list there. These tests make
+a local account and a small drive, so run them only on a machine that is thrown
+away.
 The process sampler, which Hmux, the app core and the desktop app link without
 its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
@@ -223,9 +227,16 @@ the installer and runs the Rust tests and lint of
 the desktop app's Windows program, the same two commands as in
 `pnpm app:windows:verify`, which no other check runs. On another Windows machine
 [a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
-it installs the app without choices, opens a terminal, closes the app, opens it
-again with that terminal still running, and uninstalls it, with nothing left
-behind but the person's data. The workflow is not part of
+it installs the app without choices, opens a terminal, closes the app, installs
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
+[The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -241,7 +252,7 @@ label, a change to the desktop's code still gets the Windows compile check
 smoke, and those tests and lint.
 
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
-build and smoke for every release once its Release run has succeeded, from the
+build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes

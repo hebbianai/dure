@@ -1,28 +1,32 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /** `text` with each mention of `name` kept on one line: a browser breaks
  * after the hyphen of a name such as "build-box", and at the spaces of
  * "Build box 2". `className` styles `name`, such as a command set in the code
- * face. */
+ * face. A list keeps each part whole, with room to wrap between them. */
 export function KeepWhole({
 	text,
 	name,
 	className,
 }: {
 	text: string;
-	name?: string;
+	name?: string | readonly string[];
 	className?: string;
-}) {
-	if (!name || !text.includes(name)) return text;
-	return text.split(name).map((part, index) => (
+}): ReactNode {
+	const [part, ...rest] = typeof name === "string" ? [name] : (name ?? []);
+	if (!part) return text;
+	return text.split(part).map((piece, index) => (
 		// The parts of one fixed sentence never move.
-		// biome-ignore lint/suspicious/noArrayIndexKey: see above
 		<Fragment key={index}>
 			{index > 0 && (
-				<span className={cn("whitespace-nowrap", className)}>{name}</span>
+				<span className={cn("whitespace-nowrap", className)}>{part}</span>
 			)}
-			{part}
+			{rest.length ? (
+				<KeepWhole text={piece} name={rest} className={className} />
+			) : (
+				piece
+			)}
 		</Fragment>
 	));
 }

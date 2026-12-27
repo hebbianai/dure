@@ -1,13 +1,14 @@
 //! Whether a folder is this account's, read only, by the rule the Dure home
 //! is kept by (`dure-session-runtime`'s `application_home`, #1855): a folder
-//! this account owns, or a link this account or root owns that leads to a
+//! this account owns, or a link this account or the system owns that leads to a
 //! folder this account owns. That rule's owner also makes and tightens the
 //! home; this one changes nothing, for a reader that must not (the Hmux
 //! mobile gateway, which links no app state).
 
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+use crate::Entry;
 
 /// Whether the folder at `path`, followed through a link, is this account's
 /// by the Dure home's rule: `false` when nothing is there, it is no folder,
@@ -17,18 +18,16 @@ use std::path::Path;
 /// # Errors
 /// When `path` or a link's target cannot be read for another reason.
 pub fn is_this_accounts_folder(path: &Path) -> io::Result<bool> {
-    let link = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let link = match Entry::at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    let this_account = unsafe { libc::geteuid() };
-    let folder = if link.file_type().is_symlink() {
-        if link.uid() != this_account && link.uid() != 0 {
+    let folder = if link.is_link() {
+        if !link.is_this_accounts() && !link.is_the_systems() {
             return Ok(false);
         }
-        match std::fs::metadata(path) {
+        match Entry::behind(path) {
             Ok(folder) => folder,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -36,13 +35,13 @@ pub fn is_this_accounts_folder(path: &Path) -> io::Result<bool> {
     } else {
         link
     };
-    Ok(folder.is_dir() && folder.uid() == this_account)
+    Ok(folder.metadata().is_dir() && folder.is_this_accounts())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{MetadataExt as _, symlink};
 
     fn this_accounts(path: &Path) -> bool {
         is_this_accounts_folder(path).unwrap()

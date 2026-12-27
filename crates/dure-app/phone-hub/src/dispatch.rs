@@ -161,7 +161,11 @@ pub(super) fn serve(
                 );
             }
         }
-        HubRequest::Attach { writable, box_id } => attach::serve(tls, hub, writable, &box_id),
+        HubRequest::Attach {
+            writable,
+            box_id,
+            attach_outcome,
+        } => attach::serve(tls, hub, writable, &box_id, attach_outcome),
 
         // Push
         HubRequest::UpdatePushSubscriptionV1 { subscription } => write_frame(
