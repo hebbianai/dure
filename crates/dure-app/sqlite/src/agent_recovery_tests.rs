@@ -973,7 +973,7 @@ async fn a_planned_start_counts_and_one_that_cannot_be_read_stops_no_choice() {
     let rooms = [room(b, 10.0, week, now), room(c, 20.0, week, now)];
     let other = AgentIdV1::new("another-agent").unwrap();
     for (change, expected) in [
-        ("created_at_ms = 3600000001", c),
+        ("created_at_ms = 3600000001, updated_at_ms = 3600000001", c),
         ("created_at_ms = 3599999999", b),
         ("created_at_ms = 3600000001, state = 'failed'", b),
         ("state = 'planned'", c),
