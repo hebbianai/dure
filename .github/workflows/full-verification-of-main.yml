@@ -326,8 +326,19 @@ jobs:
         run: corepack pnpm install --frozen-lockfile
       - name: Run the part
         env:
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
           PART: ${{ matrix.part }}
         run: node scripts/full-verification.mjs "$PART"
+      - name: Upload a terminal core library with other bytes
+        # As in the Linux supply (linux-desktop-build.yml).
+        if: always() && matrix.part == 'backend-on-demand'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-full-verification-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Release the exact verification target lease
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release

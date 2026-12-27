@@ -54,7 +54,7 @@ describe("NotificationsPage", () => {
 	it("시안에 없는 승인 필요·세션 종료 스위치를 계속 제공한다", () => {
 		render(<NotificationsPage />);
 		expect(screen.getByText("승인 필요")).toBeTruthy();
-		expect(screen.getByText("Agent 세션 종료")).toBeTruthy();
+		expect(screen.getByText("세션 종료")).toBeTruthy();
 	});
 
 	it("offers the team chat switch, on by default, only while the team space shows", () => {
