@@ -74,5 +74,7 @@ describe("local project search", () => {
 		expect(
 			mergeProjectSearchResults([recent], [repository], ["/repo/"]),
 		).toEqual([]);
+		const windows = { ...repository, path: "C:\\work\\app" };
+		expect(mergeProjectSearchResults([], [windows], ["C:/work/app"])).toEqual([]);
 	});
 });

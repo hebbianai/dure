@@ -3,8 +3,11 @@ import {
 	foldersAbove,
 	normalizeSlashPath,
 	pathBasename,
+	pathKey,
+	pathLastFolders,
 	pathParentName,
 	trimTrailingSlash,
+	withoutTrailingSlash,
 } from "./paths";
 
 describe("pathBasename", () => {
@@ -18,6 +21,37 @@ describe("pathBasename", () => {
 		expect(pathBasename("///")).toBe("///");
 		expect(pathBasename("///", "")).toBe("");
 		expect(pathBasename("", "unknown")).toBe("unknown");
+	});
+});
+
+describe("a Windows path", () => {
+	it("is named by its last folder, written either way", () => {
+		expect(pathBasename("C:\\work\\app\\")).toBe("app");
+		expect(pathBasename("C:/work/app")).toBe("app");
+		expect(pathBasename("\\\\server\\share\\app")).toBe("app");
+		expect(pathParentName("C:\\work\\app")).toBe("work");
+		expect(pathLastFolders("C:\\dev\\work\\app")).toBe("work/app");
+	});
+
+	it("is the same folder in every spelling", () => {
+		const key = pathKey("C:\\Work\\App");
+		for (const path of ["C:/Work/App", "c:\\work\\app\\", "\\\\?\\C:\\Work\\App"]) {
+			expect(pathKey(path)).toBe(key);
+		}
+		expect(pathKey("\\\\?\\UNC\\server\\share")).toBe(pathKey("\\\\server\\share"));
+		expect(pathKey("C:\\Work\\App2")).not.toBe(key);
+		expect(pathKey("/Work/App/")).toBe("/Work/App");
+		expect(pathKey("/work/odd\\")).toBe("/work/odd\\");
+		expect(pathKey("/")).toBe("/");
+	});
+
+	it("keeps the root of a drive", () => {
+		expect(withoutTrailingSlash("C:\\")).toBe("C:\\");
+		expect(withoutTrailingSlash("C:\\work\\")).toBe("C:\\work");
+	});
+
+	it("is told from a name that holds a backslash", () => {
+		expect(pathBasename("/work/odd\\name")).toBe("odd\\name");
 	});
 });
 

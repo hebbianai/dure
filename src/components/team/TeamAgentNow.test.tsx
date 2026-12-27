@@ -259,10 +259,20 @@ describe("TeamAgentNow", () => {
 		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
 		cleanup();
+		runsHere("limit");
+		reportsError(now);
 		useAgentAttention.setState({ recoveryLimits: {} });
 		shows();
+		expect(line()).toBe(`${t("agents.status.limitReached")}${momentLabel(now, now)}`);
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=attention]")).toBeTruthy();
+		cleanup();
+		runsHere("error");
+		reportsError(now);
+		shows();
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
+		expect(document.querySelector("[data-slot=team-agent-now] [data-tone=danger]")).toBeTruthy();
 	});
 
 	it("says when a Chat goes on by itself after a passing fault, though its backend reports no error (#4529)", () => {

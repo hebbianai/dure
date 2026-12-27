@@ -191,7 +191,7 @@ fn git_line(repo: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn canonical(path: &Path, label: &str) -> Result<PathBuf, String> {
-    std::fs::canonicalize(path)
+    dunce::canonicalize(path)
         .map_err(|error| format!("Could not find or canonicalize {label}: {error}"))
 }
 
@@ -1058,7 +1058,7 @@ std::thread_local! {
 fn canonical_agent_worktree(path: &str) -> Option<String> {
     #[cfg(test)]
     AGENT_PATH_CANONICALIZATIONS.with(|count| count.set(count.get() + 1));
-    std::fs::canonicalize(path)
+    dunce::canonicalize(path)
         .ok()
         .and_then(|path| path.to_str().map(str::to_string))
 }
@@ -1764,7 +1764,7 @@ mod tests {
         let before_untracked = std::fs::read(linked.join("untracked.txt")).unwrap();
 
         let snapshot = repository_snapshot(root.path().to_str().unwrap()).unwrap();
-        let canonical_linked = std::fs::canonicalize(&linked).unwrap();
+        let canonical_linked = dunce::canonicalize(&linked).unwrap();
         let selected = snapshot
             .entries
             .iter()

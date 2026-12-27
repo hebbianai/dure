@@ -16,7 +16,10 @@
  * them waits. This file decides and draws nothing on screen.
  */
 
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	isFailedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import {
 	readerMessageUnanswered,
@@ -436,7 +439,7 @@ export function workItemStop(item: WorkItem, nowMs: number): "stopped" | "contin
 	if (!talk || !view?.row.source.reachable || workRowState(view) === "exited") return undefined;
 	// A computer's open app sends an agent it continues after a usage limit as
 	// waiting, and its hub alone sends the error.
-	const continues = view.displayState === "error" || view.displayState === "waiting" ? view.continuesAtMs : undefined;
+	const continues = isFailedDisplayState(view.displayState) || view.displayState === "waiting" ? view.continuesAtMs : undefined;
 	const now: AgentNow | undefined =
 		view.need?.reason === "error"
 			? { kind: "waits", display: "error" }

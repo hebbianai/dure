@@ -711,7 +711,9 @@ impl DeviceRegistry {
         while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
             match lock.try_lock_exclusive() {
                 Ok(()) => return Ok(Some(lock)),
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(error)
+                    if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+                {
                     std::thread::sleep(left.min(std::time::Duration::from_millis(20)))
                 }
                 Err(error) => return Err(error.into()),

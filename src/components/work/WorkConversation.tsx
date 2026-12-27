@@ -643,12 +643,14 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	const fileContext = useWorkAgentFileContext(agent);
 	const { restingSinceMs } = recovery;
 	const crashed = exitedOnItsOwn(useNeedsPerson().get(agent.id));
-	const failed = useAgentAttention((facts) => facts.restingAfterFailure[agent.id] === true) && !crashed;
+	const failed = useAgentAttention((facts) => (crashed ? undefined : facts.restingAfterFailure[agent.id]));
 	const line = restingSinceMs !== undefined && (
 		<span>
 			{failed && (
 				<>
-					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					<span className={failed === "limit" ? "text-status-warn" : "text-status-error"}>
+						{t(failed === "limit" ? "agents.status.limitReached" : "agents.chat.lifecycle.turn_failed")}
+					</span>
 					{" · "}
 				</>
 			)}
