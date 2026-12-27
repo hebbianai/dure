@@ -299,7 +299,7 @@ try {
 		assert(process?.process_id && process.start_marker, "missing direct-open process generation");
 	await waitFor("direct remote input action", async () => {
 		const state = await post("/pane/state", { targetPanelId: directPane.panelId });
-		return state.body.pane?.actions.includes("terminal.input");
+		return state.body.pane?.status === "attached" && state.body.pane.actions.includes("terminal.input");
 	});
 	const directInput = {
 		targetPanelId: directPane.panelId,

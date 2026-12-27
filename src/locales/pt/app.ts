@@ -34,6 +34,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.waiting": "Dure: {count} esperando por você",
 	"app.menuBar.waitingLine": "{count} esperando por você",
 	"app.notifications.agentProcessExited": "O processo do agente foi encerrado",
+	"app.notifications.terminalEnded": "Este terminal foi encerrado",
 	"app.quickMessage.chooseAgent": "Escolher um agente",
 	"app.quickMessage.findAgent": "Encontrar um agente",
 	"app.quickMessage.newAgent": "Novo agente…",

@@ -708,6 +708,7 @@ name = "dure-private-files"
 version = "0.1.0"
 dependencies = [
  "fs2",
+ "hmux-local-platform",
  "libc",
 ]
 
@@ -1101,6 +1102,7 @@ dependencies = [
  "fs2",
  "hebbian-agent-provider",
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

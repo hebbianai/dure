@@ -614,6 +614,46 @@ async fn prepare_native_on(
     Ok(Some(record))
 }
 
+/// What a recovery gives the agent again for `failure`, and whether that
+/// continues a goal. Read when the attempt is prepared and again when its
+/// turn is: the failure can name another message by then, or none
+/// (`AgentTimelineFailureV1::is_still`).
+async fn input_on(
+    connection: &mut SqliteConnection,
+    session: &dure_app::AgentInteractionSessionIdV1,
+    failure: &dure_app::AgentTimelineFailureV1,
+    cause: AccountRecoveryCauseV1,
+) -> Result<(String, bool), DomainStoreErrorV1> {
+    let input = match &failure.user_input {
+        Some(input) => Some(input.clone()),
+        // Goal continuations deliberately have no human-message row. Retain
+        // their original admitted input from the same turn-effect journal.
+        // An input the turn's provider refused is not it, as
+        // `FAILED_INPUT_SQL` reads the failure's message.
+        None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
+            JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
+            AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
+            WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
+            AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
+                OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
+            ORDER BY effects.timeline_sequence DESC LIMIT 1")
+            .bind(session.as_str()).bind(failure.item_id.as_str())
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
+    };
+    // A turn with no input of its own, such as one Claude ran on its own to
+    // read what its background work returned, is told to continue (#2790).
+    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
+    let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
+        JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
+        AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
+        WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
+        AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
+        .bind(session.as_str()).bind(failure.item_id.as_str())
+        .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
+    Ok((input, is_goal_continuation))
+}
+
 async fn prepare_conversation_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
@@ -676,33 +716,8 @@ async fn prepare_conversation_on(
     {
         return Ok(None);
     }
-    let input = match &failure.user_input {
-        Some(input) => Some(input.clone()),
-        // Goal continuations deliberately have no human-message row. Retain
-        // their original admitted input from the same turn-effect journal.
-        // An input the turn's provider refused is not it, as
-        // `FAILED_INPUT_SQL` reads the failure's message.
-        None => sqlx::query_scalar::<_, String>("SELECT json_extract(effects.intent_json, '$.input') FROM agent_timeline_rows AS failed \
-            JOIN agent_turn_effects AS effects ON effects.interaction_session_id = failed.interaction_session_id \
-            AND (effects.client_message_id = failed.client_message_id OR effects.turn_id = failed.turn_id) \
-            WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-            AND (effects.client_message_id IS failed.client_message_id OR effects.state <> 'failed' \
-                OR json_extract(effects.provider_receipt_json, '$.errorCode') IS ?3) \
-            ORDER BY effects.timeline_sequence DESC LIMIT 1")
-            .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
-            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-            .fetch_optional(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input", error))?,
-    };
-    // A turn with no input of its own, such as one Claude ran on its own to
-    // read what its background work returned, is told to continue (#2790).
-    let input = input.unwrap_or_else(|| dure_app::continue_stopped_turn(cause));
-    let is_goal_continuation = failure.user_input.is_none() && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM agent_timeline_rows AS failed \
-        JOIN agent_timeline_rows AS original ON original.interaction_session_id = failed.interaction_session_id \
-        AND (original.client_message_id = failed.client_message_id OR original.turn_id = failed.turn_id) \
-        WHERE failed.interaction_session_id = ?1 AND failed.item_id = ?2 \
-        AND json_extract(original.body_json, '$.type') = 'goal_continuation')")
-        .bind(source.interaction_session_id.as_str()).bind(failure.item_id.as_str())
-        .fetch_one(&mut *connection).await.map_err(|error| map_sqlx("read_recovery_input_origin", error))?;
+    let (input, is_goal_continuation) =
+        input_on(connection, &source.interaction_session_id, &failure, cause).await?;
     let login =
         RegisteredLogin::read_on(connection, &source.provider_id, &source.execution_profile)
             .await?;
@@ -855,18 +870,40 @@ async fn prepare_turn_on(
             binding.interaction_session_id == record.source.interaction_session_id
                 && binding.timeline_epoch == record.source.timeline_epoch
         })
-        && goal_revision == record.goal_revision
-        && (!record.is_goal_continuation
-            || goal
-                .as_ref()
-                .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
+        && goal_revision == record.goal_revision;
     let stands = match &binding {
         Some(binding) if still_authorized => {
-            latest_failure_on(connection, binding).await?.as_ref() == Some(&record.failure)
+            latest_failure_on(connection, binding)
+                .await?
+                .is_some_and(|failure| failure.is_still(&record.failure))
                 || wait_unwritten_on(connection, &record).await?
         }
         _ => false,
     };
+    // What the attempt gives again is read now, as its preparation read it:
+    // a follow-up still on its way to the provider then is not the failed
+    // turn's message once that provider refused it (#4399).
+    if stands
+        && let Some(binding) = &binding
+        && let Some(cause) = record.failure.reason.account_recovery_cause()
+    {
+        record.failure.user_input =
+            crate::agent_timeline::failed_input_of_on(connection, binding, &record.failure.item_id)
+                .await?;
+        (record.input, record.is_goal_continuation) = input_on(
+            connection,
+            &binding.interaction_session_id,
+            &record.failure,
+            cause,
+        )
+        .await?;
+    }
+    // A goal's turn goes on only while its goal does.
+    let stands = stands
+        && (!record.is_goal_continuation
+            || goal
+                .as_ref()
+                .is_some_and(|goal| goal.status == dure_app::AgentGoalStatusV1::Active));
     if stands && let Some(binding) = binding {
         // A Chat retries the exact input. Keep Dure's explanation separate
         // in the same transaction, before the continuation takes its cursor.

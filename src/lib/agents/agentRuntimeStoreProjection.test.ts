@@ -18,6 +18,22 @@ function transition(sessionId: string, selectionRevision: number) {
 }
 
 describe("agent runtime store projection", () => {
+	it("keeps the restart on the current presentation alone", () => {
+		const agent = agentFixture({ runtimeBinding: managedBindingFixture() });
+		const pendingNativeRehost = { state: "applying", operationId: "held-1" } as const;
+		const projection = { ...transition(agent.sessionId, 4), state: "stable", pendingNativeRehost } as AgentRuntimeActionProjectionV1;
+		const state = { ...useStore.getState(), agents: [agent] };
+		const patch = agentRuntimeTransitionStatePatch(state, agent, agent, projection);
+		expect(patch.agentRuntimeLaunchPresentation?.[agent.id]).toMatchObject({ pendingNativeRehost });
+		expect(patch.agents?.[0]).not.toHaveProperty("pendingNativeRehost");
+		const edited = { ...agent, pendingCmd: "next explicit command" };
+		const cleared = agentRuntimeTransitionStatePatch(
+			{ ...state, ...patch, agents: [edited] }, edited, agent, transition(agent.sessionId, 4),
+		);
+		expect(cleared.agents?.[0].pendingCmd).toBe(edited.pendingCmd);
+		expect(cleared.agentRuntimeLaunchPresentation?.[agent.id].pendingNativeRehost).toBeUndefined();
+	});
+
 	// The change a backend keeps for an agent's rest (#3902).
 	describe("the change that waits for the agent's rest", () => {
 		const kept = {

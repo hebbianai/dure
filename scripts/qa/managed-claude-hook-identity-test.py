@@ -53,15 +53,23 @@ class BrokerFixture(unittest.TestCase):
         self.log = self.root / "requests.jsonl"
         self.response = APPLIED
 
+        self.waits = []
+
     def deliver(self, native, process=41001, state=True):
         """The request the broker received for one hook run by `process`, or
         None when it received none."""
         runtime = self.root / "hmux-runtime"
         runtime.write_text(FAKE_RUNTIME.format(log=str(self.log), response=self.response))
         runtime.chmod(0o700)
-        original = hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process
+        original = (
+            hook.HMUX_RUNTIME_EXECUTABLE,
+            hook.hook_parent_process,
+            hook.wait_for_answers,
+        )
         hook.HMUX_RUNTIME_EXECUTABLE = str(runtime)
         hook.hook_parent_process = lambda: process
+        # It would replace this process.
+        hook.wait_for_answers = self.waits.append
         try:
             hook.report_claude(
                 native,
@@ -70,7 +78,11 @@ class BrokerFixture(unittest.TestCase):
                 str(self.state) if state else None,
             )
         finally:
-            hook.HMUX_RUNTIME_EXECUTABLE, hook.hook_parent_process = original
+            (
+                hook.HMUX_RUNTIME_EXECUTABLE,
+                hook.hook_parent_process,
+                hook.wait_for_answers,
+            ) = original
         if not self.log.exists():
             return None
         return json.loads(self.log.read_text().splitlines()[-1])

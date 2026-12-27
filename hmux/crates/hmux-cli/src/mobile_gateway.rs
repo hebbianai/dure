@@ -3729,32 +3729,22 @@ fn upstream_decision(body: &FrameBody, retirement_selected: bool) -> UpstreamDec
                 required_capability: Some(SESSION_RETIREMENT_CAPABILITY),
             }
         }
-        FrameBody::SessionRetirementRequest(_) => UpstreamDecision::Refuse {
-            code: ErrorCode::AuthorizationDenied,
-            message: "the gateway relays graceful client departure only",
-            required_capability: None,
-        },
+        FrameBody::SessionRetirementRequest(_) => {
+            denied("the gateway relays graceful client departure only")
+        }
 
-        FrameBody::StandaloneTerminate(_) => UpstreamDecision::Refuse {
-            code: ErrorCode::AuthorizationDenied,
-            message: "standalone termination signals process ids and is never relayed",
-            required_capability: None,
-        },
-        FrameBody::AgentStateReport(_) => UpstreamDecision::Refuse {
-            code: ErrorCode::AuthorizationDenied,
-            message: "agent state reports have no second factor and are never relayed",
-            required_capability: None,
-        },
-        FrameBody::ManagedProviderStop(_) => UpstreamDecision::Refuse {
-            code: ErrorCode::AuthorizationDenied,
-            message: "the gateway holds no managed authorization proof",
-            required_capability: None,
-        },
-        FrameBody::ManagedAuthorizationGrantRequest(_) => UpstreamDecision::Refuse {
-            code: ErrorCode::AuthorizationDenied,
-            message: "managed authorization grants are minted only for the local broker",
-            required_capability: None,
-        },
+        FrameBody::StandaloneTerminate(_) => {
+            denied("standalone termination signals process ids and is never relayed")
+        }
+        FrameBody::AgentStateReport(_) | FrameBody::AgentQuestionWait(_) => {
+            denied("agent state reports have no second factor and are never relayed")
+        }
+        FrameBody::ManagedProviderStop(_) => {
+            denied("the gateway holds no managed authorization proof")
+        }
+        FrameBody::ManagedAuthorizationGrantRequest(_) => {
+            denied("managed authorization grants are minted only for the local broker")
+        }
         // The gateway already minted the Hello for this connection. A second
         // one is not a re-handshake; it is an attempt to renegotiate authority
         // behind the gate that admitted the first.
@@ -3781,6 +3771,7 @@ fn upstream_decision(body: &FrameBody, retirement_selected: bool) -> UpstreamDec
         | FrameBody::ManagedProviderStopReceipt(_)
         | FrameBody::ManagedAuthorizationGrantReceipt(_)
         | FrameBody::AgentStateReportReceipt(_)
+        | FrameBody::AgentQuestionWaitResult(_)
         | FrameBody::ControlReceipt(_)
         | FrameBody::SessionRetirementReceipt(_)
         | FrameBody::Exit(_)
@@ -3789,6 +3780,14 @@ fn upstream_decision(body: &FrameBody, retirement_selected: bool) -> UpstreamDec
             message: "this frame is answered by a Host, not sent to one, and is never relayed",
             required_capability: None,
         },
+    }
+}
+
+fn denied(message: &'static str) -> UpstreamDecision {
+    UpstreamDecision::Refuse {
+        code: ErrorCode::AuthorizationDenied,
+        message,
+        required_capability: None,
     }
 }
 
@@ -3923,6 +3922,7 @@ fn refusal_correlation_id(body: &FrameBody) -> Option<String> {
         FrameBody::ManagedProviderStop(frame) => Some(frame.request_id.clone()),
         FrameBody::ManagedAuthorizationGrantRequest(frame) => Some(frame.request_id.clone()),
         FrameBody::AgentStateReport(frame) => Some(frame.request_id.clone()),
+        FrameBody::AgentQuestionWait(frame) => Some(frame.request_id.clone()),
         FrameBody::SessionRetirementRequest(frame) => Some(frame.request_id.clone()),
         _ => None,
     }

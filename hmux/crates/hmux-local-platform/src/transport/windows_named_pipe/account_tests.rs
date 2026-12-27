@@ -1,0 +1,328 @@
+//! What a second local account, and this account with other rights, can do to
+//! a private pipe. For a machine that is thrown away: they make local accounts.
+
+use super::{create_server_end, open_client_end};
+use crate::local_peer_identity::{
+    PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
+};
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::ptr::null_mut;
+use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_LISTENING};
+use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+
+fn address(what: &str) -> PathBuf {
+    format!(r"\\.\pipe\hmux-account-{what}-{}", std::process::id()).into()
+}
+
+fn wait_for(path: &Path) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && text.ends_with("done")
+        {
+            return text;
+        }
+        assert!(Instant::now() < deadline, "no {}", path.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A PowerShell script that ends with the test, whatever happens in it.
+struct Script(Child);
+
+impl Script {
+    fn start(arguments: &[&OsStr]) -> Self {
+        let powershell = Command::new("powershell")
+            // PowerShell 7 hands down its own, where Windows PowerShell finds
+            // no modules it can load.
+            .env_remove("PSModulePath")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .args(arguments)
+            .stdin(Stdio::null())
+            .spawn();
+        Self(powershell.unwrap())
+    }
+
+    fn finish(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if let Some(ended) = self.0.try_wait().unwrap() {
+                assert!(ended.success(), "{ended}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the script did not end");
+    }
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One byte over an overlapped end, waited for.
+fn exchange(end: &OwnedHandle, write: bool) {
+    let mut byte = [1_u8];
+    let mut moved = 0;
+    let mut overlapped = OVERLAPPED::default();
+    let handle = end.as_raw_handle().cast();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // SAFETY: the byte and the overlapped record outlive the operation,
+        // which GetOverlappedResult waits for below.
+        let begun = unsafe {
+            if write {
+                WriteFile(handle, byte.as_ptr(), 1, null_mut(), &raw mut overlapped)
+            } else {
+                ReadFile(
+                    handle,
+                    byte.as_mut_ptr(),
+                    1,
+                    null_mut(),
+                    &raw mut overlapped,
+                )
+            }
+        };
+        let error = io::Error::last_os_error();
+        if begun != 0 || is(&error, ERROR_IO_PENDING) {
+            break;
+        }
+        // No client has connected yet.
+        assert!(is(&error, ERROR_PIPE_LISTENING), "{error}");
+        assert!(Instant::now() < deadline, "no client came");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: the operation began on this live handle with this record.
+    let waited = unsafe { GetOverlappedResult(handle, &raw const overlapped, &raw mut moved, 1) };
+    assert_ne!(waited, 0, "{}", io::Error::last_os_error());
+    assert_eq!(moved, 1);
+}
+
+fn is(error: &io::Error, code: u32) -> bool {
+    error.raw_os_error() == i32::try_from(code).ok()
+}
+
+#[test]
+#[ignore = "makes a local account, so it needs an administrator on a machine of its own"]
+fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
+    let base = tempfile::Builder::new()
+        .tempdir_in(std::env::var_os("PUBLIC").unwrap())
+        .unwrap();
+    let ours = address("ours");
+    let theirs = address("theirs");
+    let _server = create_server_end(&ours, true).unwrap();
+    let script = base.path().join("other.ps1");
+    fs::write(&script, OTHER_ACCOUNT).unwrap();
+    let said = base.path().join("said.txt");
+    let mut other = Script::start(&[
+        script.as_os_str(),
+        base.path().as_os_str(),
+        ours.file_name().unwrap(),
+        theirs.file_name().unwrap(),
+    ]);
+    let said = wait_for(&said);
+    // It asked our pipe for a connection and for an end of its own.
+    assert!(said.contains("connect refused"), "{said}");
+    assert!(said.contains("further end refused"), "{said}");
+
+    // It holds the other name, open to everyone: it can't be taken over, and
+    // a client that gets through sees whose it is.
+    assert!(create_server_end(&theirs, true).is_err());
+    let client = open_client_end(&theirs).unwrap();
+    let refused = verify_named_pipe_server_same_user(client.as_raw_handle());
+    assert!(
+        matches!(refused, Err(PeerIdentityError::IdentityMismatch { .. })),
+        "{refused:?}"
+    );
+    drop(client);
+    fs::write(base.path().join("enough"), "").unwrap();
+    other.finish();
+}
+
+/// Runs a script as a new account and waits for it. That one tries our pipe,
+/// then serves a name of its own.
+const OTHER_ACCOUNT: &str = r#"
+param([string]$Base, [string]$Ours, [string]$Theirs)
+$ErrorActionPreference = "Stop"
+$name = "dure-other-" + (Get-Random -Maximum 99999)
+$password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+New-LocalUser -Name $name -Password $password | Out-Null
+try {
+  icacls $Base /grant "${name}:(OI)(CI)M" | Out-Null
+  @'
+param([string]$Base, [string]$Ours, [string]$Theirs)
+$said = ""
+try {
+  $client = New-Object IO.Pipes.NamedPipeClientStream(".", $Ours, [IO.Pipes.PipeDirection]::InOut)
+  $client.Connect(2000); $said += "connect worked`n"
+} catch [UnauthorizedAccessException] { $said += "connect refused`n" } catch { $said += "connect $_`n" }
+try {
+  $null = New-Object IO.Pipes.NamedPipeServerStream($Ours, [IO.Pipes.PipeDirection]::InOut, 10)
+  $said += "further end worked`n"
+} catch [UnauthorizedAccessException] { $said += "further end refused`n" } catch { $said += "further end $_`n" }
+$open = New-Object IO.Pipes.PipeSecurity
+$everyone = New-Object Security.Principal.SecurityIdentifier("S-1-1-0")
+$open.AddAccessRule((New-Object IO.Pipes.PipeAccessRule($everyone, "FullControl", "Allow")))
+$server = New-Object IO.Pipes.NamedPipeServerStream($Theirs, [IO.Pipes.PipeDirection]::InOut, 10, "Byte", "None", 0, 0, $open)
+[IO.File]::WriteAllText("$Base\said.txt", $said + "done")
+while (-not (Test-Path "$Base\enough")) { Start-Sleep -Milliseconds 100 }
+'@ | Set-Content "$Base\inner.ps1"
+  $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+  $inner = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Base\inner.ps1`" `"$Base`" $Ours $Theirs" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
+  $null = $inner.Handle
+  $inner.WaitForExit()
+} finally {
+  Remove-LocalUser -Name $name
+}
+"#;
+
+/// Not a test of its own: what the next one starts with low integrity, by a
+/// copy of this program in a folder that is named as the pipe is.
+#[test]
+#[ignore = "only another test starts it"]
+fn a_sandboxed_program() {
+    let program = std::env::current_exe().unwrap();
+    if program.file_stem() != Some(OsStr::new("sandboxed")) {
+        return;
+    }
+    let folder = program.parent().unwrap().file_name().unwrap();
+    let address = Path::new(r"\\.\pipe").join(folder);
+    let refused = open_client_end(&address).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+    // Windows keeps such a program from writing by itself, not from reading.
+    let refused = fs::File::open(&address).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_sandboxed_program_of_this_account_cannot_open_a_private_pipe() {
+    let base = tempfile::tempdir().unwrap();
+    let program = base.path().join("sandboxed.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    // A program whose file has this label runs with low integrity.
+    let labelled = Command::new("icacls")
+        .arg(&program)
+        .args(["/setintegritylevel", "Low"])
+        .output()
+        .unwrap();
+    assert!(labelled.status.success(), "{labelled:?}");
+    let address = Path::new(r"\\.\pipe").join(base.path().file_name().unwrap());
+    let _server = create_server_end(&address, true).unwrap();
+    let test = module_path!().split_once("::").unwrap().1;
+    let ran = Command::new(&program)
+        .args([
+            &format!("{test}::a_sandboxed_program"),
+            "--exact",
+            "--ignored",
+        ])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("1 passed"));
+    // An ordinary program of this account gets in.
+    drop(open_client_end(&address).unwrap());
+}
+
+/// The two programs of one account. Each is a copy of this test program, and
+/// knows by its file name which one it is.
+const PROGRAMS: [&str; 2] = ["ordinary", "elevated"];
+
+/// Not a test of its own: what the next one starts as each of [`PROGRAMS`].
+/// It serves a pipe, connects to the other's, and leaves beside itself what it
+/// makes of both ends.
+#[test]
+#[ignore = "only another test starts it"]
+fn one_of_two_programs_of_an_account() {
+    let program = std::env::current_exe().unwrap();
+    let base = program.parent().unwrap();
+    let us = program.file_stem().unwrap().to_str().unwrap();
+    // A run of all tests comes by here too.
+    let Some(other) = PROGRAMS.iter().position(|name| *name == us) else {
+        return;
+    };
+    let other = PROGRAMS[1 - other];
+    let folder = base.file_name().unwrap().to_str().unwrap();
+    let address = |name: &str| PathBuf::from(format!(r"\\.\pipe\hmux-{folder}-{name}"));
+    let server = create_server_end(&address(us), true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let client = loop {
+        match open_client_end(&address(other)) {
+            Ok(client) => break client,
+            Err(error) if Instant::now() < deadline => {
+                assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    let to_server = verify_named_pipe_server_same_user(client.as_raw_handle());
+    exchange(&client, true);
+    exchange(&server, false);
+    let to_client = verify_named_pipe_same_user(server.as_raw_handle());
+    let said = format!("server: {to_server:?}\nclient: {to_client:?}\ndone");
+    fs::write(base.join(format!("{us}.txt")), said).unwrap();
+    // The other end has to be there while it is looked at.
+    wait_for(&base.join(format!("{other}.txt")));
+}
+
+#[test]
+#[ignore = "makes a local account, so it needs an administrator on a machine of its own"]
+fn an_accounts_elevated_and_ordinary_programs_refuse_each_other() {
+    let base = tempfile::Builder::new()
+        .tempdir_in(std::env::var_os("PUBLIC").unwrap())
+        .unwrap();
+    for name in PROGRAMS {
+        let copy = base.path().join(name).with_extension("exe");
+        fs::copy(std::env::current_exe().unwrap(), copy).unwrap();
+    }
+    let script = base.path().join("both.ps1");
+    fs::write(&script, BOTH_PROGRAMS).unwrap();
+    let test = module_path!().split_once("::").unwrap().1;
+    let both = format!("{test}::one_of_two_programs_of_an_account");
+    let mut started = Script::start(&[script.as_os_str(), base.path().as_os_str(), both.as_ref()]);
+    started.finish();
+    for name in PROGRAMS {
+        let said = wait_for(&base.path().join(name).with_extension("txt"));
+        assert!(
+            said.contains("server: Err(SecurityPostureMismatch)")
+                && said.contains("client: Err(SecurityPostureMismatch)"),
+            "{name}: {said}"
+        );
+    }
+}
+
+/// Starts the two programs as a new administrator's account: the ordinary one
+/// as every program of it starts, the elevated one from there, as a person
+/// does with "Run as administrator".
+const BOTH_PROGRAMS: &str = r#"
+param([string]$Base, [string]$Test)
+$ErrorActionPreference = "Stop"
+$name = "dure-admin-" + (Get-Random -Maximum 9999)
+$password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
+New-LocalUser -Name $name -Password $password | Out-Null
+try {
+  Add-LocalGroupMember -Group Administrators -Member $name
+  icacls $Base /grant "${name}:(OI)(CI)M" | Out-Null
+  @"
+Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -Command $Base\elevated.exe $Test --exact --ignored *> $Base\elevated.log"
+$Base\ordinary.exe $Test --exact --ignored *> $Base\ordinary.log
+"@ | Set-Content "$Base\inner.ps1"
+  $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+  $inner = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Base\inner.ps1`"" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
+  $null = $inner.Handle
+  $inner.WaitForExit()
+  Get-Content $Base\ordinary.log, $Base\elevated.log
+} finally {
+  Remove-LocalUser -Name $name
+}
+"#;

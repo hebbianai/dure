@@ -53,6 +53,7 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
+import { appThatStartedItIsGone, noteAppStart } from "./local-backend-app-start.mjs";
 import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
@@ -751,9 +752,9 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  return spawnService(executable, argv, {
+  return noteAppStart(root, environment, spawnService(executable, argv, {
     cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
-  });
+  }));
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -1062,15 +1063,12 @@ async function ensureService(options) {
     }
     // Activation selects the complete immutable installation. Its sibling CLI
     // launches connectors, so an identical binary in another bundle is not the
-    // requested owner. Ordinary compatible connections returned above.
+    // requested owner. Ordinary compatible connections returned above. On a Mac
+    // an open app also replaces the owner that an app now gone has started.
     if (
       observation &&
-      currentServiceAuthority(
-        existingDescriptor,
-        observation,
-        controlPlaneIdentity,
-        hmuxIdentity,
-      )
+      currentServiceAuthority(existingDescriptor, observation, controlPlaneIdentity, hmuxIdentity) &&
+      !appThatStartedItIsGone(root, existingDescriptor.processId, options.environment)
     ) {
       return profileForDescriptor(existingDescriptor);
     }

@@ -25,7 +25,6 @@ export function KeepWhole({
 	// The parts between the mentions and the mentions take turns.
 	return text.split(mentions).map((part, index) => (
 		// The parts of one fixed sentence never move.
-		// biome-ignore lint/suspicious/noArrayIndexKey: see above
 		<Fragment key={index}>
 			{index % 2 === 1 ? (
 				<span className={cn("whitespace-nowrap", className)}>{part}</span>

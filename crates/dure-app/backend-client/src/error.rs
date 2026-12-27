@@ -3,6 +3,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::local_stream::PeerRefused;
+
 /// An isolated request for which the transport could not open a connection.
 pub const BACKEND_NOT_CONNECTED: &str = "backend_transport_not_connected";
 
@@ -101,6 +103,17 @@ impl DureBackendTransportError {
     }
 }
 
+impl From<PeerRefused> for DureBackendTransportError {
+    fn from(refused: PeerRefused) -> Self {
+        let mut error = Self::untrusted_peer();
+        // The one reason a person can end.
+        if refused == PeerRefused::OtherRights {
+            error.message = refused.to_string();
+        }
+        error
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +138,17 @@ mod tests {
                 failure(code)
             );
         }
+    }
+
+    #[test]
+    fn a_peer_with_other_rights_is_refused_with_what_to_do() {
+        let error = DureBackendTransportError::from(PeerRefused::OtherRights);
+        assert_eq!(error.code, DureBackendTransportError::untrusted_peer().code);
+        assert!(error.message.contains("start both the same way"));
+        assert_eq!(
+            DureBackendTransportError::from(PeerRefused::OtherAccount),
+            DureBackendTransportError::untrusted_peer()
+        );
     }
 
     #[test]

@@ -24,6 +24,7 @@ mod codex_trust;
 mod conv;
 mod conversation_commands;
 mod design_mode;
+mod dictation;
 mod mobile_simulator;
 mod screen_capture;
 mod webview_storage;
@@ -2266,6 +2267,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = dictation::configure(builder);
     let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     let builder = webview_recovery::configure(builder);
@@ -2548,6 +2550,11 @@ pub fn run() {
             home_dir,
             ssh_copy_account,
             read_clipboard_image,
+            dictation::dictation_status,
+            dictation::dictation_model_download,
+            dictation::dictation_start,
+            dictation::dictation_cancel,
+            dictation::dictation_finish,
             save_temp_image,
             dropped_files::save_temp_file,
             dropped_files::save_file_as,
@@ -2694,6 +2701,7 @@ pub fn run() {
         if matches!(event, tauri::RunEvent::Exit) {
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
+            dictation::end(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
             // The process ends without dropping the backend connections it
             // was still opening.

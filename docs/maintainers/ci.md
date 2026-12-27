@@ -151,8 +151,13 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+Its part `private` runs beside that with `pnpm private:windows`: it tests what
+keeps sign-in files (`dure-private-files`) and the backend's pipe
+(`dure-backend-client`, `hmux-local-platform`) to one account there. These tests
+make local accounts and a small drive, so run them only on a machine that is
+thrown away.
 The process sampler, which Hmux, the app core and the desktop app link without
-its tests, is formatted, tested and linted on Linux with `pnpm sampler:verify`,
+its tests, is formatted, tested and linted on Linux and Windows with `pnpm sampler:verify`,
 the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
@@ -176,9 +181,9 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
-about 100 seconds; a failing test still names its file and line. For a backtrace with
-line numbers, run the test on a Mac with full debug info:
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+a failing test still names its file and line. For a backtrace with
+line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
@@ -219,9 +224,20 @@ off](ci-switches.md) without a merge.
 ## The Windows installer
 
 The [Windows installer workflow](../../.github/workflows/windows-desktop.yml) builds
-the installer, starts the packaged app, and then runs the Rust tests and lint of
+the installer and runs the Rust tests and lint of
 the desktop app's Windows program, the same two commands as in
-`pnpm app:windows:verify`, which no other check runs. It is not part of
+`pnpm app:windows:verify`, which no other check runs. On another Windows machine
+[a smoke](../../scripts/qa/windows-desktop-smoke.mjs) then goes a person's way:
+it installs the app without choices, opens a terminal, closes the app, installs
+it again, finds that terminal still running, and uninstalls the app with
+terminals open, first cancelling at the warning about them. Nothing is left
+behind but the person's data.
+[The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
+last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
+installs the last nightly build and updates it to the new one from the app, with
+a terminal open. It answers the update feed's address on its own machine and never
+reads the public feed. The kept build's own updater does the work, so a change
+that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails. It builds a pull
 request, except Dependabot's ([below](#dependabot-pull-requests)), only when a
@@ -232,9 +248,41 @@ otherwise wait for. For a change to Windows code, set the label before the push 
 the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
 all jobs of the pull request's `Windows desktop installer` run. Without the
-label, a change to the desktop's code still gets the Windows compile check
-([above](#the-required-result)); the installer workflow adds the packaging, a
-launch, and those tests and lint.
+label, a change to the desktop's code still gets the Windows checks
+([above](#the-required-result)); the installer workflow adds the packaging, the
+smoke, and those tests and lint.
+
+[Windows release build](../../.github/workflows/windows-release.yml) runs the same
+build and smokes for every release once its Release run has succeeded, from the
+release's own commit. The release doesn't wait for it, and it takes no Mac: the
+checkout helpers come from the release's Linux supply, and the terminal core
+proof from the newest nightly Windows build with the same recipe. It publishes
+nothing; its installer is unsigned and kept for 3 days. A failure opens an issue.
+If the recipe changed since the last night, the run fails; start it again after
+the next one with `gh workflow run windows-release.yml -f tag=vX.Y.Z`. It also
+fails for a release without Linux packages (`DURE_RELEASE_LINUX` off).
+
+Signing is prepared and off. The job `sign` takes the tested installer, has
+Microsoft's Azure Artifact Signing sign every program in it and the installer
+itself, and checks each signature. It uploads the result for 3 days and publishes
+nothing. Before the repository variable `WINDOWS_SIGNING` is set to `on`, a
+maintainer creates, in this order:
+
+1. in this repository, the environment `windows-release`, as `macos-release` is set
+   up: open to `main` only, with a required reviewer and without administrator
+   bypass. It comes first, and stays as long as the next step's credential exists:
+   GitHub makes a missing environment by itself, without any protection, and then
+   anybody who can push a branch could sign;
+2. in Azure, a signing account with a public trust certificate profile, and an app
+   registration without a password. Its role is `Artifact Signing Certificate
+   Profile Signer` on that profile only. Its federated credential has the subject
+   `repo:hebbianai@212116736/dure@1316923296:environment:windows-release`;
+3. in the environment, the variables `AZURE_SIGNING_ENDPOINT`,
+   `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE`, `AZURE_CLIENT_ID` and
+   `AZURE_TENANT_ID`. None of them is a secret.
+
+Approve a signing within 3 days: the installer is gone after that, and the Windows
+builds of later releases wait until then.
 
 ## Dependency advisories
 

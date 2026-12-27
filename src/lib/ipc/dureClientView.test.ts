@@ -272,6 +272,17 @@ describe("Dure client-view IPC transport", () => {
 			error: { kind: "unavailable" },
 		});
 
+		// Its start failed so far; a later attempt may work (#4418).
+		const notStarted = createDureClientViewStateTransport({
+			invokeCommand: vi.fn(async () => {
+				throw { code: "backend_reconcile_failed", message: "not started yet" };
+			}),
+		});
+		expect(await notStarted.readAuthority(namespace)).toMatchObject({
+			ok: false,
+			error: { kind: "unavailable" },
+		});
+
 		const malformed = createDureClientViewStateTransport({
 			invokeCommand: vi.fn(async () => ({ schemaVersion: 1, result: {} })),
 		});

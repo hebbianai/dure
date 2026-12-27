@@ -61,6 +61,7 @@ import {
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
 import { openNativeDesktopWindow, webviewStorageOptions } from "@/lib/ipc/core";
 import { keepOnTopWindowOptions } from "@/lib/workspace/window/windowKeepOnTop";
+import { savedWindowFrameOptions } from "@/lib/workspace/window/windowSavedFrameRuntime";
 import {
 	agentSessionWindowLabel,
 	popoutWindowLabel,
@@ -373,6 +374,8 @@ async function revealOrCreateSecondaryWindow({
       url,
       title,
       ...frame,
+      // A window whose size and place were saved comes back there.
+      ...(await savedWindowFrameOptions(label)),
       ...GLASS_WINDOW_NATIVE_OPTIONS,
       ...keepOnTopWindowOptions(label),
       focus,
