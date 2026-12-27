@@ -1702,16 +1702,15 @@ describe("PaneChrome", () => {
   it("says that a terminal ended, and nothing while it runs", () => {
     const sessionId = "managed-shell-ended";
     const workspaceId = "dure-local-shells-v1";
-    const session = hmuxSessionMetadataFixture({ sessionId, workspaceId });
-    useStore.setState({ hmuxSessionMetadata: session });
     renderPane(`term:${sessionId}`, {
       sessionId,
       cwd: "/repo",
       binding: hmuxManagedBinding(sessionId, workspaceId),
     });
     expect(screen.queryByText(t("common.exited"))).toBeNull();
-    const [summary] = Object.values(session);
-    act(() => useStore.getState().setHmuxSessionMetadata({ ...summary, lifecycle: "exited" }));
+    const paneHealthId = `detached:term:${sessionId}`;
+    testPaneHealthIds.add(paneHealthId);
+    act(() => publishHmuxPaneHealthObservation(paneHealthId, { kind: "connection", state: "ended" }));
     expect(screen.getByText(t("common.exited"))).toBeTruthy();
   });
 

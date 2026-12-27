@@ -59,7 +59,6 @@ import {
   paneHealthChipTitle,
 } from "@/lib/workspace/pane/paneHealthDetail";
 import { PROVIDERS, type Agent } from "@/types";
-import { isExitedHmuxSession } from "@/lib/agents/agentRuntimeLiveness";
 import { useAgentDisplayState } from "@/components/agents/useAgentDisplayState";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { restingMarkState, shownAgentState } from "@/lib/agents/agentStateModel";
@@ -443,10 +442,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     : null;
   // An agent's pane says it in its content; a plain terminal only stops.
   const terminalEnded =
-    component === "terminal" &&
-    !healthChip &&
-    hmuxSessionMetadata !== undefined &&
-    isExitedHmuxSession(hmuxSessionMetadata);
+    component === "terminal" && hmuxHealth?.state === "ended";
   const conversion = usePaneSessionConversion({
     binding: hmuxBinding,
     component,

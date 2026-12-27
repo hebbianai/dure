@@ -25,7 +25,6 @@ import {
   type RemoteHmuxManagedReturnV1,
   sameRemoteHmuxBinding,
 } from "@/lib/hmux/remote/remoteHmuxRuntimeTransition";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { notifyTerminalEvent } from "@/lib/agents/agentAttentionNotifier";
 import { t } from "@/lib/i18n";
 import type {
@@ -269,13 +268,6 @@ export function TerminalPanel(props: IDockviewPanelProps<TerminalPanelParams>) {
       ) {
         return;
       }
-      const { hmuxSessionMetadata, setHmuxSessionMetadata } = useStore.getState();
-      const session = isHmuxPaneBinding(current)
-        ? hmuxSessionMetadata[hmuxSessionMetadataKey(current.workspaceId, current.sessionId)]
-        : undefined;
-      // The pane's header and its row in Spaces say so at once, before the
-      // Host lists the session as ended.
-      if (session) setHmuxSessionMetadata({ ...session, lifecycle: "exited", health: "exited" });
       if (endedByItself(receipt)) {
         void notifyTerminalEvent(ended, "exited", t("app.notifications.terminalEnded"), `terminal-ended:${ended}`);
       }

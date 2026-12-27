@@ -2328,7 +2328,8 @@ describe("StructuredTerminalView resize transaction", () => {
 	it("delivers the Host exit receipt's code to the session-exit callback", async () => {
 		const onExit = vi.fn();
 		const onRecords = installAttachMock();
-		const view = renderTerminalView({ onHmuxSessionExit: onExit });
+		const paneHealthId = "desktop-a:term:ended";
+		const view = renderTerminalView({ onHmuxSessionExit: onExit, paneHealthId });
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
 		await deliverViewportFrame(onRecords[0], { texts: ["before exit"] });
 
@@ -2359,6 +2360,8 @@ describe("StructuredTerminalView resize transaction", () => {
 		// Nothing reads what is typed there any more.
 		expect(cursor()).toBe("none");
 		expect(visibleTerminalText(view.container)).toContain("before exit");
+		// The pane's header says it from here, on this computer and on a server.
+		expect(getHmuxPaneHealth(paneHealthId)?.state).toBe("ended");
 	});
 
 	describe("a free terminal that ended unseen", () => {
