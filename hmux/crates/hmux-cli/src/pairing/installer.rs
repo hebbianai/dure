@@ -48,7 +48,6 @@ pub(crate) const DEFAULT_REMOTE_HMUX: &str = "\"$HOME/.local/bin/hmux\"";
 
 /// Request handed to `hmux pair apply-authorized-key` on stdin.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct ApplyRequest {
     pub(crate) version: u32,
     pub(crate) entry: String,
