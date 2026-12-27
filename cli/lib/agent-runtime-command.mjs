@@ -61,7 +61,8 @@ export async function inspectRuntimeIntent({ agentId, target, stage, backend, re
  * Undefined where nothing names it, as from a backend that can't be asked. */
 export async function readAgentRuntimeHold({ agentId, backend, requestBackend }) {
   try {
-    const { result } = await requestBackend(backend.profile, { operation: "agent_runtime.at_rest.inspect",
+    // Short: Ctrl-C and the end of the wait come after it.
+    const { result } = await requestBackend({ ...backend.profile, deadlineMs: 10_000 }, { operation: "agent_runtime.at_rest.inspect",
       requiredCapabilities: [AGENT_RUNTIME_AT_REST_CAPABILITY], body: { schemaVersion: 1, agentId } }, backend.transportOptions);
     if (typeof result?.reasonCode !== "string") return undefined;
     return { reasonCode: result.reasonCode, backgroundWork: normalizeBackgroundWork(result.backgroundWork) };

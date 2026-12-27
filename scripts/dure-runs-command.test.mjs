@@ -2639,7 +2639,7 @@ describe("Run account switching", () => {
       if (r.operation === "agent_runtime.at_rest.inspect") {
         kept.holdReads += 1;
         if (kept.cannotSay) {
-          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "unsupported_operation" } });
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_operation_unsupported" } });
         }
         return { result: { schemaVersion: 1, ...(kept.busy ? { reasonCode: kept.busy } : {}),
           ...(kept.backgroundWork ? { backgroundWork: kept.backgroundWork } : {}) } };
@@ -2758,6 +2758,7 @@ describe("Run account switching", () => {
   it.each([
     ["the same work holds it", () => {}, 1],
     ["other work holds it since", (kept) => { kept.backgroundWork = shell("shell-2", "Watch the logs"); }, 2],
+    ["the work can't be named any more", (kept) => { kept.backgroundWork = undefined; }, 1],
     ["nothing names what holds it", (kept) => { kept.busy = undefined; }, 1],
     ["its backend can't be asked", (kept) => { kept.cannotSay = true; }, 1],
   ])("--when-idle speaks up again only for something new: %s (#2961)", async (_label, change, notices) => {

@@ -362,8 +362,11 @@ export async function collectRunAccountSwitch({
       agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error });
   };
   const say = (error) => {
-    const names = JSON.stringify(error.backgroundWork?.items.map(({ id }) => id) ?? []);
-    if (error.reasonCode !== undefined && error.reasonCode === reason && names === named) return;
+    // Only work that outlived its turn counts as news. A read that can't
+    // name it says nothing new.
+    const { items = [], scheduled = [] } = (error.reasonCode === "agent_background_work" && error.backgroundWork) || {};
+    const names = [...items, ...scheduled].map(({ id }) => id).join(" ");
+    if (error.reasonCode !== undefined && error.reasonCode === reason && (!names || names === named)) return;
     reason = error.reasonCode;
     named = names;
     tell(error);

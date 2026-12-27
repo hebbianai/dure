@@ -283,18 +283,24 @@ pub(crate) async fn holding(
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
         return Err("agent_runtime_at_rest_inspect_request_invalid".into());
     }
-    let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+    let (change, observed) = {
+        let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
+        (
+            held(state, &body.agent_id).await?,
+            crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?,
+        )
+    };
     let now = clock_at_least(0)?;
-    let refusal = match held(state, &body.agent_id).await? {
-        Some(change) if change.waits_at(now) => {
-            match crate::agent_runtime_projection::read_locked(state, &body.agent_id).await? {
-                crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
-                    selection,
-                    authority,
-                } => holds(state, &selection, &authority, &change).await,
-                _ => None,
-            }
-        }
+    // The session is asked without the lock: a try at its Agent's rest
+    // finds the lock free.
+    let refusal = match (change, observed) {
+        (
+            Some(change),
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            },
+        ) if change.waits_at(now) => holds(state, &selection, &authority, &change).await,
         _ => None,
     };
     let mut answer =
@@ -332,7 +338,8 @@ async fn holds(
         return None;
     }
     let conversation = authority.provider_conversation_ref();
-    // Prompts scheduled for later hold only a move into Chat.
+    // Prompts scheduled for later hold only a move into Chat, unless text
+    // that was not sent stands beside them.
     let moves = change.choice.still_moves_from(source.interaction_profile);
     let busy = if inspection.is_stop_boundary() {
         if inspection.is_settled_on_error() {
@@ -340,7 +347,7 @@ async fn holds(
         } else {
             None
         }
-    } else if inspection.only_scheduled_work() == Some(true) {
+    } else if inspection.managed_stop_scheduled_work_fence().is_ok() {
         None
     } else {
         Some(source_busy_refusal(state, source, &inspection, conversation).await)

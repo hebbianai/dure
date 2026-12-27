@@ -266,6 +266,23 @@ async fn what_holds_a_terminal_agents_change_is_read_from_its_session() {
             show_its_terminal(&state, shown.clone()).await;
             assert_eq!(reason(&state).await, holds, "{label}: {shown}");
         }
+        // Text that was not sent holds either change beside those prompts.
+        show_its_terminal(
+            &state,
+            json!({"activity": "working", "background_work": true, "scheduled_only": true}),
+        )
+        .await;
+        for session in fs::read_dir(&state.hmux_identity.discovery_root).unwrap() {
+            let path = session.unwrap().path();
+            let Ok(mut shown) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap()) else {
+                continue;
+            };
+            if shown.get("controllerInputPending").is_some() {
+                shown["controllerInputPending"] = json!(true);
+                fs::write(&path, shown.to_string()).unwrap();
+            }
+        }
+        assert_eq!(reason(&state).await, "controller_input_pending", "{label}");
         assert!(launcher.requests().is_empty(), "{label}");
         assert_eq!(held(&state).await, kept, "{label}");
     }
