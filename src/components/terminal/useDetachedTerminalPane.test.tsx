@@ -20,7 +20,10 @@ import {
 const input = { text: "make test", appendEnter: true };
 const typed = () => invokePaneAction("term:a", "terminal.input", input);
 
-beforeEach(() => commandInput.mockReset().mockResolvedValue({}));
+// In braces: Vitest runs a function that this returns, and the mock is one.
+beforeEach(() => {
+	commandInput.mockReset().mockResolvedValue({});
+});
 afterEach(cleanup);
 
 it("types through the Host while the pane shows no terminal", async () => {
