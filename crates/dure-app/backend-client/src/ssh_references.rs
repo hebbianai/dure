@@ -1,16 +1,19 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use dure_private_files::LeftFolders;
+use dure_private_files::{
+    Entry as KeptEntry, LeftFolders, assert_owner_directory, create_private_file,
+    open_without_following,
+};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
+use super::kept_file::{FileState, owner_only_regular};
 use super::pinned_keys::{PinnedKey, every_key_under, keys_under};
 use super::{
     DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
@@ -18,13 +21,12 @@ use super::{
     valid_profile_id,
 };
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub const CATALOG_FILE: &str = "backend-ssh-references.json";
 const MAX_REFERENCES: usize = 64;
 const MAX_MATERIAL_BYTES: u64 = 1024 * 1024;
-const PINNED_MATERIAL_PARENT: &str = "/tmp";
 const PINNED_MATERIAL_PREFIX: &str = "dure-ssh-material-";
 const KNOWN_HOSTS_NAME: &str = "known_hosts";
 const IDENTITY_NAME: &str = "identity";
@@ -46,11 +48,20 @@ const LEFT_MATERIAL: LeftFolders<'static> = LeftFolders {
     unchanged_for: Duration::from_secs(24 * 60 * 60),
 };
 
+/// Where the folders are made: on Windows in this account's own temporary
+/// folder.
+fn material_parent() -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from("/tmp");
+    #[cfg(windows)]
+    std::env::temp_dir()
+}
+
 /// Removes the temporary SSH folders that a Dure process which ended left
 /// more than a day ago, and returns how many. For a program's start.
 #[must_use]
 pub fn remove_left_ssh_folders() -> usize {
-    LEFT_MATERIAL.remove_from(Path::new(PINNED_MATERIAL_PARENT))
+    LEFT_MATERIAL.remove_from(&material_parent())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -105,9 +116,16 @@ impl Held {
         }
         let folder = tempfile::Builder::new()
             .prefix(PINNED_MATERIAL_PREFIX)
-            .tempdir_in(PINNED_MATERIAL_PARENT)
+            .tempdir_in(material_parent())
             .map(Arc::new)
             .map_err(|_| unavailable())?;
+        // On Windows it has the access list of this account's own folder.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o700))
+                .map_err(|_| unavailable())?;
+        }
         held.folders.retain(|folder| folder.strong_count() > 0);
         held.folders.push(Arc::downgrade(&folder));
         Ok(folder)
@@ -166,32 +184,6 @@ pub fn not_pinned() -> DureBackendTransportError {
     )
 }
 
-fn same_snapshot(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    left.dev() == right.dev()
-        && left.ino() == right.ino()
-        && left.len() == right.len()
-        && left.mtime() == right.mtime()
-        && left.mtime_nsec() == right.mtime_nsec()
-        && left.ctime() == right.ctime()
-        && left.ctime_nsec() == right.ctime_nsec()
-}
-
-fn current_user_owns(uid: u32) -> bool {
-    uid == unsafe { libc::geteuid() }
-}
-
-fn owner_only_regular(metadata: &std::fs::Metadata, maximum: u64) -> bool {
-    metadata.is_file()
-        && current_user_owns(metadata.uid())
-        && metadata.mode() & 0o077 == 0
-        && metadata.len() > 0
-        && metadata.len() <= maximum
-}
-
-fn owner_only_directory(metadata: &std::fs::Metadata) -> bool {
-    metadata.is_dir() && current_user_owns(metadata.uid()) && metadata.mode() & 0o777 == 0o700
-}
-
 pub(crate) fn valid_path(path: &Path) -> bool {
     path.is_absolute()
         && path
@@ -235,90 +227,67 @@ fn material_with_hook(
     if !valid_path(&path) {
         return Err(unavailable());
     }
-    let path_before = std::fs::symlink_metadata(&path).map_err(|_| unavailable())?;
+    let path_before = KeptEntry::at(&path).map_err(|_| unavailable())?;
     if !owner_only_regular(&path_before, MAX_MATERIAL_BYTES) {
         return Err(unavailable());
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| unavailable())?;
-    let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !same_snapshot(&path_before, &before) {
+    let mut file =
+        open_without_following(&path, OpenOptions::new().read(true)).map_err(|_| unavailable())?;
+    let before = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES)
+        || FileState::of(&path_before) != FileState::of(&before)
+    {
         return Err(unavailable());
     }
     after_open();
-    let mut source = Vec::with_capacity(before.len() as usize);
+    let mut source = Vec::with_capacity(before.metadata().len() as usize);
     (&mut file)
         .take(MAX_MATERIAL_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unavailable())?;
-    let after = file.metadata().map_err(|_| unavailable())?;
-    let path_after = std::fs::symlink_metadata(&path).map_err(|_| unavailable())?;
-    if source.len() as u64 != before.len()
+    let after = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    let path_after = KeptEntry::at(&path).map_err(|_| unavailable())?;
+    if source.len() as u64 != before.metadata().len()
         || !owner_only_regular(&after, MAX_MATERIAL_BYTES)
         || !owner_only_regular(&path_after, MAX_MATERIAL_BYTES)
-        || !same_snapshot(&before, &after)
-        || !same_snapshot(&after, &path_after)
+        || FileState::of(&before) != FileState::of(&after)
+        || FileState::of(&after) != FileState::of(&path_after)
     {
         return Err(unavailable());
     }
     let identity = FileIdentity {
         path,
         digest: Sha256::digest(&source).into(),
-        device: after.dev(),
-        inode: after.ino(),
-        size: after.len(),
-        modified_seconds: after.mtime(),
-        modified_nanoseconds: after.mtime_nsec(),
-        changed_seconds: after.ctime(),
-        changed_nanoseconds: after.ctime_nsec(),
+        state: FileState::of(&after),
     };
     Ok((identity, source))
 }
 
-fn matches_identity(metadata: &std::fs::Metadata, identity: &FileIdentity) -> bool {
-    metadata.dev() == identity.device
-        && metadata.ino() == identity.inode
-        && metadata.len() == identity.size
-        && metadata.mtime() == identity.modified_seconds
-        && metadata.mtime_nsec() == identity.modified_nanoseconds
-        && metadata.ctime() == identity.changed_seconds
-        && metadata.ctime_nsec() == identity.changed_nanoseconds
-}
-
-fn same_open_material(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    left.dev() == right.dev()
-        && left.ino() == right.ino()
-        && left.len() == right.len()
-        && left.mtime() == right.mtime()
-        && left.mtime_nsec() == right.mtime_nsec()
-        && ((left.ctime() == right.ctime() && left.ctime_nsec() == right.ctime_nsec())
-            || right.nlink() < left.nlink())
+/// Unchanged, or only fewer names since: a file replaced meanwhile loses one.
+fn same_open_material(left: &KeptEntry, right: &KeptEntry) -> bool {
+    let (before, after) = (FileState::of(left), FileState::of(right));
+    before == after || (before.same_content(&after) && right.links() < left.links())
 }
 
 fn read_exact_material(
     identity: &FileIdentity,
     after_open: &impl Fn(&Path),
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&identity.path)
+    let mut file = open_without_following(&identity.path, OpenOptions::new().read(true))
         .map_err(|_| unavailable())?;
-    let before = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || !matches_identity(&before, identity) {
+    let before = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    if !owner_only_regular(&before, MAX_MATERIAL_BYTES) || FileState::of(&before) != identity.state
+    {
         return Err(unavailable());
     }
     after_open(&identity.path);
-    let mut source = Vec::with_capacity(before.len() as usize);
+    let mut source = Vec::with_capacity(before.metadata().len() as usize);
     (&mut file)
         .take(MAX_MATERIAL_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unavailable())?;
-    let after = file.metadata().map_err(|_| unavailable())?;
-    if source.len() as u64 != before.len()
+    let after = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    if source.len() as u64 != before.metadata().len()
         || !owner_only_regular(&after, MAX_MATERIAL_BYTES)
         || !same_open_material(&before, &after)
         || <[u8; 32]>::from(Sha256::digest(&source)) != identity.digest
@@ -334,20 +303,11 @@ fn write_snapshot(
     source: &[u8],
 ) -> Result<PathBuf, DureBackendTransportError> {
     let path = root.join(name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(&path)
-        .map_err(|_| unavailable())?;
+    let mut file = create_private_file(&path).map_err(|_| unavailable())?;
     file.write_all(source).map_err(|_| unavailable())?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|_| unavailable())?;
-    let metadata = file.metadata().map_err(|_| unavailable())?;
-    if !owner_only_regular(&metadata, MAX_MATERIAL_BYTES)
-        || metadata.len() != source.len() as u64
-        || metadata.mode() & 0o777 != 0o600
+    let written = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    if !owner_only_regular(&written, MAX_MATERIAL_BYTES)
+        || written.metadata().len() != source.len() as u64
     {
         return Err(unavailable());
     }
@@ -377,11 +337,20 @@ fn checked_identity(
 
 /// A link to the key file at `path`. `ssh` follows it and checks the file's
 /// own mode, and the link's plain name keeps white space and the characters
-/// `ssh` expands (`%`, `$`) out of its options.
+/// `ssh` expands (`%`, `$`) out of its options. On Windows, where a link needs
+/// rights an ordinary account lacks, a profile with a key file is refused.
 fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTransportError> {
-    let link = root.join(IDENTITY_NAME);
-    std::os::unix::fs::symlink(path, &link).map_err(|_| unavailable())?;
-    Ok(link)
+    #[cfg(unix)]
+    {
+        let link = root.join(IDENTITY_NAME);
+        std::os::unix::fs::symlink(path, &link).map_err(|_| unavailable())?;
+        Ok(link)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (root, path);
+        Err(unavailable())
+    }
 }
 
 /// The keys `selected`'s copy pins that one connection can be held to
@@ -416,7 +385,7 @@ fn keys_of(
     Ok(read(&copy, &name))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn pin_with_hook(
     references: &SshReferences,
     after_open: impl Fn(&Path),
@@ -438,12 +407,7 @@ pub(crate) fn pin(
         .map(|identity| checked_identity(identity, &after_open))
         .transpose()?;
     let owner = Held::new_folder()?;
-    std::fs::set_permissions(owner.path(), std::fs::Permissions::from_mode(0o700))
-        .map_err(|_| unavailable())?;
-    let owner_metadata = std::fs::symlink_metadata(owner.path()).map_err(|_| unavailable())?;
-    if !owner_only_directory(&owner_metadata) {
-        return Err(unavailable());
-    }
+    assert_owner_directory(owner.path()).map_err(|_| unavailable())?;
     let known_hosts = only.map_or(known_hosts_source.as_slice(), str::as_bytes);
     let known_hosts_file = write_snapshot(owner.path(), KNOWN_HOSTS_NAME, known_hosts)?;
     let identity_file = identity
@@ -493,38 +457,35 @@ pub(crate) fn read_catalog_with_hook(
     path: &Path,
     after_open: impl FnOnce(),
 ) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
-    let path_before = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
+    let path_before = match KeptEntry::kept_at(path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unavailable()),
     };
     if !owner_only_regular(&path_before, MAX_SSH_REFERENCE_CATALOG_BYTES) {
         return Err(unavailable());
     }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|_| unavailable())?;
-    let before = file.metadata().map_err(|_| unavailable())?;
+    let mut file =
+        open_without_following(path, OpenOptions::new().read(true)).map_err(|_| unavailable())?;
+    let before = KeptEntry::of(&file).map_err(|_| unavailable())?;
     if !owner_only_regular(&before, MAX_SSH_REFERENCE_CATALOG_BYTES)
-        || !same_snapshot(&path_before, &before)
+        || FileState::of(&path_before) != FileState::of(&before)
     {
         return Err(unavailable());
     }
     after_open();
-    let mut source = Vec::with_capacity(before.len() as usize);
+    let mut source = Vec::with_capacity(before.metadata().len() as usize);
     (&mut file)
         .take(MAX_SSH_REFERENCE_CATALOG_BYTES + 1)
         .read_to_end(&mut source)
         .map_err(|_| unavailable())?;
-    let after = file.metadata().map_err(|_| unavailable())?;
-    let path_after = std::fs::symlink_metadata(path).map_err(|_| unavailable())?;
-    if source.len() as u64 != before.len()
+    let after = KeptEntry::of(&file).map_err(|_| unavailable())?;
+    let path_after = KeptEntry::at(path).map_err(|_| unavailable())?;
+    if source.len() as u64 != before.metadata().len()
         || !owner_only_regular(&after, MAX_SSH_REFERENCE_CATALOG_BYTES)
         || !owner_only_regular(&path_after, MAX_SSH_REFERENCE_CATALOG_BYTES)
-        || !same_snapshot(&before, &after)
-        || !same_snapshot(&after, &path_after)
+        || FileState::of(&before) != FileState::of(&after)
+        || FileState::of(&after) != FileState::of(&path_after)
     {
         return Err(unavailable());
     }

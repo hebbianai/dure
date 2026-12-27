@@ -3,12 +3,17 @@ use super::{
     verify_same_user,
 };
 use crate::windows_security::{
-    WindowsSecurityError, WindowsTokenFacts, current_process_sid, current_process_token_facts,
-    current_thread_token_facts, process_token_facts,
+    OwnedSid, WindowsSecurityError, WindowsTokenFacts, copy_sid, current_process_sid,
+    current_process_token_facts, current_thread_token_facts, process_token_facts,
 };
 use std::io;
 use std::os::windows::io::RawHandle;
-use windows_sys::Win32::Security::RevertToSelf;
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::{
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, RevertToSelf,
+};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, ImpersonateNamedPipeClient};
 
 pub struct WindowsNamedPipePeerIdentity {
@@ -74,13 +79,18 @@ pub fn verify_named_pipe_same_user(
     Ok(KernelPeerCredential::from_kernel(verified))
 }
 
-/// Client-side counterpart to impersonating a named-pipe client. The kernel
-/// reports the process that owns the connected server end; querying that
-/// process token binds the same-user/elevation proof to this carrier rather
-/// than trusting the manifest's pipe name alone.
+/// Client-side counterpart to impersonating a named-pipe client. The pipe
+/// itself has to belong to this account: another ordinary account can't make it
+/// so, while a process number can be given out again. The kernel also reports the
+/// process that made the connected server end; its token binds the
+/// same-user/elevation proof to this carrier rather than trusting the
+/// manifest's pipe name alone.
 pub fn verify_named_pipe_server_same_user(
     handle: RawHandle,
 ) -> Result<KernelPeerCredential, PeerIdentityError> {
+    let owner =
+        LocalUserIdentity::WindowsSid(pipe_owner_sid(handle)?.to_string().map_err(peer_error)?);
+    verify_same_user(&|| Ok(owner.clone()), &current_user_identity()?)?;
     let mut process_id = 0_u32;
     // SAFETY: handle is the connected client end and process_id is writable.
     if unsafe { GetNamedPipeServerProcessId(handle.cast(), &raw mut process_id) } == 0 {
@@ -102,6 +112,45 @@ pub fn verify_named_pipe_server_same_user(
         .map_err(peer_error)?;
     let verified = verify_windows_peer(actual, &expected)?;
     Ok(KernelPeerCredential::from_kernel(verified))
+}
+
+/// Who owns the pipe behind an open end, which [`create_server_end`] sets.
+///
+/// [`create_server_end`]: crate::transport::windows_named_pipe::create_server_end
+fn pipe_owner_sid(handle: RawHandle) -> Result<OwnedSid, PeerIdentityError> {
+    let mut owner: PSID = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: handle is a live pipe end opened for reading, which includes
+    // READ_CONTROL, and both output pointers are writable.
+    let result = unsafe {
+        GetSecurityInfo(
+            handle.cast(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &raw mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return Err(PeerIdentityError::Os {
+            operation: "GetSecurityInfo",
+            source: io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX)),
+        });
+    }
+    let copied = if owner.is_null() {
+        Err(PeerIdentityError::InvalidKernelResponse {
+            operation: "GetSecurityInfo",
+        })
+    } else {
+        copy_sid(owner, "GetSecurityInfo").map_err(peer_error)
+    };
+    // SAFETY: GetSecurityInfo allocated the descriptor, `owner` points into
+    // it and has been copied.
+    unsafe { LocalFree(descriptor.cast()) };
+    copied
 }
 
 struct WindowsPeerFacts {
@@ -175,7 +224,7 @@ impl Drop for ImpersonationGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::windows_security::OwnedHandle;
+    use crate::windows_security::{OwnedHandle, PrivateSecurityDescriptor};
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc;
@@ -210,8 +259,10 @@ mod tests {
         );
         let mut encoded = name.encode_utf16().collect::<Vec<_>>();
         encoded.push(0);
-        // SAFETY: encoded is a live NUL-terminated pipe name and the remaining
-        // pointer arguments are intentionally absent.
+        let descriptor = PrivateSecurityDescriptor::for_pipes().unwrap();
+        let attributes = descriptor.attributes();
+        // SAFETY: encoded is a live NUL-terminated pipe name, and the
+        // attributes outlive the call.
         let server = unsafe {
             CreateNamedPipeW(
                 encoded.as_ptr(),
@@ -221,7 +272,7 @@ mod tests {
                 4096,
                 4096,
                 0,
-                null(),
+                &raw const attributes,
             )
         };
         let server = OwnedHandle::from_file(server).unwrap();

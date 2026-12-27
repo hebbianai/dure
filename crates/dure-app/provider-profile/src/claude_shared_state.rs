@@ -25,6 +25,7 @@ use super::{
     FaultInjection, FileGeneration, OverlayTransaction, ProfileLock, atomic_replace_regular_file,
     lock_profile, lock_profile_until, require_owned_real_directory, typed_error,
 };
+use dure_private_files::{Entry, open_without_following};
 use records::{
     LEFT_OUT_FILE, LeftOut, MANIFEST_FILE, left_out_value, manifest_value, read_left_out,
     read_manifest,
@@ -33,7 +34,6 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,7 @@ pub(crate) fn workspace_trusted(config: &Path, workspace: &Path) -> Result<bool,
             .map_or_else(|error| error.kind() != ErrorKind::NotFound, |_| true)
     });
     let accepted = |folder: &Path| {
-        folder.to_str().is_some_and(|folder| {
+        crate::trust_file::folder_names(folder).any(|folder| {
             source.state.get(&SharedKey::ProjectField(
                 folder.into(),
                 "hasTrustDialogAccepted".into(),
@@ -368,22 +368,19 @@ fn apply_delta(
     }
 }
 
-fn trusted_version(metadata: &std::fs::Metadata, code: &str) -> Result<FileGeneration, String> {
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.nlink() != 1
-    {
+fn trusted_version(entry: &Entry, code: &str) -> Result<FileGeneration, String> {
+    let metadata = entry.metadata();
+    if !metadata.is_file() || entry.is_link() || !entry.is_this_accounts() || entry.links() != 1 {
         return Err(error(code, "storage is not a single-link owned file"));
     }
     if metadata.len() > MAX_BYTES {
         return Err(error(code, "storage exceeds the reviewed size limit"));
     }
-    Ok(FileGeneration::from(metadata))
+    Ok(FileGeneration::of(entry))
 }
 
 fn read_file(path: &Path, code: &str) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
-    match std::fs::symlink_metadata(path) {
+    match Entry::at(path) {
         Ok(metadata) => {
             trusted_version(&metadata, code)?;
         }
@@ -395,18 +392,14 @@ fn read_file(path: &Path, code: &str) -> Result<Option<(Vec<u8>, FileGeneration)
             ));
         }
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|source| {
-            error(
-                "credential_shared_state_io",
-                &format!("open failed: {source}"),
-            )
-        })?;
+    let file = open_without_following(path, OpenOptions::new().read(true)).map_err(|source| {
+        error(
+            "credential_shared_state_io",
+            &format!("open failed: {source}"),
+        )
+    })?;
     let version = trusted_version(
-        &file.metadata().map_err(|source| {
+        &Entry::of(&file).map_err(|source| {
             error(
                 "credential_shared_state_io",
                 &format!("opened-file inspection failed: {source}"),
@@ -554,7 +547,7 @@ fn read_sources<T>(
 }
 
 fn version(path: &Path, code: &str) -> Result<Option<FileGeneration>, String> {
-    match std::fs::symlink_metadata(path) {
+    match Entry::at(path) {
         Ok(metadata) => trusted_version(&metadata, code).map(Some),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(error(

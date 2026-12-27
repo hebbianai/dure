@@ -10,6 +10,9 @@ pub use console_window::without_console_window;
 mod input;
 #[cfg(unix)]
 pub mod launch_umask;
+#[cfg(windows)]
+#[path = "launch_umask_windows.rs"]
+pub mod launch_umask;
 pub mod launcher_environment;
 pub mod person_launch;
 mod platform;

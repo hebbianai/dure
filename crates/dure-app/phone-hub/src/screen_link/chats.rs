@@ -10,6 +10,7 @@
 
 use super::UntilStream;
 use super::hub::{HubLink, RequestStream, Unanswered};
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
 use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
@@ -21,7 +22,6 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
 use serde_json::Value;
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -203,7 +203,7 @@ pub(super) fn followed(stream: RequestStream) -> Result<ChatChanges, BackendFail
 }
 
 /// Answer one request to a backend the screen reaches.
-pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
+pub fn answer_request(stream: LinkStream, backend: &dyn ChatBackend) {
     let Some((request, mut stream)) = read_question::<ChatRequest>(stream) else {
         return;
     };
@@ -222,7 +222,7 @@ pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
 
 /// Subscribe to one conversation for the hub, and tell it of each change until
 /// either side ends.
-pub fn answer_watch(stream: UnixStream, backend: &dyn ChatBackend) {
+pub fn answer_watch(stream: LinkStream, backend: &dyn ChatBackend) {
     let Some((request, stream)) = read_question::<ChatWatchRequest>(stream) else {
         return;
     };
@@ -266,7 +266,7 @@ pub(super) fn tell_changes(
 pub(super) fn follow(
     changes: &ChatChanges,
     quiet: Duration,
-    stream: &mut UnixStream,
+    stream: &mut LinkStream,
     changed: &[u8],
 ) {
     loop {
@@ -294,7 +294,7 @@ pub(super) fn tell(
 
 /// Whether the hub closed the stream. It says nothing on a watch after its
 /// question, so there is nothing else to read.
-fn has_ended(stream: &mut UnixStream) -> bool {
+fn has_ended(stream: &mut LinkStream) -> bool {
     let read = stream
         .set_nonblocking(true)
         .and_then(|()| stream.read(&mut [0_u8; 1]));

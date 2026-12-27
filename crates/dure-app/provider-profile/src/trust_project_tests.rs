@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 struct Homes {
@@ -25,6 +26,7 @@ impl Homes {
         let path = self.home.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, serde_json::to_vec_pretty(content).unwrap()).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         path
     }
@@ -76,6 +78,7 @@ fn a_chosen_project_is_recorded_in_every_home_that_has_a_record() {
             .collect::<Vec<_>>()
     };
     let written = stamps();
+    #[cfg(unix)]
     assert!(written.iter().all(|stamp| stamp.mode & 0o7777 == 0o640));
     homes.trust(&homes.project).unwrap();
     assert!(stamps() == written, "already trusted: nothing is written");
@@ -91,6 +94,7 @@ fn a_folder_claude_opens_without_asking_is_not_recorded_again() {
     assert_eq!(read(&file), state);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_record_that_cannot_be_written_is_named_and_the_others_are_written() {
     let homes = Homes::new();
@@ -203,10 +207,12 @@ fn git(folder: &Path, arguments: &[&str]) {
     assert!(status.unwrap().success(), "git {arguments:?}");
 }
 
+#[cfg(unix)]
 fn chmod(folder: &Path, mode: u32) {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_repository_is_asked_about_only_where_its_trust_covers_the_worktree() {
     let homes = Homes::new();
@@ -318,6 +324,7 @@ fn a_folder_trusted_on_one_agy_account_is_trusted_on_the_next() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_exact_folder_counts_on_another_account() {
     let homes = Homes::new();
@@ -496,6 +503,7 @@ fn a_copy_becomes_the_persons_when_they_choose_the_folder_in_dure() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_copy_is_known_through_a_link_to_its_home() {
     let homes = Homes::new();

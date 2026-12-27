@@ -8,6 +8,7 @@
 //! [`Answers::remote_rows`](super::screen::Answers::remote_rows).
 
 use super::hub::{HubLink, Unanswered};
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest};
 use crate::attach::{copy_gateway, other_host_not_opened};
@@ -24,7 +25,6 @@ use dure_hub_protocol::session_file::{self, SessionFileResult};
 use hmux_client::transport::{FrameWriter, TransportError, TransportInterrupt};
 use std::io::{self, Write as _};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -279,7 +279,7 @@ impl RemoteBoxes for HubBoxes {
 /// gives. `paste` is given the host's id and the session as the hub sent
 /// them, to re-check against the screen's own Hosts and rows.
 pub fn answer_paste(
-    stream: UnixStream,
+    stream: LinkStream,
     paste: impl FnOnce(
         &str,
         &PasteTarget,
@@ -315,7 +315,7 @@ pub fn answer_paste(
 /// Answer one remote Attach: `open` the gateway of the box in the time the hub
 /// gives, then copy its frames until either side ends.
 pub fn answer_attach(
-    stream: UnixStream,
+    stream: LinkStream,
     open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, String>,
 ) {
     let Some((request, mut stream)) = read_question::<RemoteAttachRequest>(stream) else {
@@ -347,7 +347,7 @@ pub fn answer_attach(
 
 impl RemoteGateway {
     /// A gateway whose frames `socket` carries. `held` is dropped with it.
-    pub(crate) fn over(socket: UnixStream, held: impl Send + Sync + 'static) -> io::Result<Self> {
+    pub(crate) fn over(socket: LinkStream, held: impl Send + Sync + 'static) -> io::Result<Self> {
         Ok(Self {
             reader: Box::new(socket.try_clone()?),
             writer: Box::new(SocketWriter(socket.try_clone()?)),
@@ -359,7 +359,7 @@ impl RemoteGateway {
     }
 }
 
-struct SocketWriter(UnixStream);
+struct SocketWriter(LinkStream);
 
 impl FrameWriter for SocketWriter {
     fn write_frame(&mut self, encoded: &[u8]) -> Result<(), TransportError> {
@@ -386,7 +386,7 @@ impl FrameWriter for SocketWriter {
 }
 
 struct SocketEnd<T> {
-    socket: UnixStream,
+    socket: LinkStream,
     _held: T,
 }
 

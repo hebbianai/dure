@@ -193,20 +193,41 @@ pub fn require_ssh_agent_at(
     selected: &SelectedProfile,
     socket: Option<&std::ffi::OsStr>,
 ) -> Result<(), DureBackendTransportError> {
-    use std::os::unix::fs::FileTypeExt as _;
     if !matches!(selected.profile.auth, ProfileAuth::SshAgent) {
         return Ok(());
     }
-    match socket
-        .filter(|socket| !socket.is_empty())
-        .map(std::fs::metadata)
-    {
-        Some(Ok(metadata)) if metadata.file_type().is_socket() => Ok(()),
-        _ => Err(DureBackendTransportError::new(
-            SSH_AGENT_UNAVAILABLE_CODE,
-            "this backend profile logs in with the SSH agent, and no SSH agent is running here",
-        )),
+    servers_supported()?;
+    if socket.is_some_and(is_socket) {
+        return Ok(());
     }
+    Err(DureBackendTransportError::new(
+        SSH_AGENT_UNAVAILABLE_CODE,
+        "this backend profile logs in with the SSH agent, and no SSH agent is running here",
+    ))
+}
+
+#[cfg(unix)]
+fn is_socket(path: &std::ffi::OsStr) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
+}
+
+/// The agent of Windows has a pipe instead: nothing asks before
+/// [`servers_supported`] says yes there.
+#[cfg(windows)]
+fn is_socket(_path: &std::ffi::OsStr) -> bool {
+    false
+}
+
+/// Refuses every server on Windows, before anything is read or started for it.
+pub(crate) fn servers_supported() -> Result<(), DureBackendTransportError> {
+    if cfg!(windows) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_ssh_unsupported",
+            "Dure can't connect to servers from Windows yet",
+        ));
+    }
+    Ok(())
 }
 
 /// The code of [`require_ssh_agent_at`]'s refusal.

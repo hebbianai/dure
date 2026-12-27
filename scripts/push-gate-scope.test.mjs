@@ -474,6 +474,10 @@ describe("push-gate-scope", () => {
     ]) {
       expect(classifyChangedPaths([path]), path).toEqual(["hmux-core", "hmux-mobile-compat"]);
     }
+    // These run on Windows too, beside the desktop's compile check.
+    expect(
+      classifyChangedPaths(["hmux/crates/hmux-local-platform/src/private_storage/tests.rs"]),
+    ).toEqual(["desktop", "hmux-core"]);
 
     expect(
       classifyChangedPaths([

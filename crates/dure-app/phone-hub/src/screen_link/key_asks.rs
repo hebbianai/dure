@@ -6,6 +6,7 @@
 //! [`answer_key`].
 
 use super::hub::{HubLink, Unanswered};
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, SshKeyAnswerRequest};
 use crate::permission::{Asks, PhonePermission};
@@ -16,7 +17,6 @@ use dure_hub_protocol::ssh_key_ask::{
     self, HubSshKeyAnswerResult, SshKeyAnswer, SshKeyAnswerOutcome,
 };
 use std::io::Write as _;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -64,7 +64,7 @@ impl KeyAnswers for ScreenKeyAnswers {
 /// Answer one phone's answer with `answer`, which checks it against the
 /// current ask.
 pub fn answer_key(
-    stream: UnixStream,
+    stream: LinkStream,
     answer: impl FnOnce(&SshKeyAnswer, &PhonePermission) -> HubSshKeyAnswerResult,
 ) {
     let Some((request, mut stream)) = read_question::<SshKeyAnswerRequest>(stream) else {

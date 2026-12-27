@@ -16,6 +16,7 @@
 //! writer with a queue of its own. A screen that stops reading is let go after
 //! [`CONTROL_WRITE_LIMIT`].
 
+use super::link_stream::LinkStream;
 use super::wire::{self, Detached, FromScreen, Greeting, HelloError, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
@@ -32,7 +33,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -210,7 +210,7 @@ impl HubLink {
 
     /// Serve one accepted connection until it ends. The host has checked that
     /// the peer is this user.
-    pub fn serve(self: &Arc<Self>, stream: UnixStream) {
+    pub fn serve(self: &Arc<Self>, stream: LinkStream) {
         {
             let mut state = self.state();
             if state.unnamed >= MAX_UNNAMED {
@@ -497,7 +497,7 @@ struct Screen {
     channel: String,
     serves: HashSet<String>,
     /// To end the stream from outside its reader.
-    control: UnixStream,
+    control: LinkStream,
     outbox: Outbox,
     requests: Mutex<Requests>,
 }
@@ -507,9 +507,9 @@ struct Requests {
     /// The screen left: no stream is expected any more.
     ended: bool,
     /// Asked for, not dialed yet.
-    expected: HashMap<String, SyncSender<UnixStream>>,
+    expected: HashMap<String, SyncSender<LinkStream>>,
     /// Dialed, and in use until the hub is done with it.
-    open: HashMap<String, UnixStream>,
+    open: HashMap<String, LinkStream>,
     /// Remote boxes asked for on the control stream, not listed yet.
     rows: HashMap<String, SyncSender<Result<ListedBox, String>>>,
 }
@@ -521,7 +521,7 @@ impl Screen {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn expect(&self, stream_id: &str, dialed: SyncSender<UnixStream>) -> bool {
+    fn expect(&self, stream_id: &str, dialed: SyncSender<LinkStream>) -> bool {
         let mut requests = self.requests();
         if requests.ended || requests.expected.len() + requests.open.len() >= MAX_REQUEST_STREAMS {
             return false;
@@ -530,7 +530,7 @@ impl Screen {
         true
     }
 
-    fn dialed(&self, stream_id: &str, stream: UnixStream) {
+    fn dialed(&self, stream_id: &str, stream: LinkStream) {
         let mut requests = self.requests();
         let (Some(dialed), Ok(handle)) = (requests.expected.remove(stream_id), stream.try_clone())
         else {
@@ -589,7 +589,7 @@ impl Screen {
     }
 
     /// Write what the hub tells this screen until it is let go, then close.
-    fn write_control(&self, stream: UnixStream, widths: &TerminalWidths, limit: Duration) {
+    fn write_control(&self, stream: LinkStream, widths: &TerminalWidths, limit: Duration) {
         let mut stream = UntilStream::new(stream, Instant::now());
         while let Some(next) = self.outbox.next() {
             let framed = match next {
@@ -728,7 +728,7 @@ impl RequestStream {
     /// The stream without the question's deadline, for what goes on after the
     /// answer. It ends when [`StaysOpen`] is dropped, and, as any request,
     /// when the screen leaves, the hub closes or the link is held.
-    pub(super) fn stay_open(mut self) -> io::Result<(UnixStream, StaysOpen)> {
+    pub(super) fn stay_open(mut self) -> io::Result<(LinkStream, StaysOpen)> {
         let stream = self
             .stream
             .take()

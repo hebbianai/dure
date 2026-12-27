@@ -6,6 +6,7 @@
 //! [`answer_folder`].
 
 use super::hub::{HubLink, Unanswered};
+use super::link_stream::LinkStream;
 use super::screen::read_question;
 use super::wire::{self, FolderAnswerRequest};
 use crate::folder_questions::{AnsweringPhone, FolderAnswers};
@@ -16,7 +17,6 @@ use dure_hub_protocol::folder_question::{
 };
 use dure_hub_protocol::frame;
 use std::io::Write as _;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -66,7 +66,7 @@ impl FolderAnswers for ScreenFolderAnswers {
 /// Answer one phone's answer with `answer`, which checks it against the start
 /// that waits now.
 pub fn answer_folder(
-    stream: UnixStream,
+    stream: LinkStream,
     answer: impl FnOnce(&FolderAnswer, &AnsweringPhone, &PhonePermission) -> HubFolderAnswerResult,
 ) {
     let Some((request, mut stream)) = read_question::<FolderAnswerRequest>(stream) else {

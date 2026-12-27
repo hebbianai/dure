@@ -9,9 +9,10 @@
 //! `cli/lib/account-overlay-lock.mjs` takes the same lock for the CLI.
 //! `testdata/claude-file-lock.json` holds both to one rule.
 
-use std::fs::{File, OpenOptions};
+use crate::platform::claude_lock_folder;
+use dure_private_files::Entry;
+use std::fs::File;
 use std::io::ErrorKind;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -30,7 +31,7 @@ const POLL: Duration = Duration::from_millis(10);
 /// Held until it is dropped.
 pub(crate) struct ClaudeFileLock {
     path: PathBuf,
-    /// The folder this made. While it is open, no other gets its inode.
+    /// The folder this made. While it is open, no other gets its file ID.
     folder: File,
 }
 
@@ -63,10 +64,7 @@ impl ClaudeFileLock {
             }
             std::thread::sleep(POLL.min(left));
         }
-        let folder = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)
+        let folder = claude_lock_folder(&path)
             .inspect_err(|_| {
                 let _ = std::fs::remove_dir(&path);
             })
@@ -94,12 +92,8 @@ impl ClaudeFileLock {
     /// Whether the folder there is still the one this made. A Claude can have
     /// put its own there while this process was stopped, as by a sleep.
     fn is_ours(&self) -> bool {
-        let id = |folder: std::fs::Metadata| (folder.dev(), folder.ino());
-        match (
-            std::fs::symlink_metadata(&self.path),
-            self.folder.metadata(),
-        ) {
-            (Ok(there), Ok(made)) => id(there) == id(made),
+        match (Entry::at(&self.path), Entry::of(&self.folder)) {
+            (Ok(there), Ok(made)) => !there.is_link() && there.id() == made.id(),
             _ => false,
         }
     }

@@ -1,32 +1,31 @@
 //! Fixture writers shared by this crate's tests and the desktop app's
 //! transport tests.
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+#[cfg(unix)]
+use crate::fixture_executable::write_fixture_executable;
 use crate::{
     BACKEND_PROTOCOL_API, BACKEND_RESPONSE_KIND, BackendProfile, ExpectedBackend, FileIdentity,
-    PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
-    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences,
-    fixture_executable::write_fixture_executable, now_ms, ssh_references,
+    FileState, PERSISTENT_CAPABILITY, ProfileAuth, ProfileEndpoint, ProfileTransport, ProfileTrust,
+    ProtocolRange, ProtocolVersion, SSH_GATEWAY_CAPABILITY, SelectedProfile, SshReferences, now_ms,
+    ssh_references,
 };
 
-/// Writes `source` as a new owner-only file, executable when asked.
+/// Writes `source` as a new owner-only file, executable when asked. On Windows
+/// a file's name says whether it can run, so none is asked for there.
 pub fn write_owner_file(path: &Path, source: &[u8], executable: bool) {
     if executable {
         assert!(!path.exists(), "{} already exists", path.display());
+        #[cfg(unix)]
         return write_fixture_executable(path, source);
+        #[cfg(windows)]
+        panic!("no fixture program on Windows");
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .unwrap();
+    let mut file = dure_private_files::create_private_file(path).unwrap();
     file.write_all(source).unwrap();
     file.sync_all().unwrap();
 }
@@ -226,13 +225,15 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
             known_hosts_file: FileIdentity {
                 path: PathBuf::from("/tmp/dure-known-hosts"),
                 digest: [0; 32],
-                device: 1,
-                inode: 2,
-                size: 3,
-                modified_seconds: 4,
-                modified_nanoseconds: 5,
-                changed_seconds: 6,
-                changed_nanoseconds: 7,
+                state: FileState {
+                    device: 1,
+                    inode: 2,
+                    size: 3,
+                    modified_seconds: 4,
+                    modified_nanoseconds: 5,
+                    changed_seconds: 6,
+                    changed_nanoseconds: 7,
+                },
             },
             identity_file: None,
             ssh_config_alias: None,

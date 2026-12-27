@@ -1,4 +1,3 @@
-use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -13,10 +12,8 @@ use crate::{
 /// What a caller creates for one agent, private to the user.
 fn make(homes: &Homes, name: &str) -> PathBuf {
     let folder = homes.home.join("Dure/Agents").join(name);
-    let mut private = std::fs::DirBuilder::new();
-    private.mode(0o700).recursive(true);
-    private.create(folder.parent().unwrap()).unwrap();
-    private.recursive(false).create(&folder).unwrap();
+    crate::platform::private_folders(folder.parent().unwrap()).unwrap();
+    dure_private_files::create_private_directory(&folder).unwrap();
     folder
 }
 
@@ -108,6 +105,7 @@ fn trust_goes_with_the_folder_and_stays_out_of_the_one_in_its_place() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn only_a_private_folder_nobody_else_can_replace_is_trusted() {
     use std::os::unix::fs::PermissionsExt;
@@ -246,6 +244,7 @@ fn an_answer_for_the_folder_in_its_place_stays() {
 }
 
 /// Folders and agents without a row don't wait for the ledger, or fail with it.
+#[cfg(unix)]
 #[test]
 fn a_ledger_that_cannot_be_used_stops_nothing_else() {
     let homes = Homes::new();

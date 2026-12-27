@@ -10,16 +10,17 @@
 //!
 //! The desktop app uses it today. The control plane will use it to read the
 //! outbox of a remote backend over that backend's profile (#1799).
-#![cfg(unix)]
 
 mod connection;
 mod error;
 // The control plane's tests write their fixtures the same way.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 #[cfg_attr(not(test), allow(dead_code))]
 #[path = "../../control-plane/src/fixture_executable.rs"]
 mod fixture_executable;
 pub mod host_links;
+mod kept_file;
+pub mod local_stream;
 pub mod peer;
 pub mod pinned_keys;
 mod profile;
@@ -30,14 +31,17 @@ pub mod ssh_references;
 pub mod ssh_route;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 mod transient;
+#[cfg(all(test, windows))]
+mod windows_tests;
 mod wire;
 pub use transient::{Wiped, WipedBytes, wipe_bytes};
 
 pub use connection::*;
 pub use error::*;
+pub use kept_file::FileState;
 pub use profile::*;
 pub use route_authority::{DureBackendRouteAuthorityV1, DureBackendRouteV1};
 use ssh::ssh_script_arguments;

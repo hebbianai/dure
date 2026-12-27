@@ -11,8 +11,8 @@
 //! none, even when the backend was down meanwhile.
 
 use crate::{DureBackendTransportError, ssh_references, valid_profile_id};
+use dure_private_files::Entry;
 use serde::{Deserialize, Serialize};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 pub const PROFILE_REMOVALS_DIRECTORY: &str = "backend-profile-removals.d";
@@ -92,15 +92,12 @@ pub fn profile_removals(root: &Path) -> Result<Vec<ProfileRemoval>, DureBackendT
 /// was read, as when the backend takes out what it handled.
 fn read_once(root: &Path) -> Result<Option<Vec<ProfileRemoval>>, DureBackendTransportError> {
     let path = directory(root);
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
+    let entry = match Entry::kept_at(&path) {
+        Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
         Err(_) => return Err(unreadable()),
     };
-    if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-    {
+    if !entry.metadata().is_dir() || !entry.owner_only() {
         return Err(unreadable());
     }
     let mut removals = Vec::new();
@@ -157,45 +154,74 @@ pub fn clear_profile_removals(
 /// account.
 pub fn reset_profile_removals(root: &Path) -> Result<(), DureBackendTransportError> {
     let path = directory(root);
-    match std::fs::symlink_metadata(&path) {
+    match Entry::at(&path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(unwritable()),
         // Another account's directory is never emptied from here.
-        Ok(metadata) if metadata.is_dir() && metadata.uid() != unsafe { libc::geteuid() } => {
-            Err(unwritable())
-        }
-        Ok(metadata) if metadata.is_dir() => {
+        Ok(entry) if entry.metadata().is_dir() && !entry.is_this_accounts() => Err(unwritable()),
+        Ok(entry) if entry.metadata().is_dir() => {
             for entry in std::fs::read_dir(&path).map_err(|_| unwritable())? {
                 let entry = entry.map_err(|_| unwritable())?;
                 let inside = entry.path();
-                let removed = if entry.file_type().map_err(|_| unwritable())?.is_dir() {
-                    std::fs::remove_dir_all(&inside)
+                if entry.file_type().map_err(|_| unwritable())?.is_dir() {
+                    std::fs::remove_dir_all(&inside).map_err(|_| unwritable())?;
                 } else {
-                    std::fs::remove_file(&inside)
-                };
-                removed.map_err(|_| unwritable())?;
+                    remove_file_or_link(&inside)?;
+                }
             }
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|_| unwritable())?;
+            }
+            // An access list has no such single step: the empty folder is made
+            // again.
+            #[cfg(windows)]
+            std::fs::remove_dir(&path)
+                .and_then(|()| dure_private_files::create_private_directory(&path))
                 .map_err(|_| unwritable())?;
             sync(&path)
         }
         Ok(_) => {
-            std::fs::remove_file(&path).map_err(|_| unwritable())?;
+            remove_file_or_link(&path)?;
             sync(root)
         }
     }
 }
 
-fn sync(directory: &Path) -> Result<(), DureBackendTransportError> {
-    std::fs::File::open(directory)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|_| unwritable())
+/// Never what a link leads to.
+fn remove_file_or_link(path: &Path) -> Result<(), DureBackendTransportError> {
+    // Windows removes a link to a folder, a junction too, as a folder.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        let metadata = std::fs::symlink_metadata(path).map_err(|_| unwritable())?;
+        if metadata.file_type().is_symlink_dir() {
+            return std::fs::remove_dir(path).map_err(|_| unwritable());
+        }
+    }
+    std::fs::remove_file(path).map_err(|_| unwritable())
 }
 
-#[cfg(test)]
+fn sync(directory: &Path) -> Result<(), DureBackendTransportError> {
+    #[cfg(unix)]
+    return std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|_| unwritable());
+    // Windows keeps a folder's names in its own journal and syncs no folder.
+    #[cfg(windows)]
+    {
+        let _ = directory;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::Value;
+    use std::os::unix::fs::PermissionsExt as _;
 
     /// Cases the CLI's `backend-profile-removals.mjs` is held to as well.
     fn shared() -> Value {

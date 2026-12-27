@@ -120,18 +120,9 @@ async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte()
 }
 
 #[tokio::test]
-async fn local_backend_connection_requires_the_current_effective_uid() {
+async fn a_local_backend_of_this_account_is_taken() {
     let (stream, _peer) = UnixStream::pair().unwrap();
     assert!(verify_local_backend_peer(&stream).is_ok());
-
-    let current_uid = unsafe { libc::geteuid() };
-    let foreign_uid = if current_uid == u32::MAX {
-        current_uid - 1
-    } else {
-        current_uid + 1
-    };
-    let error = verify_local_backend_peer_uid(foreign_uid).unwrap_err();
-    assert_eq!(error.code, "backend_transport_peer_untrusted");
 }
 
 #[test]
@@ -157,6 +148,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));

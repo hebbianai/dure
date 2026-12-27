@@ -781,15 +781,15 @@ impl Recorded {
     /// request the service would take. A link, or a file others can open, is
     /// refused.
     fn open(&self) -> std::io::Result<std::fs::File> {
-        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&self.path)?;
-        let found = file.metadata()?;
-        if !found.is_file() || found.mode() & 0o077 != 0 {
+        use dure_private_files::{Entry, create_private_file, open_without_following};
+        match create_private_file(&self.path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let file = open_without_following(&self.path, std::fs::OpenOptions::new().append(true))?;
+        let found = Entry::of(&file)?;
+        if !found.metadata().is_file() || !found.owner_only() {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         Ok(file)

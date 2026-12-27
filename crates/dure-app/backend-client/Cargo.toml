@@ -9,8 +9,8 @@ description = "The client side of a Dure backend profile: the profile catalog, S
 
 # A backend profile is read and reached the same way by every process that
 # uses one: the desktop app today, the control plane's link to a remote
-# backend next (#1799). It links no Tauri and no control plane. Unix only, like
-# the backends it reaches.
+# backend next (#1799). It links no Tauri and no control plane. On Windows it
+# reaches this computer's own backend only.
 [features]
 # Fixture writers that the desktop app's transport tests share.
 test-support = []
@@ -32,6 +32,10 @@ tokio = { version = "1", features = ["io-util", "net", "process", "time"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 core-foundation = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+# One end of the local pipe waits for the next client (`local_stream`).
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

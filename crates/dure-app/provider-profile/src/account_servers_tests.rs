@@ -1,4 +1,8 @@
 use super::*;
+#[cfg(unix)]
+use crate::prepare_reviewed_overlay as refresh_fixture;
+#[cfg(windows)]
+use crate::windows_tests::refresh as refresh_fixture;
 use serde_json::json;
 
 const KEY: [u8; 32] = [7; 32];
@@ -63,7 +67,7 @@ impl Accounts {
     fn launch(&self, name: &str) {
         let policy = reviewed_overlay_policy("codex").unwrap();
         let fault = FaultInjection::default();
-        prepare_reviewed_overlay(self.0.path(), &self.folder(name), policy, fault, None).unwrap();
+        refresh_fixture(self.0.path(), &self.folder(name), policy, fault, None).unwrap();
     }
 }
 
@@ -320,7 +324,10 @@ command = "left"
     assert_eq!(accounts.config("personal"), copied);
     assert_eq!(accounts.config("work"), before);
     let path = accounts.folder("personal").join("config.toml");
+    dure_private_files::assert_owner_regular_file(&path).unwrap();
+    #[cfg(unix)]
     let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    #[cfg(unix)]
     assert_eq!(mode & 0o777, 0o600);
     let left: Vec<_> = accounts.list().into_iter().map(|it| it.name).collect();
     assert_eq!(left, ["left"]);
