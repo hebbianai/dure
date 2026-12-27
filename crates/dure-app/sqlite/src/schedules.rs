@@ -1,6 +1,7 @@
 use dure_app::{
-    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleDeleteRequestV1, ScheduleIdV1,
-    SchedulePutRequestV1, ScheduleRecordV1, ScheduleTargetV1,
+    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAutoPauseV1, ScheduleBlockReasonV1,
+    ScheduleDeleteRequestV1, ScheduleIdV1, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleTargetV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteRow;
@@ -15,10 +16,14 @@ pub(crate) async fn put(
     pool: &SqlitePool,
     request: &SchedulePutRequestV1,
     observed_at_ms: i64,
+    pause: Option<ScheduleAutoPauseV1>,
 ) -> Result<ScheduleRecordV1, DomainStoreErrorV1> {
     request.validate().map_err(invalid_contract)?;
     validate_observed_at(observed_at_ms)?;
-    let digest = request_digest("put", request)?;
+    let digest = match pause {
+        Some(pause) => request_digest("pause", &(request, pause.reason))?,
+        None => request_digest("put", request)?,
+    };
     let mut connection = pool
         .acquire()
         .await
@@ -73,15 +78,24 @@ pub(crate) async fn put(
             created_at_ms,
             updated_at_ms,
             deleted_at_ms: None,
+            auto_pause: if request.enabled {
+                None
+            } else {
+                pause.or_else(|| current.as_ref()?.auto_pause)
+            },
         };
         record.validate().map_err(invalid_contract)?;
         let target_json = stored_target(&record.target)?;
+        let pause_json = record.auto_pause
+            .map(|pause| serde_json::to_string(&pause))
+            .transpose()
+            .map_err(|error| serialization("schedule pause", error))?;
         sqlx::query(
             r#"
             INSERT INTO schedules (
                 schedule_id, schema_version, revision, name, enabled, expression,
-                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)
+                timezone, run_template_json, created_at_ms, updated_at_ms, deleted_at_ms, auto_pause_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
             ON CONFLICT(schedule_id) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 revision = excluded.revision,
@@ -91,6 +105,11 @@ pub(crate) async fn put(
                 timezone = excluded.timezone,
                 run_template_json = excluded.run_template_json,
                 updated_at_ms = excluded.updated_at_ms,
+                auto_pause_json = excluded.auto_pause_json,
+                progress_since_revision = CASE WHEN (excluded.enabled AND NOT schedules.enabled) OR ?12
+                    THEN excluded.revision
+                    WHEN schedules.enabled AND schedules.auto_pause_json IS NOT NULL
+                    THEN schedules.revision ELSE schedules.progress_since_revision END,
                 deleted_at_ms = NULL
             "#,
         )
@@ -104,6 +123,8 @@ pub(crate) async fn put(
         .bind(target_json)
         .bind(record.created_at_ms)
         .bind(record.updated_at_ms)
+        .bind(pause_json)
+        .bind(current.as_ref().is_some_and(|old| old.target != record.target))
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("put_schedule", error))?;
@@ -201,9 +222,10 @@ pub(crate) async fn get(
     Ok(record.filter(|record| record.deleted_at_ms.is_none()))
 }
 
-pub(crate) async fn list(
+async fn list(
     pool: &SqlitePool,
     maximum: usize,
+    ticking: bool,
 ) -> Result<(Vec<ScheduleRecordV1>, bool), DomainStoreErrorV1> {
     if !(1..=MAX_SCHEDULES).contains(&maximum) {
         return Err(DomainStoreErrorV1::InvalidRecord {
@@ -214,9 +236,10 @@ pub(crate) async fn list(
     let limit = i64::try_from(maximum + 1)
         .map_err(|error| storage("schedule_limit_invalid", error.to_string()))?;
     let rows = sqlx::query(
-        "SELECT * FROM schedules WHERE deleted_at_ms IS NULL ORDER BY schedule_id LIMIT ?1",
+        "SELECT * FROM schedules WHERE deleted_at_ms IS NULL AND (NOT ?2 OR enabled) ORDER BY schedule_id LIMIT ?1",
     )
     .bind(limit)
+    .bind(ticking)
     .fetch_all(pool)
     .await
     .map_err(|error| map_sqlx("list_schedules", error))?;
@@ -225,6 +248,13 @@ pub(crate) async fn list(
         .into_iter()
         .take(maximum)
         .map(schedule_from_row)
+        .filter(|row| {
+            if ticking && let Err(error) = row {
+                log::warn!("Skipping an unreadable schedule: {error}");
+                return false;
+            }
+            true
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((records, complete))
 }
@@ -265,6 +295,12 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
     let run_template_json: String = row
         .try_get("run_template_json")
         .map_err(|error| corrupt_row("schedules", error))?;
+    let enabled: bool = row
+        .try_get("enabled")
+        .map_err(|error| corrupt_row("schedules", error))?;
+    let updated_at_ms: i64 = row
+        .try_get("updated_at_ms")
+        .map_err(|error| corrupt_row("schedules", error))?;
     let record = ScheduleRecordV1 {
         schema_version: to_u16(&row, "schema_version", "schedules")?,
         schedule_id: ScheduleIdV1::new(
@@ -276,9 +312,7 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         name: row
             .try_get("name")
             .map_err(|error| corrupt_row("schedules", error))?,
-        enabled: row
-            .try_get("enabled")
-            .map_err(|error| corrupt_row("schedules", error))?,
+        enabled,
         expression: row
             .try_get("expression")
             .map_err(|error| corrupt_row("schedules", error))?,
@@ -290,12 +324,22 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         created_at_ms: row
             .try_get("created_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
-        updated_at_ms: row
-            .try_get("updated_at_ms")
-            .map_err(|error| corrupt_row("schedules", error))?,
+        updated_at_ms,
         deleted_at_ms: row
             .try_get("deleted_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
+        auto_pause: row
+            .try_get::<Option<String>, _>("auto_pause_json")
+            .map_err(|error| corrupt_row("schedules", error))?
+            // An older backend turns a paused schedule on and leaves the pause.
+            .filter(|_| !enabled)
+            // A later version's pause still says that the schedule is off.
+            .map(|json| {
+                serde_json::from_str(&json).unwrap_or(ScheduleAutoPauseV1 {
+                    reason: ScheduleBlockReasonV1::Unknown,
+                    at_ms: updated_at_ms,
+                })
+            }),
     };
     record.validate().map_err(invalid_contract)?;
     Ok(record)
@@ -466,7 +510,15 @@ impl crate::SqliteDomainStore {
         request: &dure_app::SchedulePutRequestV1,
         observed_at_ms: i64,
     ) -> Result<dure_app::ScheduleRecordV1, DomainStoreErrorV1> {
-        put(&self.pool, request, observed_at_ms).await
+        put(&self.pool, request, observed_at_ms, None).await
+    }
+
+    pub async fn pause_schedule(
+        &self,
+        request: &SchedulePutRequestV1,
+        pause: ScheduleAutoPauseV1,
+    ) -> Result<ScheduleRecordV1, DomainStoreErrorV1> {
+        put(&self.pool, request, pause.at_ms, Some(pause)).await
     }
 
     pub async fn delete_schedule(
@@ -488,6 +540,13 @@ impl crate::SqliteDomainStore {
         &self,
         maximum: usize,
     ) -> Result<(Vec<dure_app::ScheduleRecordV1>, bool), DomainStoreErrorV1> {
-        list(&self.pool, maximum).await
+        list(&self.pool, maximum, false).await
+    }
+
+    pub async fn enabled_schedules(
+        &self,
+        maximum: usize,
+    ) -> Result<Vec<ScheduleRecordV1>, DomainStoreErrorV1> {
+        Ok(list(&self.pool, maximum, true).await?.0)
     }
 }

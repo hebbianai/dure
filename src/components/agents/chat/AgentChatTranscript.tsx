@@ -45,7 +45,10 @@ import {
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
 import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
-import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
+import {
+	canResendFailedTurn,
+	unconfirmedToSendAgain,
+} from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
 import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
@@ -155,6 +158,14 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
+	const { sendUnconfirmedAgain } = session;
+	const sendAgainRef = useRef(sendUnconfirmedAgain);
+	sendAgainRef.current = sendUnconfirmedAgain;
+	const sendAgain = useCallback(
+		(clientMessageId: string) =>
+			void sendAgainRef.current(clientMessageId).catch(() => {}),
+		[],
+	);
 	const cloudQuestion = useCloudQuestion(
 		session,
 		composerClosed || session.liveText.read().length > 0,
@@ -259,6 +270,10 @@ export function AgentChatTranscript({
 						? resend
 						: undefined
 				}
+				sendAgainFor={
+					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
+				}
+				sendAgain={sendAgain}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
