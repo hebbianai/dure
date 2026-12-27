@@ -6,6 +6,13 @@
 # root covers all three workspaces. A `hmux/.cargo/config.toml` would be
 # silently ignored by the root-invoked builds, which is why this lives here.
 
+# whisper.cpp, which reads dictation, is otherwise built for the very processor
+# that builds it, and what one runner builds ends on another person's older one.
+# Off, it is built for AVX2 on x86-64 (crates/dure-app/dictation/src/whisper.rs
+# asks for that before it loads) and for the baseline of 64-bit Arm.
+[env]
+GGML_NATIVE = "OFF"
+
 # Static Linux artifacts. musl is chosen over glibc so one binary per arch
 # runs on any distribution: a glibc build made here would carry a symbol
 # version floor and refuse to start on an older server.

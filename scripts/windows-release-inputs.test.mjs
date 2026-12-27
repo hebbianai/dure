@@ -159,8 +159,9 @@ describe("the Windows build of a release", () => {
       expect(permissions).toEqual({ contents: "read" });
       for (const [name, job] of Object.entries(jobs)) {
         const writes = Object.entries(job.permissions ?? {}).filter(([, level]) => level === "write");
-        // The report writes its issue.
-        expect(writes, name).toEqual(name === "report" ? [["issues", "write"]] : []);
+        // The report writes its issue, and signing proves to Azure which run it is.
+        const allowed = { report: [["issues", "write"]], sign: [["id-token", "write"]] };
+        expect(writes, name).toEqual(allowed[name] ?? []);
         expect(JSON.stringify(job), name).not.toMatch(/secrets\b/);
       }
     }
@@ -169,6 +170,29 @@ describe("the Windows build of a release", () => {
     expect(release.jobs.installer.with["retention-days"]).toBe(3);
     const uploads = build.jobs.build.steps.filter(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
     expect(uploads.map((step) => step.with["retention-days"])).toEqual(["${{ inputs.retention-days }}"]);
+  });
+
+  it("signs only once it is turned on, in a protected environment, what was built and tested", () => {
+    const { sign } = release.jobs;
+    const signs = (vars) => evaluate(sign.if, { vars });
+    expect(signs({})).toBe(false);
+    expect(signs({ WINDOWS_SIGNING: "on" })).toBe(true);
+    // A condition without always() also needs both of these to have succeeded.
+    expect(sign.needs).toEqual(["inputs", "installer"]);
+    expect(sign.environment).toBe("windows-release");
+    expect(Object.keys(release.on)).not.toContain("pull_request");
+    const [required, ...others] = sign.steps;
+    const names = [...Object.values(sign.env), ...Object.values(required.env)];
+    expect(names).toHaveLength(5);
+    const guide = readFileSync(new URL("docs/maintainers/ci.md", root), "utf8");
+    for (const name of names) expect(guide).toContain(`\`${/vars\.(\w+)/.exec(name)[1]}\``);
+    // It packs the tested programs again. A build of its own would run the
+    // release's build scripts beside the right to sign.
+    const commands = others.map(({ run }) => run ?? "").join("\n");
+    expect(commands).toContain("tauri.js bundle --bundles nsis");
+    expect(commands).not.toMatch(/tauri\.js build|app:windows:build|cargo /);
+    const upload = sign.steps.at(-1);
+    expect(upload.with["retention-days"]).toBe(3);
   });
 
   it("opens an issue when a finished release's build fails, not for a skipped run or a test start", () => {
