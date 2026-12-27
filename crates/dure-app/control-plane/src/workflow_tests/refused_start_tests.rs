@@ -2,6 +2,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dure_app::AgentSpawnJournalStore as _;
 use serde_json::{Value, json};
 
 use super::new_agent_tests::{backend_launching, start};
