@@ -334,6 +334,7 @@ mod tests {
         IngressPermissions {
             viewport: true,
             input: true,
+            input_actor: None,
             agent_prompt: Some(AgentPromptCapabilitySelection::Targeted),
             process_observed_agent_prompt: true,
             agent_prompt_while_working: true,

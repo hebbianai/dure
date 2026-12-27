@@ -355,7 +355,12 @@ pub(crate) fn fold_written_input_prefix(
     // decides whether it consumes fresh-prompt authority (a key answering a
     // program's dialog does not). Only a write with neither is recorded here.
     let mut runtime_state = if scan.submitted {
-        host.record_controller_submit(fence, admission.submit_write(scan.text_before_submit), read)?
+        host.record_controller_submit_with_origin(
+            fence,
+            admission.submit_write(scan.text_before_submit),
+            read,
+            admission.submit_person_override(),
+        )?
     } else {
         if scan.edits.is_empty() {
             host.record_controller_write(fence)?;

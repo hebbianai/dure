@@ -184,6 +184,7 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
         attention_since_unix_ms: activity.attention_since_ms,
         startup_gate: None,
         turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
+        last_turn_by_person: false,
         activity: match activity.activity.as_str() {
             "working" => AgentRuntimeActivity::Working,
             _ => AgentRuntimeActivity::Waiting,

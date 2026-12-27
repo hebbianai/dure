@@ -150,7 +150,8 @@ pub(super) fn execute(
             }));
         }
         let connection = session.connect_with_options(
-            TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::Writer, None),
+            TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::Writer, None)
+                .with_automated_input(true),
         )?;
         let surface = TerminalSurfaceAttachment::from_connection(connection)?;
         Ok((session, surface))

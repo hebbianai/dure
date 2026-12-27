@@ -712,6 +712,14 @@ pub struct AgentRuntimeStateProjection {
     // frames deserialize to zero, so older peers stay compatible.
     #[serde(default, with = "super::json_u64", skip_serializing_if = "u64_is_zero")]
     pub turn_completed_count: u64,
+    /// Whether the most recently completed turn (`turn_completed_count`) was
+    /// started and fed only by prompts the person submitted at an interactive
+    /// terminal, and not by an automated write, a launch prompt, or a
+    /// provider-internal wakeup. Omitted when false (including when
+    /// `turn_completed_count == 0`) and by older Hosts, so older decoders
+    /// ignore it and newer readers fail closed on older Hosts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_turn_by_person: bool,
     /// What the running program reported about itself through OSC 7501,
     /// present only while the agent is running. Boxed so snapshot frames
     /// carrying this projection stay compact. It reaches the semantic fields
@@ -1032,6 +1040,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("attention_since_unix_ms", &self.attention_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
+            .field("last_turn_by_person", &self.last_turn_by_person)
             .field("program_status", &self.program_status)
             .field("background_work", &self.background_work)
             .field("approval_request", &self.approval_request)

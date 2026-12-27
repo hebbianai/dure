@@ -9,11 +9,12 @@
 //! before the table.
 
 use dure_app::{
-    AgentInputOriginV1, AgentInteractionSessionIdV1, AgentStartTurnIntentV1, AgentTimelineCursorV1,
-    AgentTurnIdV1, DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentInputOriginV1, AgentInteractionSessionIdV1,
+    AgentStartTurnIntentV1, AgentTimelineCursorV1, AgentTurnIdV1, DomainStoreErrorV1,
 };
 use sqlx::{AssertSqlSafe, SqliteConnection};
 
+use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
 
 pub(crate) const CREATE_PERSON_INPUTS: &str = r#"
@@ -53,6 +54,25 @@ pub(crate) async fn turn_has_person_input_on(
         .fetch_one(&mut *connection)
         .await
         .map_err(|error| map_sqlx("read_agent_turn_person_input", error))
+}
+
+impl SqliteDomainStore {
+    /// Whether input `message` of `session` is marked as the person's own.
+    pub async fn agent_input_is_the_persons(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+        )
+        .bind(session.as_str())
+        .bind(message.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_person_input", error))
+    }
 }
 
 /// Marks `intent`, which the caller's transaction has just admitted, as the

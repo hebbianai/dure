@@ -179,16 +179,41 @@ pub fn attach_terminal_surface_over_ssh(
     fence: SessionFence,
     access: TerminalSurfaceAccess,
 ) -> Result<TerminalSurfaceAttachment, AttachError> {
+    attach_terminal_surface_over_ssh_with_options(
+        ssh,
+        fence,
+        access,
+        TerminalSurfaceAttachment::connection_options(access, None),
+    )
+}
+
+/// Opens a writable Host-owned terminal surface over SSH for an automated
+/// command or script rather than a person typing interactively.
+pub fn attach_automated_terminal_surface_over_ssh(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+) -> Result<TerminalSurfaceAttachment, AttachError> {
+    let access = TerminalSurfaceAccess::Writer;
+    attach_terminal_surface_over_ssh_with_options(
+        ssh,
+        fence,
+        access,
+        TerminalSurfaceAttachment::connection_options(access, None).with_automated_input(true),
+    )
+}
+
+fn attach_terminal_surface_over_ssh_with_options(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+    access: TerminalSurfaceAccess,
+    options: ConnectionOptions,
+) -> Result<TerminalSurfaceAttachment, AttachError> {
     let ssh = match access {
         TerminalSurfaceAccess::ReadOnly => ssh,
         TerminalSurfaceAccess::Writer => ssh.with_controller_gateway(),
     };
-    let connection = attach_with_options(
-        ssh,
-        fence,
-        GATEWAY_DELEGATED_ATTACH.to_string(),
-        TerminalSurfaceAttachment::connection_options(access, None),
-    )?;
+    let connection =
+        attach_with_options(ssh, fence, GATEWAY_DELEGATED_ATTACH.to_string(), options)?;
     TerminalSurfaceAttachment::from_connection(connection).map_err(AttachError::Session)
 }
 
@@ -214,11 +239,32 @@ pub fn attach_agent_prompt_over_ssh(
     ssh: SshExecConfig,
     fence: SessionFence,
 ) -> Result<TerminalSurfaceAttachment, AttachError> {
+    attach_agent_prompt_over_ssh_with_actor(ssh, fence, None)
+}
+
+/// Like [`attach_agent_prompt_over_ssh`], declaring that the prompt is typed
+/// by the person (for example from the phone Chat tab, #3242).
+pub fn attach_person_agent_prompt_over_ssh(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+) -> Result<TerminalSurfaceAttachment, AttachError> {
+    attach_agent_prompt_over_ssh_with_actor(
+        ssh,
+        fence,
+        Some(hmux_session_protocol::InputActor::Person),
+    )
+}
+
+fn attach_agent_prompt_over_ssh_with_actor(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+    actor: Option<hmux_session_protocol::InputActor>,
+) -> Result<TerminalSurfaceAttachment, AttachError> {
     let connection = attach_with_options(
         ssh.with_controller_gateway(),
         fence,
         GATEWAY_DELEGATED_ATTACH.to_string(),
-        TerminalSurfaceAttachment::agent_prompt_connection_options(None),
+        TerminalSurfaceAttachment::agent_prompt_connection_options(None).with_input_actor(actor),
     )?;
     TerminalSurfaceAttachment::from_connection(connection).map_err(AttachError::Session)
 }

@@ -48,6 +48,19 @@ pub enum AuthorizationPosture {
     StandaloneLocalOwner,
 }
 
+/// Who writes prompts on a connection, when different from the admission
+/// kind's default (#3242). Interactive terminal connections omit this field
+/// (ordinary input is the person's; admitted `AgentPrompt` writes are
+/// automated). Non-interactive writers (`hmux send-keys`, `hmux command-input`,
+/// CLI/pane automation) send `Automated`; the phone Chat tab's own
+/// `AgentPrompt` writer sends `Person`. Older Hosts ignore this field.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputActor {
+    Person,
+    Automated,
+}
+
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Hello {
     pub supported_versions: VersionRange,
@@ -62,6 +75,11 @@ pub struct Hello {
     /// predate profiles ignore the field and send the full snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_snapshot_profile: Option<ScreenSnapshotProfile>,
+    /// Who writes prompts on this connection, when different from the
+    /// admission kind's default; see [`InputActor`]. Older Hosts ignore this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_actor: Option<InputActor>,
 }
 
 impl fmt::Debug for Hello {
@@ -81,6 +99,7 @@ impl fmt::Debug for Hello {
             .field("requested_mode", &self.requested_mode)
             .field("reconnect_cursor", &self.reconnect_cursor)
             .field("initial_snapshot_profile", &self.initial_snapshot_profile)
+            .field("input_actor", &self.input_actor)
             .field("capability_token", &"<redacted>")
             .field(
                 "authorization_proof_reference",

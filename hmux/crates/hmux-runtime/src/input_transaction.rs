@@ -18,6 +18,11 @@ use crate::controller_input_effect::ControllerInputEffect;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum InputAdmission {
     Ordinary,
+    /// Ordinary unguarded input arriving on a connection with
+    /// `InputActor::Automated` (e.g. `hmux send-keys`, `hmux command-input
+    /// --ignore-draft`, CLI/pane automation): written like `Ordinary`, but
+    /// recorded as non-person input for turn authorship (#3242).
+    Automated,
     AgentPrompt(ParsedAgentPromptAdmission),
     /// Automated body plus optional submit, admitted only while the
     /// terminal is not its person's within `scope`: no unsubmitted draft, or
@@ -69,6 +74,9 @@ pub(crate) struct ParsedAgentPromptAdmission {
     /// A fresh prompt its sender leaves with the Host when its start is still
     /// converging at the end of `wait` (`held_fresh_prompt`).
     hold_until_admitted: bool,
+    /// True only when an `ExistingConversation` prompt came from a connection
+    /// declaring `InputActor::Person` (the phone Chat tab).
+    by_person: bool,
 }
 
 /// The distinct messages an inbox wake's sender counted behind it, as the
@@ -258,7 +266,34 @@ impl InputAdmission {
             key: hmux_host::terminal_replay::AgentPromptKey::of(&prompt.utf8),
             messages,
             hold_until_admitted,
+            by_person: false,
         }))
+    }
+
+    pub(crate) fn with_input_actor(
+        self,
+        actor: Option<hmux_host::local_protocol::InputActor>,
+    ) -> Self {
+        use hmux_host::local_protocol::InputActor;
+        match (self, actor) {
+            (Self::Ordinary, Some(InputActor::Automated)) => Self::Automated,
+            (Self::AgentPrompt(mut prompt), Some(InputActor::Person))
+                if !prompt.target.is_fresh() =>
+            {
+                prompt.by_person = true;
+                Self::AgentPrompt(prompt)
+            }
+            (other, _) => other,
+        }
+    }
+
+    /// Explicit person-origin override for an admitted prompt (e.g. phone Chat
+    /// tab), or `None` to derive origin from [`SubmitWrite`].
+    pub(crate) fn submit_person_override(&self) -> Option<bool> {
+        match self {
+            Self::AgentPrompt(prompt) if prompt.by_person => Some(true),
+            _ => None,
+        }
     }
 
     /// The write an accepted Enter of this input arrived in, as far as the
@@ -274,6 +309,7 @@ impl InputAdmission {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
+            Self::Automated => SubmitWrite::Automated,
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
             Self::AgentPrompt(prompt) => match &prompt.target {
@@ -315,6 +351,7 @@ impl InputAdmission {
         match self {
             Self::AgentPrompt(prompt) => Some((&prompt.target, prompt.wait)),
             Self::Ordinary
+            | Self::Automated
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
@@ -416,7 +453,9 @@ impl InputAdmission {
             #[cfg(unix)]
             Self::Resubmit => (!host.resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
-            Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
+            Self::Ordinary | Self::Automated | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => {
+                None
+            }
         })
     }
 
@@ -453,6 +492,7 @@ impl InputAdmission {
         match self {
             Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
             Self::Ordinary
+            | Self::Automated
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
@@ -469,6 +509,7 @@ impl InputAdmission {
         match self {
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => Some(prompt.key),
             Self::Ordinary
+            | Self::Automated
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
@@ -498,6 +539,7 @@ impl InputAdmission {
         match self {
             Self::AgentPrompt(prompt) => host.fresh_prompt_attempt_over(fence, &prompt.target),
             Self::Ordinary
+            | Self::Automated
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
@@ -538,6 +580,7 @@ impl InputAdmission {
         match self {
             Self::DraftGuarded { wait, .. } => Some(*wait),
             Self::Ordinary
+            | Self::Automated
             | Self::AgentPrompt(_)
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
@@ -578,6 +621,7 @@ impl InputAdmission {
                 .ok()
                 .flatten(),
             Self::Ordinary
+            | Self::Automated
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::QuestionAnswers(_)
@@ -610,6 +654,7 @@ impl InputAdmission {
                 AgentPromptAdmission::Pending
             }
             Self::Ordinary
+            | Self::Automated
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
@@ -657,6 +702,7 @@ impl InputAdmission {
                 (OperationReceiptReason::AttentionChanged, None)
             }
             Self::Ordinary
+            | Self::Automated
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)

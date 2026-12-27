@@ -18,6 +18,10 @@ pub(crate) struct Input {
     pub(crate) origin: InputOrigin,
     /// Provider acceptance, separate from a prepared timeline input.
     pub(crate) taken: bool,
+    /// On chat: marked as the person's own in `agent_person_inputs`.
+    /// On terminal: no send/wake marker on the prompt (the Host's
+    /// `last_turn_by_person` is the primary authority for terminal turns).
+    pub(crate) by_person: bool,
 }
 
 pub(crate) struct Completed {
@@ -47,7 +51,6 @@ pub(crate) fn native_provider_supports_auto_reply(provider_id: &str) -> bool {
     dure_provider_profile::transcript::turn_parser(provider_id).is_some()
 }
 
-#[cfg(test)]
 pub(crate) async fn read(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -166,6 +169,7 @@ impl Source {
                                 .into_iter()
                                 .map(|origin| Input {
                                     client_message_id: None,
+                                    by_person: origin == InputOrigin::Unattributed,
                                     origin,
                                     taken: true,
                                 })
@@ -297,6 +301,7 @@ async fn chat(
                     markdown,
                 } => {
                     let taken = taken(state, binding, item).await?;
+                    let by_person = by_person(state, binding, item).await?;
                     turn.inputs.push(Input {
                         client_message_id: item
                             .client_message_id
@@ -306,6 +311,7 @@ async fn chat(
                             markdown,
                         ),
                         taken,
+                        by_person,
                     });
                 }
                 AgentTimelineItemBodyV1::Notice { .. }
@@ -315,8 +321,9 @@ async fn chat(
                             .client_message_id
                             .as_ref()
                             .map(|id| id.as_str().to_owned()),
-                        origin: InputOrigin::Provider,
+                        origin: InputOrigin::AgentMessage,
                         taken: taken(state, binding, item).await?,
+                        by_person: false,
                     });
                 }
                 _ => {}
@@ -352,6 +359,21 @@ fn complete_chat(turns: &mut Vec<Completed>, current: Option<Completed>) {
         turn.inputs.reverse();
         turns.push(turn);
     }
+}
+
+async fn by_person(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    item: &dure_app::AgentTimelineItemDraftV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(id) = &item.client_message_id else {
+        return Ok(false);
+    };
+    state
+        .store
+        .agent_input_is_the_persons(&binding.interaction_session_id, id)
+        .await
+        .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))
 }
 
 async fn taken(

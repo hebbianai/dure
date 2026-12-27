@@ -28,6 +28,7 @@ pub(crate) struct WindowsTerminalSurface {
     base_protocol_minor: u8,
     viewport_multipart: bool,
     input: bool,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     wheel: bool,
     history_find: bool,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
@@ -44,6 +45,7 @@ impl WindowsTerminalSurface {
         fence: &SessionFence,
         selected_capabilities: &[String],
         agent_prompt: Option<AgentPromptCapabilitySelection>,
+        input_actor: Option<hmux_host::local_protocol::InputActor>,
     ) -> Result<(Self, Vec<Vec<u8>>)> {
         let base_protocol_minor =
             selected_terminal_base_protocol_minor(selected_capabilities)
@@ -76,6 +78,7 @@ impl WindowsTerminalSurface {
             base_protocol_minor,
             viewport_multipart,
             input,
+            input_actor,
             wheel,
             history_find,
             agent_prompt,
@@ -158,6 +161,7 @@ impl WindowsTerminalSurface {
             IngressPermissions {
                 viewport: true,
                 input: self.input,
+                input_actor: self.input_actor,
                 agent_prompt: self.agent_prompt,
                 process_observed_agent_prompt: self.process_observed_agent_prompt,
                 agent_prompt_while_working: self.agent_prompt_while_working,

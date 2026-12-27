@@ -2925,6 +2925,7 @@ fn serve_client(
                 &state.fence,
                 &selected_capabilities,
                 managed_agent_prompt_selection,
+                hello.input_actor,
             )?;
             (Some(Arc::new(Mutex::new(surface))), Some(records))
         } else {
@@ -3027,7 +3028,12 @@ fn serve_client(
             let decoded = codec.decode_payload_for_dispatch(&payload)?.into_valid()?;
             match decoded.body {
                 FrameBody::Input(input) => {
-                    let receipt = apply_input(&state, owns_control || shared_writer, input);
+                    let receipt = apply_input(
+                        &state,
+                        owns_control || shared_writer,
+                        hello.input_actor,
+                        input,
+                    );
                     state.enqueue(
                         client_id,
                         WindowsOutboundRecord::Control(Box::new(FrameBody::InputReceipt(receipt))),
@@ -3208,6 +3214,7 @@ fn serve_client(
 fn apply_input(
     state: &WindowsServerState,
     writable: bool,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     input: hmux_host::local_protocol::Input,
 ) -> InputReceipt {
     if !writable {
@@ -3253,7 +3260,11 @@ fn apply_input(
                 &mut host,
                 crate::input_transaction::PtyInput::Bytes(&input.bytes),
                 ControllerInputEffect::DraftCapable,
-                crate::input_transaction::InputAdmission::Ordinary,
+                if input_actor == Some(hmux_host::local_protocol::InputActor::Automated) {
+                    crate::input_transaction::InputAdmission::Automated
+                } else {
+                    crate::input_transaction::InputAdmission::Ordinary
+                },
             )
             .map_err(|_| {
                 (

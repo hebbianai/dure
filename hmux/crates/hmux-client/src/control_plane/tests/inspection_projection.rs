@@ -44,6 +44,7 @@ fn fresh_observation_projects_only_the_matching_host_generation() {
                 attention_id: None,
                 source: crate::AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: "1".into(),
+                last_turn_by_person: false,
                 program_status: None,
                 background_work: false,
                 scheduled_only: false,

@@ -54,7 +54,7 @@ use dure_hub_protocol::notice::{
 };
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::alerts::{AgentFacts, Alert, Occasion, Subject};
-use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, SenderBudgets};
+use dure_phone_hub::notice::{HUB_PACE, KEPT_FOR, NoticeStore, Pace, SenderBudgets};
 use dure_team::ask::Question;
 use dure_team::conversation::{MAX_BODY_BYTES, beginning};
 use dure_team::decision::check_project;
@@ -69,6 +69,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use super::held_pushes::{DesktopReads, PHONE_WAIT, unread_after};
+use super::notice_record::NoticeRecord;
 use super::personal_direct::{Keeping, KeptAt, keep_notice};
 use super::{Alerting, PhoneHubService};
 use crate::agent_conversation_api::{serve_subscription, write_subscription_event};
@@ -96,6 +97,16 @@ const MAX_SUBSCRIBERS: usize = 8;
 /// The notices a subscriber may fall behind; past them it is sent none and
 /// not waited for.
 const QUEUE: usize = 8;
+/// An alert of the answer to what the person typed at an agent (#3242). An
+/// app that knows it shows none while the person looks at that agent.
+const ANSWER_NOTICE_PREFIX: &str = "t.";
+/// The answers of one agent that alert: as many as a person asks for in a
+/// busy hour, then one every 20 minutes, should something else be asking.
+const ANSWER_PACE: Pace = Pace {
+    burst: 30,
+    refill: Duration::from_secs(20 * 60),
+    hourly: 30,
+};
 /// How long a notice waits for the apps it told.
 const RECEIPT_WAIT: Duration = Duration::from_secs(3);
 /// Total backend time budget for a kept agent notice before cutting the
@@ -137,7 +148,13 @@ pub(crate) fn offered() -> bool {
 /// Everything the backend keeps of notices, in memory but for the day's count.
 pub(crate) struct Notices {
     on: bool,
-    pub(super) limits_path: PathBuf,
+    /// The answers already alerted, across restarts.
+    pub(crate) record: NoticeRecord,
+    /// The limit notices sent, across restarts.
+    pub(super) limits: NoticeRecord,
+    /// How often each agent's answers alert. Apart from what the agent may
+    /// send itself.
+    answers: Mutex<SenderBudgets>,
     admission: Arc<Mutex<Admission>>,
     feed: Mutex<Feed>,
     /// What a paired phone reads by the id its alert named.
@@ -564,7 +581,9 @@ impl Notices {
     pub(crate) fn new(dure_home: &Path, on: bool) -> Self {
         Self {
             on,
-            limits_path: dure_home.join("limit-notices.json"),
+            record: NoticeRecord::answers(dure_home),
+            limits: NoticeRecord::limits(dure_home),
+            answers: Mutex::new(SenderBudgets::new(ANSWER_PACE)),
             admission: Arc::new(Mutex::new(Admission {
                 senders: SenderBudgets::default(),
                 hub: SenderBudgets::new(HUB_PACE),
@@ -1815,6 +1834,34 @@ pub(super) async fn announce_limit(
     desktop.status != "not_sent" || phone == PhonePart::Queued
 }
 
+/// Alerts once with the beginning of an answer the person typed for, under
+/// the turn's `id`. It spends [`ANSWER_PACE`] alone, and only once an app or a
+/// phone took it. It is not kept: the answer is in the agent.
+pub(super) async fn alert_answer(state: &ServiceState, sender: Sender, id: &str, text: String) {
+    let agent = sender.agent_id.clone();
+    let budgets = || {
+        let budgets = &state.phone_hub.notices.answers;
+        budgets.lock().unwrap_or_else(PoisonError::into_inner)
+    };
+    if !budgets().wait(agent.as_str(), Instant::now()).is_zero() {
+        return;
+    }
+    let event = FeedEvent {
+        limit: None,
+        id: format!("{ANSWER_NOTICE_PREFIX}{}", &id[..32]),
+        text,
+        sender: Some(sender),
+        kept: None,
+        summary_count: None,
+    };
+    let (desktop, phone) = alert_within(state, event, None, RECEIPT_WAIT).await;
+    // An app that has not answered may have shown it.
+    let shown = ["shown", "unconfirmed"].contains(&desktop.status.as_str());
+    if shown || phone == PhonePart::Queued {
+        let _ = budgets().spend(agent.as_str(), Instant::now());
+    }
+}
+
 /// Admit, tell the apps, hand the phones their part and answer.
 async fn send(
     state: &ServiceState,
@@ -1880,6 +1927,18 @@ async fn alert_within(
         Some(_) => None,
         None => notices.tell(&event),
     };
+    // The person who looks at the agent reads the answer there: no phone
+    // rings for it either. Nothing keeps it to say so later, so the apps
+    // answer first.
+    let (told, answered) = if event.id.starts_with(ANSWER_NOTICE_PREFIX) && relayed.is_none() {
+        let desktop = notices.desktop_within(told, desktop_wait).await;
+        if desktop.reason.as_deref() == Some("visible") {
+            return (desktop, PhonePart::NotSent("visible"));
+        }
+        (None, Some(desktop))
+    } else {
+        (told, None)
+    };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &event.id,
         // The extension offers Reply only beside words it reads by this
@@ -1903,9 +1962,10 @@ async fn alert_within(
         told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
         unless_read: event.kept.as_ref().filter(|_| told.is_some()),
     });
-    let desktop = match relayed {
-        Some(_) => DesktopReceipt::not_sent("relayed"),
-        None => notices.desktop_within(told, desktop_wait).await,
+    let desktop = match (relayed, answered) {
+        (Some(_), _) => DesktopReceipt::not_sent("relayed"),
+        (None, Some(desktop)) => desktop,
+        (None, None) => notices.desktop_within(told, desktop_wait).await,
     };
     (desktop, phone)
 }

@@ -412,6 +412,7 @@ mod tests {
             attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,

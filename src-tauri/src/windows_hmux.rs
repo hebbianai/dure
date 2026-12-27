@@ -1087,6 +1087,7 @@ impl WindowsHmuxState {
             &request.session_id,
             &request.workspace_id,
             request.expected_fence.as_ref(),
+            request.automated || request.draft_guard_wait_ms.is_some(),
         )?;
         let projected = send_command_input(
             &mut surface,
@@ -1131,6 +1132,7 @@ impl WindowsHmuxState {
         session_id: &str,
         workspace_id: &str,
         expected_fence: Option<&ManagedStopFence>,
+        automated: bool,
     ) -> Result<TerminalSurfaceAttachment, HmuxInputFailure> {
         let (catalog, selector) = self.input_target(session_id, workspace_id)?;
         let descriptor = catalog
@@ -1162,10 +1164,10 @@ impl WindowsHmuxState {
             }
         };
         let connection = session
-            .connect_with_options(TerminalSurfaceAttachment::connection_options(
-                TerminalSurfaceAccess::Writer,
-                None,
-            ))
+            .connect_with_options(
+                TerminalSurfaceAttachment::connection_options(TerminalSurfaceAccess::Writer, None)
+                    .with_automated_input(automated),
+            )
             .map_err(HmuxInputFailure::from_client)?;
         TerminalSurfaceAttachment::from_connection(connection)
             .map_err(HmuxInputFailure::from_client)

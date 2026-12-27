@@ -110,6 +110,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,
         turn_completed_count: "3".into(),
+        last_turn_by_person: false,
         program_status: None,
         background_work: false,
         scheduled_only: false,

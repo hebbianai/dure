@@ -116,6 +116,9 @@ impl TerminalReplay {
             .filter(|pending| pending.hold == TurnEndHold::Successor)
         {
             pending.hold = TurnEndHold::of(true);
+            if let Some(held_by_person) = pending.turn_by_person.take() {
+                self.turn_origin.merge_held_origin(held_by_person);
+            }
         } else if self
             .agent_runtime_state
             .as_ref()

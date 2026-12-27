@@ -5258,6 +5258,7 @@ fn serve_client(
             managed_authorization_grant,
             terminal_viewport_projection,
             terminal_input_intents,
+            input_actor: hello.input_actor,
             agent_prompt: managed_agent_prompt_selection,
             process_observed_agent_prompt,
             agent_prompt_while_working,
@@ -5318,6 +5319,7 @@ struct ClientPermissions {
     managed_authorization_grant: bool,
     terminal_viewport_projection: bool,
     terminal_input_intents: bool,
+    input_actor: Option<hmux_host::local_protocol::InputActor>,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
@@ -5393,6 +5395,7 @@ fn client_read_loop(
                     IngressPermissions {
                         viewport: permissions.terminal_viewport_projection,
                         input: permissions.terminal_input_intents,
+                        input_actor: permissions.input_actor,
                         agent_prompt: permissions.agent_prompt,
                         process_observed_agent_prompt: permissions.process_observed_agent_prompt,
                         agent_prompt_while_working: permissions.agent_prompt_while_working,
@@ -5518,7 +5521,11 @@ fn client_read_loop(
                     state,
                     PtyInput::Bytes(&input.bytes),
                     ControllerInputEffect::DraftCapable,
-                    InputAdmission::Ordinary,
+                    if permissions.input_actor == Some(hmux_host::local_protocol::InputActor::Automated) {
+                        InputAdmission::Automated
+                    } else {
+                        InputAdmission::Ordinary
+                    },
                     permissions
                         .owns_control
                         .then_some(input.controller_generation),
@@ -6609,6 +6616,7 @@ mod tests {
             attention_id: None,
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -6665,6 +6673,7 @@ mod tests {
                 attention_id: None,
                 source: AgentRuntimeStateSource::ProviderEvent,
                 turn_completed_count: 0,
+                last_turn_by_person: false,
                 program_status: None,
                 background_work: false,
                 scheduled_only: false,

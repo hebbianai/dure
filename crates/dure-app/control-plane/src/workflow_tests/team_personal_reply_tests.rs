@@ -70,6 +70,7 @@ async fn completed(
             taken: true,
             client_message_id: Some(mention_ids(&opened.organization, &delivery.id).input_id),
             origin: InputOrigin::Unattributed,
+            by_person: false,
         })
         .collect();
     Completed {
@@ -327,6 +328,7 @@ async fn a_turn_an_agents_send_joined_still_answers_the_person_once() {
         taken: true,
         client_message_id: Some("dure-send-1".into()),
         origin: InputOrigin::Unattributed,
+        by_person: false,
     });
     assert!(reply(&mentioned, &turn).await);
     assert!(!reply(&mentioned, &turn).await);
@@ -2018,6 +2020,7 @@ async fn antigravity_direct_message_gets_auto_reply_guidance_and_posts_final_tra
             .into_iter()
             .map(|origin| Input {
                 client_message_id: None,
+                by_person: origin == InputOrigin::Unattributed,
                 origin,
                 taken: true,
             })

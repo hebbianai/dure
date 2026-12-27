@@ -166,6 +166,11 @@ pub struct AgentRuntimeStateDescriptor {
     pub attention_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     pub turn_completed_count: String,
+    /// Whether the most recently completed turn (`turn_completed_count`) was
+    /// started and fed only by prompts the person submitted (#3242). Omitted
+    /// while false and by older Hosts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_turn_by_person: bool,
     /// The running program's own OSC 7501 report. Presentation, except that
     /// the Host's prompt admission reads it to refuse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -731,6 +736,7 @@ pub fn project_agent_runtime_state(
         attention_id: projection.attention_id,
         source,
         turn_completed_count: projection.turn_completed_count.to_string(),
+        last_turn_by_person: projection.last_turn_by_person,
         progress: projection.progress,
         program_status: projection.program_status,
         background_work: projection.background_work,
@@ -1318,6 +1324,7 @@ mod tests {
             attention_id: None,
             source: HostAgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -1380,6 +1387,7 @@ mod tests {
             attention_id: Some("inferred-input".into()),
             source: HostAgentRuntimeStateSource::TerminalInference,
             turn_completed_count: 0,
+            last_turn_by_person: false,
             program_status: None,
             background_work: false,
             scheduled_only: false,
@@ -1630,5 +1638,46 @@ mod tests {
         interrupt.interrupt();
 
         assert_eq!(observer.read_event().unwrap(), None);
+    }
+
+    #[test]
+    fn project_agent_runtime_state_forwards_last_turn_by_person() {
+        let base = hmux_session_protocol::AgentRuntimeStateProjection {
+            terminal_epoch: "epoch-1".into(),
+            revision: 2,
+            observed_through_output_seq: 10,
+            lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
+            activity: hmux_session_protocol::AgentRuntimeActivity::Waiting,
+            attention: hmux_session_protocol::AgentRuntimeAttention::None,
+            attention_since_unix_ms: None,
+            attention_id: None,
+            source: hmux_session_protocol::AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: 1,
+            last_turn_by_person: true,
+            progress: None,
+            program_status: None,
+            background_work: false,
+            scheduled_only: false,
+            approval_request: None,
+            question_request: None,
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+            fresh_prompt: None,
+        };
+        let yes = project_agent_runtime_state(base.clone()).unwrap();
+        assert!(yes.last_turn_by_person);
+        let yes_json = serde_json::to_value(&yes).unwrap();
+        assert_eq!(yes_json["last_turn_by_person"], serde_json::json!(true));
+
+        let no = project_agent_runtime_state(hmux_session_protocol::AgentRuntimeStateProjection {
+            last_turn_by_person: false,
+            ..base
+        })
+        .unwrap();
+        assert!(!no.last_turn_by_person);
+        let no_json = serde_json::to_value(&no).unwrap();
+        assert!(no_json.get("last_turn_by_person").is_none());
     }
 }

@@ -975,6 +975,7 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         SubmitWrite::OrdinaryText
     );
     for (admitted, write) in [
+        (InputAdmission::Automated, SubmitWrite::Automated),
         (
             admission(&existing_prompt(b"inbox message", "conversation-1")),
             SubmitWrite::Admitted,

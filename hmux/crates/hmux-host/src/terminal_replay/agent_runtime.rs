@@ -254,6 +254,10 @@ pub enum SubmitWrite {
     OrdinaryEnter,
     /// Ordinary input whose write also carried text before its Enter.
     OrdinaryText,
+    /// Input written on a connection with `InputActor::Automated` (e.g. `hmux
+    /// send-keys`, `hmux command-input --ignore-draft`, CLI/pane automation):
+    /// unguarded like ordinary input, but not a person typing.
+    Automated,
     /// Input admitted for a sender: an agent prompt to a conversation (a
     /// Work detail send, an inbox wake) or a draft-guarded write. Its Enter
     /// may be lost as a brief's while the program still starts
@@ -1045,6 +1049,7 @@ impl TerminalReplay {
         }) {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
+            self.turn_origin.clear_current();
         }
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();
@@ -1370,11 +1375,24 @@ impl TerminalReplay {
         write: SubmitWrite,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.record_controller_submit_with_origin(write, read, None)
+    }
+
+    /// Like [`Self::record_controller_submit`], with an explicit authorship
+    /// override (for example, `Some(true)` for a person prompt delivered over
+    /// the phone Chat tab's `AgentPrompt` lane).
+    pub fn record_controller_submit_with_origin(
+        &mut self,
+        write: SubmitWrite,
+        read: ProgramStatusRead,
+        person_override: Option<bool>,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported, unless its sign-in took the text.
         match write {
-            SubmitWrite::Admitted
+            SubmitWrite::Automated
+            | SubmitWrite::Admitted
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => {
@@ -1395,6 +1413,7 @@ impl TerminalReplay {
             _ => (self.submitted_input(write), write),
         };
         let pressed_at = self.enter_reached_line(write);
+        self.record_turn_origin_submit(write, submitted, person_override);
         self.follow_sent_message(write, pressed_at.as_ref());
         if self.submits_a_persons_line(write) {
             self.person_line_past_start(Instant::now());
@@ -1513,7 +1532,8 @@ impl TerminalReplay {
                 ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
-            SubmitWrite::Admitted
+            SubmitWrite::Automated
+            | SubmitWrite::Admitted
             | SubmitWrite::Queueable
             | SubmitWrite::Brief
             | SubmitWrite::Resubmit => false,
@@ -1558,6 +1578,7 @@ impl TerminalReplay {
 
     pub(super) fn acknowledge_controller_submit(&mut self, acknowledgement: InputAcknowledgement) {
         self.pending_controller_input = self.pending_controller_input.acknowledged(acknowledgement);
+        self.turn_origin_acknowledge(acknowledgement);
     }
 
     /// A provider or orchestration report applied after the submit, which

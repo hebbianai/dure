@@ -72,6 +72,7 @@ fn waiting(id: Option<&str>) -> Reading {
         attention_since_unix_ms: None,
         startup_gate: None,
         turn_completed_count: 0,
+        last_turn_by_person: false,
         background_work: false,
         input_reason: None,
         held_prompts: None,

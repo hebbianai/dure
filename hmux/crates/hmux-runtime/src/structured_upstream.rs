@@ -1,4 +1,4 @@
-use hmux_host::local_protocol::AgentPromptCapabilitySelection;
+use hmux_host::local_protocol::{AgentPromptCapabilitySelection, InputActor};
 use hmux_runtime_contract::{AttentionResponseInput, DraftGuardedInput};
 use terminal_state_protocol::{
     TerminalStateRecord, decode_record, terminal_state_record, viewport_intent,
@@ -10,6 +10,7 @@ use crate::input_transaction::{FencedInputGrants, InputAdmission};
 pub(crate) struct IngressPermissions<'a> {
     pub(crate) viewport: bool,
     pub(crate) input: bool,
+    pub(crate) input_actor: Option<InputActor>,
     pub(crate) agent_prompt: Option<AgentPromptCapabilitySelection>,
     pub(crate) process_observed_agent_prompt: bool,
     pub(crate) agent_prompt_while_working: bool,
@@ -50,8 +51,8 @@ pub(crate) fn decode_upstream(
             if matches!(intent.intent, Some(viewport_intent::Intent::FindInHistory(_)))
     );
     let input_admission = match decoded.record.body.as_ref() {
-        Some(terminal_state_record::Body::InputIntent(intent)) => {
-            Some(InputAdmission::from_validated_structured(
+        Some(terminal_state_record::Body::InputIntent(intent)) => Some(
+            InputAdmission::from_validated_structured(
                 intent
                     .intent
                     .as_ref()
@@ -73,8 +74,9 @@ pub(crate) fn decode_upstream(
                     },
                     draft_resolution: permissions.input && permissions.draft_resolution_input,
                 },
-            ))
-        }
+            )
+            .map(|admission| admission.with_input_actor(permissions.input_actor)),
+        ),
         _ => None,
     };
     let unauthorized = match decoded.record.body.as_ref() {
@@ -91,7 +93,9 @@ pub(crate) fn decode_upstream(
         }
         Some(terminal_state_record::Body::InputIntent(_)) => match input_admission.as_ref() {
             Some(Err(required_capability)) => Some(*required_capability),
-            Some(Ok(InputAdmission::Ordinary)) if !permissions.input => {
+            Some(Ok(InputAdmission::Ordinary | InputAdmission::Automated))
+                if !permissions.input =>
+            {
                 Some(hmux_runtime_contract::TERMINAL_INPUT_INTENT_CAPABILITY)
             }
             Some(Ok(_)) => None,

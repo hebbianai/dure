@@ -143,6 +143,7 @@ mod tests {
             capability_token: "token".into(),
             authorization_proof_reference: None,
             initial_snapshot_profile: None,
+            input_actor: None,
         }
     }
 

@@ -47,6 +47,7 @@ pub(crate) fn hello() -> Vec<u8> {
         capability_token: "fixture".into(),
         authorization_proof_reference: None,
         initial_snapshot_profile: None,
+        input_actor: None,
     }))
 }
 

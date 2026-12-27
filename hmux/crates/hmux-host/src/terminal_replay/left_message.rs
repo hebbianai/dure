@@ -90,7 +90,9 @@ impl TerminalReplay {
             // Keep the hold on that line even if the queue key was refused.
             SubmitWrite::Queueable => HostEnter::Queued { at: Instant::now() },
             SubmitWrite::Resubmit => HostEnter::Spent,
-            SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => return,
+            SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText | SubmitWrite::Automated => {
+                return;
+            }
         };
         self.sent_message = Some(SentMessage {
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
