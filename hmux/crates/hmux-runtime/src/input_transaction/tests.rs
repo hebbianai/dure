@@ -16,6 +16,7 @@ use hmux_host::terminal_replay::{
 use hmux_runtime_contract::DraftGuardedInput;
 #[cfg(unix)]
 use std::io;
+use std::time::Instant;
 use terminal_state_protocol::{
     AgentPromptInputIntent, ExistingConversationPromptTarget, FreshAgentPromptTarget, InputIntent,
     ProcessObservedFreshAgentPromptTarget, agent_prompt_input_intent, input_intent,
@@ -2003,15 +2004,127 @@ fn keys_that_only_answer_a_dialog_leave_a_fresh_brief_its_attempt() {
     );
 }
 
-/// The Windows Host writes without applying the provider's output first, so
-/// the dialog it sees may already have closed: the same keys consume the
-/// brief's attempt, as any input did before.
+/// On a read that proves nothing the dialog may already have closed: the same
+/// keys consume the brief's attempt, as any input does.
 #[test]
 fn keys_decided_on_an_unsettled_read_consume_the_fresh_brief() {
     assert_eq!(
         fresh_brief_after_dialog_keys(&[b"\x1b[B", b"\r"], ProgramStatusRead::Unsettled, &[]),
         InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
     );
+}
+
+/// The person's keys as the Windows Host writes them, each `quiet` after the
+/// program's last output, then whether a fresh brief is written after the
+/// program rests. `status` is what the program last reported before them.
+fn fresh_brief_after_windows_keys(
+    status: &[u8],
+    keys: &[&[u8]],
+    quiet: Duration,
+) -> InputTransactionOutcome {
+    let mut session = ready_host(false);
+    let mut scanner = SubmitScanner::default();
+    session.ingest_output(&fence(), status).unwrap();
+    let last_output = Instant::now();
+    for key in keys {
+        let prepared = PreparedInput::new(
+            &mut session,
+            &fence(),
+            PtyInput::Bytes(key),
+            ControllerInputEffect::DraftCapable,
+            InputAdmission::Ordinary,
+        )
+        .unwrap();
+        let written = complete_synchronously(
+            prepared,
+            &mut session,
+            &fence(),
+            &mut scanner,
+            last_output + quiet,
+            |bytes| PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(())),
+        )
+        .unwrap();
+        assert_eq!(written.outcome, InputTransactionOutcome::Written);
+    }
+    session.ingest_output(&fence(), PROGRAM_IDLE).unwrap();
+    let brief = fresh_prompt(b"the brief");
+    apply_recorded(
+        &mut session,
+        &mut scanner,
+        PtyInput::Structured(&brief),
+        admission(&brief),
+        &mut Vec::new(),
+    )
+}
+
+/// Longer than a program must be quiet before a key counts as its dialog's.
+const QUIET: Duration = Duration::from_millis(300);
+const LOST: InputTransactionOutcome =
+    InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
+
+/// The Windows Host can not apply the provider's output before it writes. Once
+/// the program was quiet, its reported dialog is the one a key reached: a
+/// number, Enter, or an arrow and Enter answer it, and the brief keeps its
+/// attempt (#4363).
+#[test]
+fn a_windows_answer_to_a_quiet_programs_dialog_keeps_the_fresh_brief() {
+    for keys in [
+        &[b"1" as &[u8]] as &[&[u8]],
+        &[b"\r"],
+        &[b"\x1b[B", b"\r"],
+        &[b"1", b"\r"],
+    ] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, QUIET),
+            InputTransactionOutcome::Written,
+            "{keys:?}"
+        );
+    }
+}
+
+/// Without that proof the dialog may have closed, so every key consumes the
+/// brief's attempt as before: right after output, and while the program
+/// reports no dialog, however long it was quiet.
+#[test]
+fn a_windows_key_without_that_proof_consumes_the_fresh_brief() {
+    for keys in [&[b"1" as &[u8]] as &[&[u8]], &[b"\r"], &[b"\x1b[B", b"\r"]] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, Duration::ZERO),
+            LOST,
+            "right after output: {keys:?}"
+        );
+        for status in [PROGRAM_IDLE, b"a dialog the program does not report"] {
+            assert_eq!(
+                fresh_brief_after_windows_keys(status, keys, QUIET),
+                LOST,
+                "no dialog reported: {keys:?}"
+            );
+        }
+    }
+}
+
+/// A prompt of the person's own is never followed by the brief, however quiet
+/// the program was: text typed at the prompt, text and Enter in one write, and
+/// whatever follows a key that may have closed the dialog before the Host
+/// read so, a recalled prompt among it.
+#[test]
+fn a_windows_prompt_of_the_persons_own_consumes_the_fresh_brief() {
+    for keys in [
+        &[b"h" as &[u8], b"i", b"\r"] as &[&[u8]],
+        &[b"my own"],
+        &[b"1\r"],
+        &[b"1", b"h"],
+        &[b"\r", b"h"],
+        &[b"1", b"1"],
+        &[b"1", b"\x1b[A", b"\r"],
+        &[b"\r", b"\x1b[A", b"\r"],
+    ] {
+        assert_eq!(
+            fresh_brief_after_windows_keys(PROGRAM_BLOCKED, keys, QUIET),
+            LOST,
+            "{keys:?}"
+        );
+    }
 }
 
 /// A dialog answer the provider then reports a turn for started that turn

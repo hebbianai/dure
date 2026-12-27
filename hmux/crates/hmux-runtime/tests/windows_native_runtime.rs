@@ -19,9 +19,9 @@ use hmux_client::{
     ControllerReceiptState, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateFailureDisposition,
     ManagedSessionAttacher, ManagedSessionCreator, ManagedSessionStopper,
-    ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProviderStateEnvironment,
-    ReportWait, SessionLifecycle, SessionSelector, StandaloneSessionCreator,
-    probe_local_process_generation,
+    ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProgramStatusState,
+    ProviderStateEnvironment, ReportWait, SessionLifecycle, SessionSelector,
+    StandaloneSessionCreator, probe_local_process_generation,
 };
 use hmux_client::{FreshAgentPromptDelivery, TerminalAgentPromptError};
 use hmux_host::local_discovery::{DiscoveryRoot, LocalEndpoint, LocalEndpointKind};
@@ -40,6 +40,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::System::Console::{
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetStdHandle, STD_OUTPUT_HANDLE,
+    SetConsoleMode,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -50,6 +54,7 @@ use windows_sys::Win32::System::Threading::{
 
 const READY_MARKER: &[u8] = b"WINDOWS_PROVIDER_READY";
 const INPUT_MARKER: &[u8] = b"WINDOWS_PROVIDER_ECHO:hello-from-controller";
+const PROGRAM_STATUS_WRITTEN: &[u8] = b"PROGRAM_STATUS_WRITTEN";
 const WINDOWS_FIXTURE_STATE_DIR_ENV: &str = "WINDOWS_NATIVE_TEST_STATE_DIR";
 const ATOMIC_JOB_EXIT_MARKER_ENV: &str = "HMUX_RUNTIME_TEST_CONPTY_ATOMIC_JOB_EXIT_MARKER";
 const AGENT_PROMPT_CAPTURE_FILE: &str = "received-prompt.txt";
@@ -76,6 +81,31 @@ fn process_observed_agent_prompt_fixture_provider() {
         output.write_all(line.as_bytes()).unwrap();
         output.flush().unwrap();
     }
+}
+
+/// Reports a dialog of its own open (OSC 7501 `blocked`), as Claude Code does
+/// at its folder-trust question, then writes plain text after it.
+#[test]
+#[ignore = "launched as a ConPTY provider that reports its program status"]
+fn program_status_fixture_provider() {
+    // Without it the console prints the sequence instead of reading it.
+    let console = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    let mut mode = 0;
+    assert_ne!(unsafe { GetConsoleMode(console, &mut mode) }, 0);
+    assert_ne!(
+        unsafe { SetConsoleMode(console, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) },
+        0
+    );
+    let mut output = std::io::stdout().lock();
+    output
+        .write_all(b"\x1b]7501;state=blocked:kind=question:app=fixture\x07")
+        .unwrap();
+    output.write_all(PROGRAM_STATUS_WRITTEN).unwrap();
+    output.write_all(b"\r\n").unwrap();
+    output.flush().unwrap();
+    // Runs until the session stops it.
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).unwrap() != 0 {}
 }
 
 #[test]
@@ -706,6 +736,12 @@ impl WindowsAgentPromptFixture {
     }
 
     fn process_observed(label: &str) -> Self {
+        Self::running(label, "process_observed_agent_prompt_fixture_provider")
+    }
+
+    /// Runs `provider_test`, one of this program's own ignored tests, directly
+    /// as the session's agent.
+    fn running(label: &str, provider_test: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
         let provider = state.path().join("CoDeX.EXE");
         fs::copy(std::env::current_exe().unwrap(), &provider).unwrap();
@@ -716,7 +752,7 @@ impl WindowsAgentPromptFixture {
                 provider.to_string_lossy().into_owned(),
                 "--ignored".into(),
                 "--exact".into(),
-                "process_observed_agent_prompt_fixture_provider".into(),
+                provider_test.into(),
                 "--nocapture".into(),
             ],
         )
@@ -1171,6 +1207,50 @@ fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
         ["MY_OWN", "DRAIN"]
     );
     fixture.stop("held-person");
+}
+
+/// Whether a program's own report of an open dialog (OSC 7501) gets through
+/// this Windows' ConPTY to the Host. Only then does the Host know that a key
+/// answers a dialog: where ConPTY drops the report, a number typed as the
+/// answer still lets a held brief go (#4363). The program's text after the
+/// report shows that the Host read past the place where the report was.
+#[test]
+fn a_programs_own_dialog_report_reaches_the_host_through_conpty() {
+    let fixture =
+        WindowsAgentPromptFixture::running("program-status", "program_status_fixture_provider");
+    wait_for_snapshot(fixture.created.session(), PROGRAM_STATUS_WRITTEN, (24, 80));
+
+    let descriptor = fixture.created.session().descriptor();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let reported = loop {
+        let observer = LocalSessionObserver::connect(
+            &LocalSessionCatalog::new(&fixture.discovery_root),
+            &SessionSelector::new(
+                descriptor.session_id.clone(),
+                Some(descriptor.workspace_id.clone()),
+            ),
+            ObserverAttachOptions::default(),
+        )
+        .unwrap();
+        let runtime = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .clone()
+            .expect("the Host publishes the state of the agent it launched");
+        observer.detach().unwrap();
+        let reported = runtime.program_status.map(|status| status.state);
+        if reported.is_some() || Instant::now() >= deadline {
+            break reported;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    fixture.stop("program-status");
+    assert_eq!(
+        reported,
+        Some(ProgramStatusState::Blocked),
+        "ConPTY dropped the program's dialog report (OSC 7501) and passed the text after it"
+    );
 }
 
 /// The session's end lets the held brief go: its writer does not keep the

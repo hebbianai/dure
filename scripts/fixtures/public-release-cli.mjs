@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
 import { assembleReleaseFiles } from "../lib/public-release-contract.mjs";
+import { debWithHostTools } from "./host-tools-deb.mjs";
 import {
   RELEASE_CARGO_INVENTORY_PATH,
   RELEASE_CARGO_WORKSPACES,
@@ -419,7 +420,15 @@ export function createPublicReleaseFixture({ remoteVersion = true, linux = false
     linuxOriginal = path.join(root, "original-linux");
     fs.mkdirSync(linuxOriginal);
     for (const name of LINUX_FIXTURE_PACKAGES) {
-      const bytes = Buffer.from(`${name}: signed test payload, not a native package`);
+      const text = `${name}: signed test payload, not a native package`;
+      let bytes = Buffer.from(text);
+      if (name.endsWith(".deb")) {
+        // The checks read the installed files, of which this one has no lists.
+        const work = path.join(root, "deb", name);
+        fs.mkdirSync(path.join(work, "usr"), { recursive: true });
+        fs.writeFileSync(path.join(work, "usr", "payload"), text);
+        bytes = debWithHostTools(work, {});
+      }
       fs.writeFileSync(path.join(linuxOriginal, name), bytes);
       fs.writeFileSync(path.join(linuxOriginal, `${name}.sig`), signFile(bytes, name));
     }

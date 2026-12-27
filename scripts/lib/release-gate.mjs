@@ -104,6 +104,7 @@ const RELEASE_TOOLING_FILES = new Set([
   "src-tauri/macos-release.entitlements",
   "src-tauri/tauri.beta.conf.json",
   "cli/lib/agent-registry-file.mjs",
+  "cli/lib/deb-archive.mjs",
   "cli/lib/fd-verified-read.mjs",
   "cli/lib/older-readers.mjs",
   "cli/lib/package-version.mjs",

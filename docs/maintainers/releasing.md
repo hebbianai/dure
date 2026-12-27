@@ -180,9 +180,15 @@ A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
 `src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
-tag exists, reconcile `main` through it before the next dispatch, whether that
-release was published, left as a draft or stopped after tagging. Otherwise the
-next run selects the same version and preflight refuses it as already reserved.
+tag exists, reconcile `main` through it, whether that release was published, left
+as a draft or stopped after tagging.
+
+The next release doesn't wait for that. Its version follows the newest tag that a
+verified release run reserved, whatever source that run built, so a draft built
+from a branch takes a version for good (`scripts/lib/release-version-floor.mjs`).
+The tag's commit names its run in a `Release-Run:` line. When that run doesn't
+check out, or GitHub can't be read, the version comes from `main`'s files, and
+preflight refuses one that is already reserved.
 
 Of Dure's own crates only the programs take the release version: the app
 (`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
@@ -424,6 +430,15 @@ draft's exact four files with the successful workflow artifact, check the
 single-parent version commit, verify the updater archive
 against the exact-tag public key, and check beta/version/immutable URLs.
 It is integrity evidence, **not native acceptance**.
+
+`verify` and `publish` also refuse, before any download, a draft that people must
+not get:
+- `release_source_outside_main`: its source isn't in `main`'s history. A draft
+  built from a branch proves a build and is never published. `metadata-only` and
+  `stable` refuse one too, so no feed offers it if somebody made it public by hand.
+- `release_source_lacks_published`: its source doesn't contain the source of the
+  newest published release, so it would take away what people already have.
+
 Each download (workflow artifacts, release assets and the anonymous files)
 gets up to three attempts with backoff when the failure is a transport error
 such as a timeout, reset or HTTP 5xx. A retry starts from an empty destination,
