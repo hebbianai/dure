@@ -210,15 +210,17 @@ fn managed_shell() -> TerminalReplay {
 
 #[test]
 fn the_first_managed_agent_keeps_its_only_idle_before_inspection() {
-    for sampled_after_probe in [false, true] {
+    for (initial_sample, later_sample) in [(false, false), (true, false), (true, true)] {
         let mut replay = managed_shell();
         let now = Instant::now();
-        seen_without_an_agent(&mut replay, now);
+        if initial_sample {
+            seen_without_an_agent(&mut replay, now);
+        }
         replay.ingest_output(PROBE).unwrap();
         replay
             .ingest_output(b"\x1b]7501;state=idle:app=antigravity\x07")
             .unwrap();
-        if sampled_after_probe {
+        if later_sample {
             seen_without_an_agent(&mut replay, now);
         }
         replay
@@ -226,7 +228,7 @@ fn the_first_managed_agent_keeps_its_only_idle_before_inspection() {
                 AgentProvider::Antigravity,
             )))
             .unwrap();
-        let seen = if sampled_after_probe {
+        let seen = if later_sample {
             now
         } else {
             now + Duration::from_secs(60)
@@ -249,11 +251,13 @@ fn the_first_managed_agent_keeps_its_only_idle_before_inspection() {
 fn a_second_agent_after_a_managed_launch_inherits_no_commands_idle() {
     let mut replay = managed_shell();
     let now = Instant::now();
-    let source = AgentRuntimeStateSource::ProcessLifecycle;
     replay.ingest_output(PROBE).unwrap();
     replay.ingest_output(STARTUP_DIALOG).unwrap();
     replay.ingest_output(PROBE).unwrap();
-    assert_eq!(agent_starts(&mut replay, source, now).program_status, None);
+    assert_eq!(
+        agent_starts(&mut replay, AgentRuntimeStateSource::ProcessLifecycle, now).program_status,
+        None
+    );
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::exited())
         .unwrap();
@@ -261,10 +265,15 @@ fn a_second_agent_after_a_managed_launch_inherits_no_commands_idle() {
     replay
         .ingest_output(b"\x1b]7501;state=idle:app=tool\x07")
         .unwrap();
-    assert_eq!(
-        agent_starts(&mut replay, source, Instant::now()).program_status,
-        None
+    // Inspection only seeds a missing projection. A provider event starts
+    // the next agent after an exit in the same terminal.
+    let next = agent_starts(
+        &mut replay,
+        AgentRuntimeStateSource::ProviderEvent,
+        Instant::now(),
     );
+    assert_eq!(next.lifecycle, AgentRuntimeLifecycle::Running);
+    assert_eq!(next.program_status, None);
 }
 
 /// A shell or a script runs the agent, so the terminal may have run other

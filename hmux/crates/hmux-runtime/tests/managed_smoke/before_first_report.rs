@@ -223,7 +223,11 @@ fn three_waiting_work_messages_reach_the_resumed_shell_agent_after_one_idle() {
         runtime.source,
         hmux_client::AgentRuntimeStateSource::ProcessLifecycle
     );
-    assert!(runtime.program_status.is_some(), "the one idle was lost");
+    assert_eq!(
+        runtime.program_status.as_ref().map(|status| status.state),
+        Some(hmux_host::local_protocol::ProgramStatusState::Idle),
+        "the one idle was lost"
+    );
     let waiting = ["work-one", "work-two", "work-three"];
     for word in waiting {
         let mut surface = resumed.fixture.surface();
@@ -236,17 +240,16 @@ fn three_waiting_work_messages_reach_the_resumed_shell_agent_after_one_idle() {
                 None,
                 Duration::from_secs(5),
             )
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{word}: {error:?}"));
         surface.detach().unwrap();
         wait_for_screen_text(
             resumed.fixture.created.session(),
             &[&format!("RECEIVED:{word}")],
         );
-        // Only the first input makes the provider's hooks report.
+        // The provider first names the conversation after reading input.
+        // Re-arm with a waiting hook as in the existing prompt smoke.
         let mut report = resumed.fixture.waiting_report(Some(CONVERSATION));
         report.conversation_identity.as_mut().unwrap().provider_id = "antigravity".into();
-        report.turn_completed = true;
-        report.turn_completion_id = Some(word.into());
         assert_eq!(
             resumed.fixture.report(report),
             AgentStateReportOutcome::Applied
