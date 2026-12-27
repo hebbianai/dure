@@ -16,7 +16,7 @@ type ResumeAnswer =
   | { outcome: "refused" }
   | { outcome: "failed"; reason?: string };
 
-export type ResumeProblem = "refused" | "failed" | "signed_out" | "folder_gone";
+export type ResumeProblem = "refused" | "failed" | "account_unavailable" | "folder_gone";
 
 export interface ResumeNavigation {
   trackScreen(): () => boolean;
@@ -50,7 +50,7 @@ export function resumeAction(
     }
     if (answer.outcome === "failed") {
       press = undefined;
-      return answer.reason === "signed_out" || answer.reason === "folder_gone" ? answer.reason : "failed";
+      return answer.reason === "account_unavailable" || answer.reason === "folder_gone" ? answer.reason : "failed";
     }
     // A completed start can reach the phone before its catalog row does.
     for (let read = 0; read < 2; read++) {

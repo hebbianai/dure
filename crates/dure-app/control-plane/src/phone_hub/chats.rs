@@ -41,6 +41,7 @@ pub(super) struct BackendChats {
     slots: Arc<Semaphore>,
     /// The hub answers each phone on a thread of its own, which waits here.
     runtime: Handle,
+    pub(super) resume_offset: std::sync::atomic::AtomicUsize,
     /// The read marks a list last read (`reads.rs`): a list whose read
     /// fails serves these, so its rows don't fall back to each phone's own
     /// record for a moment. A mark only rises, so they are never ahead.
@@ -54,6 +55,7 @@ impl BackendChats {
             backend,
             slots: Arc::new(Semaphore::new(SLOTS)),
             runtime: Handle::current(),
+            resume_offset: Default::default(),
             marks: std::sync::Mutex::default(),
         }
     }

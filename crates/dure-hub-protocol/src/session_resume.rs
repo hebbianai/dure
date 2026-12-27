@@ -18,7 +18,7 @@ pub struct ResumeSession {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ResumeReason {
-    SignedOut,
+    AccountUnavailable,
     FolderGone,
 }
 
@@ -88,7 +88,7 @@ mod tests {
     fn failed_resume_keeps_known_reasons_and_ignores_future_ones() {
         for reason in [
             None,
-            Some("signed_out"),
+            Some("account_unavailable"),
             Some("folder_gone"),
             Some("future"),
         ] {
@@ -126,7 +126,7 @@ mod tests {
             serde_json::from_slice::<Older>(&frame[4..]).unwrap(),
             Older::Failed
         );
-        let future = serde_json::json!({"hub_session_resume_version":1,"outcome":"future","reason":"signed_out"});
+        let future = serde_json::json!({"hub_session_resume_version":1,"outcome":"future","reason":"account_unavailable"});
         let frame = frame::encode(&future, MAX_HELLO_BYTES).unwrap();
         assert_eq!(
             serde_json::to_value(read(&mut frame.as_slice()).unwrap()).unwrap(),

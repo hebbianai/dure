@@ -495,15 +495,16 @@ async fn phone_resume_one_owner_lookup_for_a_hundred_ended_sessions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_a_slow_lookup_leaves_the_flag_for_the_next_list() {
-    use crate::phone_hub::resumes::SLOW_LOOKUP;
+    use crate::phone_hub::resumes::{LOOKUP_DELAY, OFFER_BUDGET};
+    use std::time::Duration;
     let (_root, _dest, state, _) = ended("codex", advanced()).await;
     let state = Arc::new(state);
     let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
     tokio::task::spawn_blocking(move || {
         let mut row: HubCatalogEntry = serde_json::from_value(ended_row()).unwrap();
-        SLOW_LOOKUP.set(true);
+        LOOKUP_DELAY.set(OFFER_BUDGET + Duration::from_millis(100));
         side.offer(&mut [&mut row]);
-        SLOW_LOOKUP.set(false);
+        LOOKUP_DELAY.set(Duration::ZERO);
         assert!(row.last_conversation);
         assert!(!row.resume_session);
         side.offer(&mut [&mut row]);
@@ -514,15 +515,86 @@ async fn phone_resume_a_slow_lookup_leaves_the_flag_for_the_next_list() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_test_budget_allows_a_lookup_longer_than_fifty_ms() {
+    use crate::phone_hub::resumes::LOOKUP_DELAY;
+    use std::time::Duration;
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let state = Arc::new(state);
+    let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+    tokio::task::spawn_blocking(move || {
+        let mut row: HubCatalogEntry = serde_json::from_value(ended_row()).unwrap();
+        LOOKUP_DELAY.set(Duration::from_millis(100));
+        side.offer(&mut [&mut row]);
+        LOOKUP_DELAY.set(Duration::ZERO);
+        assert!(row.resume_session);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_slow_store_gives_each_row_a_turn_on_successive_lists() {
+    use crate::phone_hub::resumes::STALL_AFTER_FIRST;
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let first = AgentIdV1::new(AGENT).unwrap();
+    let store = &state.store;
+    let mut agent = store.agent(&first).await.unwrap().unwrap();
+    agent.agent_id = AgentIdV1::new("other-agent").unwrap();
+    agent.display_name = "Other".into();
+    store.upsert_agent(&agent).await.unwrap();
+    let mut binding = store
+        .agent_checkpoint_binding_authority(&first)
+        .await
+        .unwrap()
+        .unwrap();
+    binding.binding.agent_id = agent.agent_id.clone();
+    binding.binding.session_id = "other-session".into();
+    binding.binding.provider_conversation_id = Some("other-conversation".into());
+    store
+        .upsert_agent_checkpoint_binding_authority(&binding)
+        .await
+        .unwrap();
+    let mut selection = store
+        .agent_runtime_selection(&first)
+        .await
+        .unwrap()
+        .unwrap();
+    selection.agent_id = agent.agent_id;
+    store
+        .initialize_agent_runtime_selection(&selection)
+        .await
+        .unwrap();
+
+    let state = Arc::new(state);
+    let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+    tokio::task::spawn_blocking(move || {
+        let read = || {
+            let mut a: HubCatalogEntry = serde_json::from_value(ended_row()).unwrap();
+            let mut b: HubCatalogEntry = serde_json::from_value(ended_row()).unwrap();
+            b.session_id = "other-session".into();
+            side.offer(&mut [&mut a, &mut b]);
+            [a.resume_session, b.resume_session]
+        };
+        STALL_AFTER_FIRST.set(true);
+        let lists = [read(), read()];
+        STALL_AFTER_FIRST.set(false);
+        assert_eq!(lists, [[true, false], [false, true]]);
+        assert_eq!(read(), [true, true]);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
     for (launch, reason) in [
         (
             LaunchOutcome::Reject("managed_provider_credential_unavailable"),
-            Some("signed_out"),
+            Some("account_unavailable"),
         ),
         (
             LaunchOutcome::Fail("provider_credential_profile_stale_generation"),
-            Some("signed_out"),
+            Some("account_unavailable"),
         ),
         (
             LaunchOutcome::Reject("agent_runtime_workspace_unavailable"),
@@ -546,4 +618,55 @@ async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
         assert_eq!(answer, expected);
         backend.phone_hub.shutdown().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_missing_profile_reports_an_unavailable_account_before_launch() {
+    let (root, _dest, state, launcher) = ended("codex", advanced()).await;
+    fs::rename(
+        root.path().join("accounts/codex-move"),
+        root.path().join("retired-profile"),
+    )
+    .unwrap();
+    let (backend, phone) = hosted(state).await;
+    let answer: Value = phone
+        .ask(HubRequest::ResumeSessionV1 { target: target() })
+        .await;
+    assert_eq!(
+        answer,
+        json!({"hub_session_resume_version":1,"outcome":"failed","reason":"account_unavailable"})
+    );
+    assert!(launcher.requests().is_empty());
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_reports_the_second_rejection_on_a_new_press() {
+    let (_root, _dest, state, launcher) = ended(
+        "codex",
+        LaunchOutcome::Reject("provider_credential_profile_unavailable"),
+    )
+    .await;
+    launcher
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(LaunchOutcome::Reject("agent_runtime_workspace_unavailable"));
+    let (backend, phone) = hosted(state).await;
+    for (press, reason) in [("first", "account_unavailable"), ("second", "folder_gone")] {
+        let answer: Value = phone
+            .ask(HubRequest::ResumeSessionV1 {
+                target: ResumeSession {
+                    action_id: press.into(),
+                    ..target()
+                },
+            })
+            .await;
+        assert_eq!(
+            answer,
+            json!({"hub_session_resume_version":1,"outcome":"failed","reason":reason})
+        );
+    }
+    assert_eq!(launcher.requests().len(), 2);
+    backend.phone_hub.shutdown().await;
 }

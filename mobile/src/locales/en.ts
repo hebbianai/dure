@@ -619,6 +619,7 @@ export const en: Record<string, string> = {
   "terminal.recovery.resume": "Resume session",
   "terminal.recovery.resuming": "Reopening the session…",
   "terminal.recovery.resumeRefused": "This session can't be resumed from the phone. Check it on the computer.",
+  "terminal.recovery.accountUnavailable": "This agent's account can't be used. Check it on the computer.",
   "terminal.recovery.resumeFailed": "That did not work — it is safe to try again.",
   "chat.ended": "This session ended",
   "chat.restingWake": "Wake it on the computer",

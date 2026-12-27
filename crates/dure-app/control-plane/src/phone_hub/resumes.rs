@@ -18,22 +18,35 @@ use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::session_resume::{SessionResumes, unexpected_exit};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
+
+#[cfg(not(test))]
+const OFFER_BUDGET: Duration = Duration::from_millis(50);
+#[cfg(test)]
+pub(crate) const OFFER_BUDGET: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 thread_local! {
     pub(crate) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static SLOW_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static LOOKUP_DELAY: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    pub(crate) static STALL_AFTER_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl SessionResumes for BackendChats {
     fn offer(&self, rows: &mut [&mut HubCatalogEntry]) {
         let Ok(state) = self.backend() else { return };
-        // One budget for the whole list. A slow store can add the offer on
-        // the next read without holding the catalog for a full round trip.
-        let _ = self.wait(Duration::from_millis(50), async {
-            let sessions: Vec<_> = rows
+        if rows.is_empty() {
+            return;
+        }
+        // One budget for the whole list. Change the first lookup each time
+        // so that a slow store cannot keep the same agents at the end.
+        let start = self.resume_offset.fetch_add(1, Ordering::Relaxed) % rows.len();
+        let (before, from_start) = rows.split_at_mut(start);
+        let _ = self.wait(OFFER_BUDGET, async {
+            let sessions: Vec<_> = from_start
                 .iter()
+                .chain(before.iter())
                 .map(|row| AgentSpawnParentV1 {
                     workspace_id: row.workspace_id.clone(),
                     session_id: row.session_id.clone(),
@@ -42,8 +55,8 @@ impl SessionResumes for BackendChats {
             #[cfg(test)]
             LOOKUPS.set(LOOKUPS.get() + 1);
             #[cfg(test)]
-            if SLOW_LOOKUP.get() {
-                tokio::time::sleep(Duration::from_millis(300)).await;
+            if !LOOKUP_DELAY.get().is_zero() {
+                tokio::time::sleep(LOOKUP_DELAY.get()).await;
             }
             let Ok(recorded) = state.store.recorded_session_agents(&sessions).await else {
                 return;
@@ -57,12 +70,16 @@ impl SessionResumes for BackendChats {
                     .and_modify(|owner| *owner = None)
                     .or_insert(Some(agent));
             }
-            for (row, session) in rows.iter_mut().zip(sessions) {
+            for (row, session) in from_start.iter_mut().chain(before).zip(sessions) {
                 if let Some(Some(agent)) = owners.get(&(session.workspace_id, session.session_id))
                     && matches_row(&state, row, agent).await
                 {
                     row.presentation.get_or_insert_default().agent_id = Some(agent.as_str().into());
                     row.resume_session = true;
+                    #[cfg(test)]
+                    if STALL_AFTER_FIRST.get() {
+                        std::future::pending::<()>().await;
+                    }
                 }
             }
         });
@@ -101,7 +118,7 @@ fn failed(code: &str) -> ResumeOutcome {
         || code == ProviderCredentialProfileErrorV1::Unavailable.code()
         || code == ProviderCredentialProfileErrorV1::StaleGeneration.code()
     {
-        Some(ResumeReason::SignedOut)
+        Some(ResumeReason::AccountUnavailable)
     } else if crate::agent_runtime_transition_apply::is_workspace_unavailable(code) {
         Some(ResumeReason::FolderGone)
     } else {

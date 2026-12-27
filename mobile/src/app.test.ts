@@ -6216,8 +6216,8 @@ describe("페어링한 컴퓨터", () => {
   });
 
   it.each([
-    ["en", "signed_out", "That account's sign-in can't be used. Sign in again."],
-    ["ko", "signed_out", "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하세요."],
+    ["en", "account_unavailable", "This agent's account can't be used. Check it on the computer."],
+    ["ko", "account_unavailable", "이 에이전트의 계정을 사용할 수 없습니다. 컴퓨터에서 확인하세요."],
     ["en", "folder_gone", "The agent's folder is no longer there."],
     ["ko", "folder_gone", "에이전트의 폴더가 더 이상 없습니다."],
     ["en", "future", "That did not work — it is safe to try again."],
@@ -6235,8 +6235,13 @@ describe("페어링한 컴퓨터", () => {
       await settle();
       expect(root.querySelector(".chat__closed")?.textContent).toBe(sentence + t("terminal.recovery.resume"));
       expect(button.disabled).toBe(false);
+      const next = reason === "folder_gone" ? "account_unavailable" : "folder_gone";
+      resumeAnswer = async () => ({ outcome: "failed", reason: next });
       button.click();
       await settle();
+      const message = t(next === "folder_gone" ? "agents.startFailure.folderGone" : "terminal.recovery.accountUnavailable");
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(message + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
       const presses = invocations.filter((item) => item.command === "hub_resume_session");
       expect(presses).toHaveLength(2);
       expect(presses[1].args.input).not.toEqual(presses[0].args.input);

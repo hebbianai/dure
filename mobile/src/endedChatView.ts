@@ -165,7 +165,7 @@ function closedLine(
         return;
       }
       state.textContent = t({
-        signed_out: "agents.startFailure.signInSameAccount",
+        account_unavailable: "terminal.recovery.accountUnavailable",
         folder_gone: "agents.startFailure.folderGone",
         failed: "terminal.recovery.resumeFailed",
       }[problem]);
