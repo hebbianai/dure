@@ -1,6 +1,7 @@
 import { agentDisplayName, agentNameKey } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { calledNow } from "./run-agent-selection.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import { sessionAgentState, settledStopReason } from "./session-runtime-projection.mjs";
 
@@ -17,7 +18,7 @@ export function liveAgentNames(report, excludeId) {
     const backendProfileId = profiles.get(profile)?.sameBackendAs ?? profile;
     const source = profiles.get(backendProfileId) ?? report;
     for (const agent of named.agents) {
-      const name = agentDisplayName(agent);
+      const name = calledNow({ givenName: agent.givenName, name: agentDisplayName(agent) });
       const key = agentNameKey(name);
       if (!key || !isDureDomainIdV1(agent.id) || agent.id === excludeId) continue;
       const identity = JSON.stringify([backendProfileId, key]);

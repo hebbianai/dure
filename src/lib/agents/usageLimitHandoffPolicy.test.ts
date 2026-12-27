@@ -49,6 +49,15 @@ describe("decideUsageLimitHandoff", () => {
 		});
 	});
 
+	it("takes the account the backend names first, unless it is known to be full or not offered", () => {
+		expect(decide({ suggestedCredentialId: "acc-b" })).toMatchObject({ targetCredentialId: "acc-b", usedPercent: 40 });
+		for (const suggestedCredentialId of ["acc-a", "acc-removed"])
+			expect(decide({ suggestedCredentialId })).toMatchObject({ targetCredentialId: "acc-c" });
+		expect(
+			decide({ suggestedCredentialId: "acc-b", observations: [seen("acc-b", 100), seen("acc-c", 10)] }),
+		).toMatchObject({ targetCredentialId: "acc-c" });
+	});
+
 	it("never picks the current account, even when it reads lower", () => {
 		expect(
 			decide({ observations: [seen("acc-a", 0), seen("acc-b", 60), seen("acc-c", 70)] }),

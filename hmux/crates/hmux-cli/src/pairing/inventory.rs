@@ -206,6 +206,20 @@ pub(crate) fn load_configured_hosts(path: &Path) -> Result<Vec<InventoryHost>, C
     read_hosts(path, None)
 }
 
+pub(super) fn selected_host<'a>(
+    hosts: &'a [InventoryHost],
+    id: &str,
+) -> Result<&'a InventoryHost, CliError> {
+    let mut matches = hosts.iter().filter(|host| host.id == id);
+    let host = matches
+        .next()
+        .ok_or_else(|| CliError(format!("unknown SSH host ID '{id}'")))?;
+    if matches.next().is_some() {
+        return Err(CliError(format!("ambiguous SSH host ID '{id}'")));
+    }
+    Ok(host)
+}
+
 fn read_hosts(path: &Path, ids: Option<&[String]>) -> Result<Vec<InventoryHost>, CliError> {
     let raw = std::fs::read(path).map_err(|error| {
         CliError(format!(
@@ -264,39 +278,38 @@ fn read_hosts(path: &Path, ids: Option<&[String]>) -> Result<Vec<InventoryHost>,
             path.display()
         ))
     })?;
-    hosts
-        .into_iter()
-        .map(|host| {
-            if host.host.trim().is_empty() || host.user.trim().is_empty() {
-                return Err(CliError(format!(
-                    "the desktop app's inventory lists host '{}' with no address or user",
-                    host.id
-                )));
-            }
-            let invocation = host
-                .ssh_config_alias
-                .and_then(|alias| {
-                    let alias = alias.trim();
-                    (!alias.is_empty()).then(|| alias.to_owned())
-                })
-                .map_or(SshInvocation::Explicit, SshInvocation::ConfigAlias);
-            Ok(InventoryHost {
-                name: if host.name.trim().is_empty() {
-                    host.host.clone()
-                } else {
-                    host.name
-                },
-                id: host.id,
-                host: host.host,
-                port: host.port,
-                user: host.user,
-                auth: host.auth.unwrap_or_else(|| "auto".into()),
-                key_path: host.key_path.filter(|path| !path.trim().is_empty()),
-                known_hosts_name: host.known_hosts_name.filter(|name| !name.trim().is_empty()),
-                target: HostTarget::Remote(invocation),
-            })
+    hosts.into_iter().map(inventory_host).collect()
+}
+
+fn inventory_host(host: ExportedHost) -> Result<InventoryHost, CliError> {
+    if host.host.trim().is_empty() || host.user.trim().is_empty() {
+        return Err(CliError(format!(
+            "the desktop app's inventory lists host '{}' with no address or user",
+            host.id
+        )));
+    }
+    let invocation = host
+        .ssh_config_alias
+        .and_then(|alias| {
+            let alias = alias.trim();
+            (!alias.is_empty()).then(|| alias.to_owned())
         })
-        .collect()
+        .map_or(SshInvocation::Explicit, SshInvocation::ConfigAlias);
+    Ok(InventoryHost {
+        name: if host.name.trim().is_empty() {
+            host.host.clone()
+        } else {
+            host.name
+        },
+        id: host.id,
+        host: host.host,
+        port: host.port,
+        user: host.user,
+        auth: host.auth.unwrap_or_else(|| "auto".into()),
+        key_path: host.key_path.filter(|path| !path.trim().is_empty()),
+        known_hosts_name: host.known_hosts_name.filter(|name| !name.trim().is_empty()),
+        target: HostTarget::Remote(invocation),
+    })
 }
 
 /// The laptop's own row. Present in every inventory: the owner's own machine is

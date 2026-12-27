@@ -527,9 +527,11 @@ in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 
 A Claude terminal agent you start works without Code Mode while its account hasn't
 agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
-question. `dure run` says so the same way. To agree once for the account, the user
-starts a Claude terminal agent on it in the app and answers Yes there; never answer it
-for them.
+question. The same holds for `dure run` in a cron job or script, where none of its
+streams is a terminal. `dure run` says so the same way. If such a script's start
+first waits until the user trusts its folder, it goes on as the user's, and Claude asks.
+To agree once for the account, the user starts a Claude terminal agent on it in the app
+and answers Yes there; never answer it for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -780,8 +782,9 @@ its timeout. Background work that still holds it after ten minutes comes with th
 command that goes on without it (`--without-background-work` and its IDs). The session
 loses that work, though a script it started may run on by itself, so run it only when
 the person, or the agent whose work it is, agrees.
-It waits only for work the session reports, and it is refused inside the Agent it
-would switch. A preview says what already waits for the Agent; naming the account
+It waits only for work the session reports; run inside the Agent's own session,
+`--when-idle` schedules the switch for when the current turn ends and returns at
+once (`state: "scheduled"`), printing how to take it back. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:

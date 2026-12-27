@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::BackendDispatchError;
+use crate::owned_process_group::OwnedProcessGroup;
 use crate::provider_executable::resolve_on_path;
 use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
 
@@ -110,24 +111,40 @@ struct CredentialProfile {
     profile_directory_name: String,
 }
 
-struct CatalogProcess(Child);
+/// A program a listing starts, in a process group of its own that ends with it.
+struct CatalogProcess {
+    child: Child,
+    group: Option<OwnedProcessGroup>,
+}
 
 impl CatalogProcess {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let child = OwnedProcessGroup::lead(command).spawn()?;
+        let group = OwnedProcessGroup::of(&child);
+        Ok(Self { child, group })
+    }
+
     async fn terminate_group(&mut self) {
-        if let Some(id) = self.0.id() {
-            // This group was created by this request, never looked up by name.
-            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+        self.end_group();
+        let _ = self.child.wait().await;
+    }
+
+    fn end_group(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        // On Unix, the number of a program that was waited for may be another's now.
+        if cfg!(windows) || self.child.id().is_some() {
+            drop(group);
+        } else {
+            std::mem::forget(group);
         }
-        let _ = self.0.wait().await;
     }
 }
 
 impl Drop for CatalogProcess {
     fn drop(&mut self) {
-        if let Some(id) = self.0.id() {
-            // This group was created by this request, never looked up by name.
-            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
-        }
+        self.end_group();
     }
 }
 
@@ -147,7 +164,7 @@ pub(crate) async fn read(
     read_in(
         body,
         chat_runtimes,
-        std::env::var("HOME").ok().as_deref(),
+        std::env::var(crate::person_home::VARIABLE).ok().as_deref(),
         std::env::var_os("PATH").as_deref(),
     )
     .await
@@ -218,8 +235,7 @@ async fn read_in(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
     crate::provider_executable::apply_provider_environment(&mut command, &environment);
     if matches!(source, CatalogSource::GrokAcp) {
         grok::apply_environment(&mut command, home_path, path);
@@ -232,18 +248,15 @@ async fn read_in(
     );
     command.args(source.arguments());
     person_launch::restore(command.as_std_mut());
-    let mut process = CatalogProcess(
-        command
-            .spawn()
-            .map_err(|_| "provider_catalog_spawn_failed")?,
-    );
+    let mut process =
+        CatalogProcess::spawn(&mut command).map_err(|_| "provider_catalog_spawn_failed")?;
     let stdin = process
-        .0
+        .child
         .stdin
         .take()
         .ok_or("provider_catalog_pipe_unavailable")?;
     let stdout = process
-        .0
+        .child
         .stdout
         .take()
         .ok_or("provider_catalog_pipe_unavailable")?;
@@ -252,7 +265,7 @@ async fn read_in(
         let models = discover(source, stdin, stdout).await?;
         if matches!(source, CatalogSource::Listing { .. })
             && !process
-                .0
+                .child
                 .wait()
                 .await
                 .map_err(|_| "provider_catalog_process_failed")?

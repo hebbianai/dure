@@ -184,18 +184,112 @@ pub(crate) fn resolve_hmux(app: &tauri::AppHandle) -> Result<std::path::PathBuf,
     resolve_cli(app, crate::hmux::resolve_independent_hmux_cli, Ok)
 }
 
-fn pairing_cli(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, bool), String> {
+fn pairing_cli(
+    app: &tauri::AppHandle,
+) -> Result<(std::path::PathBuf, crate::hmux::PairingCapabilities), String> {
     resolve_cli(app, crate::hmux::resolve_independent_pairing_cli, |path| {
-        crate::hmux::supports_pairing_host_ids(&path).map(|supported| (path, supported))
+        crate::hmux::pairing_capabilities(&path).map(|supported| (path, supported))
     })
 }
 
 /// A read-only hint. Starting a code always checks the executable it will run.
 #[tauri::command]
 pub async fn mobile_pairing_supports_host_ids(app: tauri::AppHandle) -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(move || pairing_cli(&app).map(|(_, supported)| supported))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        pairing_cli(&app).map(|(_, supported)| supported.host_ids)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneAccess {
+    device_id: String,
+    hosts: Vec<ServerAccess>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ServerAccess {
+    id: String,
+    installed: bool,
+    unconfirmed: bool,
+    unmanaged: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccessOutcome {
+    Added,
+    Removed,
+    ConnectionsPending,
+    Unmanaged,
+    UpdateRequired,
+    Unreachable,
+    IdentityChanged,
+    NotSent,
+}
+
+fn access_command(app: &tauri::AppHandle, verb: &str) -> Result<Command, String> {
+    let (binary, supported) = pairing_cli(app)?;
+    if !supported.access {
+        return Err("hmux_pairing_update_required".into());
+    }
+    let mut command = Command::new(binary);
+    command
+        .args(["pair", verb, "--json", "--inventory"])
+        .arg(channel_inventory()?);
+    Ok(command)
+}
+
+fn access_report<T: serde::de::DeserializeOwned>(command: &mut Command) -> Result<T, String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+}
+
+/// Reads the projection only. No SSH probes or public keys go to the WebView.
+#[tauri::command(async)]
+pub fn mobile_pairing_access(app: tauri::AppHandle) -> Result<Vec<PhoneAccess>, String> {
+    #[derive(Deserialize)]
+    struct Report {
+        devices: Vec<PhoneAccess>,
+    }
+    access_report::<Report>(&mut access_command(&app, "access")?).map(|report| report.devices)
+}
+
+const ACCESS_CHANGED: &str = "mobile-pairing-access-changed";
+
+#[tauri::command]
+pub async fn mobile_pairing_set_access(
+    app: tauri::AppHandle,
+    device_id: String,
+    host_id: String,
+    enabled: bool,
+) -> Result<AccessOutcome, String> {
+    #[derive(Deserialize)]
+    struct Report {
+        outcome: AccessOutcome,
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = one_removal_at_a_time();
+        if enabled && crate::hub::commands::phone_removal_pending(&app, &device_id) {
+            return Err("The phone is being removed".into());
+        }
+        let mut command = access_command(&app, "set-access")?;
+        command
+            .arg(format!("--device-id={device_id}"))
+            .arg(format!("--host-id={host_id}"))
+            .args(["--set", if enabled { "on" } else { "off" }]);
+        let result = access_report::<Report>(&mut command);
+        // Another window might show another pairing of this key.
+        let _ = app.emit(ACCESS_CHANGED, ());
+        result.map(|report| report.outcome)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Prefer the verified installation. Never substitute the bundle for a broken
@@ -427,13 +521,13 @@ pub async fn mobile_pairing_start(
     // 화면의 QR이 어느 쪽 토큰인지 알 수 없다.
     state.stop();
 
-    let (binary, supports_host_ids) = pairing_cli(&app)?;
+    let (binary, supported) = pairing_cli(&app)?;
     let mut command = Command::new(&binary);
     command.arg("pair").arg("start");
     let _empty = prepare_pairing(
         &mut command,
         &request,
-        supports_host_ids,
+        supported.host_ids,
         &channel_inventory()?,
     )?;
     command
@@ -515,6 +609,7 @@ pub async fn mobile_pairing_start(
             use std::io::Read as _;
             let _ = pipe.read_to_string(&mut detail);
         }
+        let _ = watcher.emit(ACCESS_CHANGED, ());
         let _ = watcher.emit(
             "mobile-pairing-finished",
             PairingFinished {
@@ -598,7 +693,9 @@ pub(crate) fn revoke_ssh_pairings(
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    remove_ssh_keys(&binary, pairings, forget_unreachable).map_err(KeyRemovalError::message)
+    let result = remove_ssh_keys(&binary, pairings, forget_unreachable);
+    let _ = app.emit(ACCESS_CHANGED, ());
+    result.map_err(KeyRemovalError::message)
 }
 
 /// Take back the invite drawn for `device_id`: stop it if it still waits, and
@@ -611,10 +708,12 @@ pub(crate) fn take_back_ssh_invite(
     let binary = resolve_hmux(app)?;
     let pairing = [device_id.to_string()];
     let _one_at_a_time = one_removal_at_a_time();
-    remove_keys_and_invite(
+    let result = remove_keys_and_invite(
         || remove_ssh_keys(&binary, &pairing, forget_unreachable),
         || app.state::<PairingProcess>().stop_for(device_id),
-    )
+    );
+    let _ = app.emit(ACCESS_CHANGED, ());
+    result
 }
 
 /// A removal lists the records first. Of two that list the same one, the
@@ -866,6 +965,23 @@ fn ssh_pairings_of_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_outcomes_reach_the_webview_with_their_wire_spelling() {
+        for name in [
+            "added",
+            "removed",
+            "connectionsPending",
+            "unmanaged",
+            "updateRequired",
+            "unreachable",
+            "identityChanged",
+            "notSent",
+        ] {
+            let outcome: AccessOutcome = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(serde_json::to_value(outcome).unwrap(), name);
+        }
+    }
 
     /// The hub's pairing offer must stay small enough to scan comfortably as
     /// one QR code. Measured with this encoder's real module width, not the

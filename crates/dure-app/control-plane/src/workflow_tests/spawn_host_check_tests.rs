@@ -73,11 +73,12 @@ async fn the_host_check_answers_for_a_planned_run_over_the_backend_wire() {
     );
 }
 
-/// An agent another agent orders starts without Code Mode where its account
-/// has not agreed to it (#4452), and whoever orders it hears so. A person's
-/// own Run is asked instead.
+/// An agent another agent or a script orders starts without Code Mode where
+/// its account has not agreed to it (#4452), and whoever orders it hears so. A
+/// person's own Run is asked instead.
 #[tokio::test]
-async fn an_agents_order_hears_that_its_account_has_not_agreed_to_code_mode() {
+async fn an_unattended_order_hears_that_its_account_has_not_agreed_to_code_mode() {
+    assert!(control_plane_capabilities().contains(&"agent_spawn.unattended.v1".to_string()));
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         "claude",
@@ -111,7 +112,7 @@ async fn an_agents_order_hears_that_its_account_has_not_agreed_to_code_mode() {
         generation: state.descriptor.generation.clone(),
     };
     let mut plan = 0;
-    let mut warned = async |parent: Value| {
+    let mut warned = async |parent: Value, unattended: bool| {
         plan += 1;
         let preview = preview_agent_spawn(
             &state,
@@ -131,14 +132,21 @@ async fn an_agents_order_hears_that_its_account_has_not_agreed_to_code_mode() {
         )
         .await
         .unwrap();
-        let answer = check(&state, &preview["receipt"]["operationId"]).await;
+        let mut body = json!({
+            "schemaVersion": 1,
+            "operationId": preview["receipt"]["operationId"],
+        });
+        if unattended {
+            body["unattended"] = json!(true);
+        }
+        let answer = crate::agent_spawn_host_check::read(&state, &body).await;
         answer.unwrap()["warnings"].clone()
     };
     let lead = json!({"agentId":"agent-lead"});
     let not_agreed = json!([{ "code": "code_mode_not_agreed" }]);
 
     // Nothing turns Code Mode on yet.
-    assert_eq!(warned(lead.clone()).await, json!([]));
+    assert_eq!(warned(lead.clone(), false).await, json!([]));
     let mut claude = ProviderLaunchDefaultV1::new(ProviderLaunchPermissionModeV1::RequireApprovals);
     let code_mode = dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
     claude.features.insert(code_mode);
@@ -155,14 +163,16 @@ async fn an_agents_order_hears_that_its_account_has_not_agreed_to_code_mode() {
         )
         .await
         .unwrap();
-    assert_eq!(warned(lead.clone()).await, not_agreed);
-    assert_eq!(warned(Value::Null).await, json!([]));
+    assert_eq!(warned(lead.clone(), false).await, not_agreed);
+    assert_eq!(warned(Value::Null, false).await, json!([]));
+    assert_eq!(warned(Value::Null, true).await, not_agreed);
     fs::write(
         folder.join(".claude.json"),
         r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAcceptedV1":true}"#,
     )
     .unwrap();
-    assert_eq!(warned(lead).await, json!([]));
+    assert_eq!(warned(lead, false).await, json!([]));
+    assert_eq!(warned(Value::Null, true).await, json!([]));
 }
 
 /// On Linux with a real Codex on PATH: set `DURE_LIVE_CODEX_SANDBOX` to
