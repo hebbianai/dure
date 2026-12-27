@@ -294,8 +294,12 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
         };
         self.host
             .runtime_registry
-            .register(binding.clone(), Arc::new(commands))
-            .map_err(|_| conflict())?;
+            .register_attached(&self.conversation_service, &binding, Arc::new(commands))
+            .await
+            .map_err(|error| match error {
+                crate::agent_conversation_api::AgentConversationApiErrorV1::Conflict => conflict(),
+                _ => unavailable(),
+            })?;
         Ok(binding)
     }
 

@@ -272,6 +272,20 @@ impl AgentConversationRuntimeRegistry {
         Ok(())
     }
 
+    /// Settle inputs left open by an earlier backend before a new command
+    /// can observe them. Pi tracks start replies even though it cannot steer.
+    pub(crate) async fn register_attached<S: AgentTimelineStore + 'static>(
+        &self,
+        service: &AgentConversationService<S>,
+        binding: &AgentInteractionBindingV1,
+        commands: Arc<dyn AgentProviderCommands>,
+    ) -> Result<(), AgentConversationApiErrorV1> {
+        if commands.turn_replies().is_some() || commands.steers() {
+            service.recover_turn_effects(binding).await?;
+        }
+        self.register(binding.clone(), commands)
+    }
+
     pub fn register(
         &self,
         binding: AgentInteractionBindingV1,

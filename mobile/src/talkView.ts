@@ -130,6 +130,7 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.step", "talk.delivery.step"],
 	["agent.approval", "talk.delivery.approval"],
 	["agent.question", "talk.delivery.question"],
+	["delivery.failed", "talk.delivery.failed"],
 	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 ]);
 

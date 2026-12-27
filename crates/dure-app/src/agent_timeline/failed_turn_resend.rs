@@ -176,6 +176,14 @@ impl<'a> CutTurnMessages<'a> {
                         turn.dropped.remove(of);
                     }
                 }
+                // A late refusal is neither work on the prompt nor a
+                // follow-up to include when giving the turn again.
+                AgentTimelineItemBodyV1::Error { code, .. }
+                    if code == "agent_conversation_provider_failed" =>
+                {
+                    let refused = row.item.client_message_id.as_ref()?;
+                    turn.messages.retain(|(id, _)| *id != refused);
+                }
                 _ if no_work(row, Some(prompt)) => {}
                 _ => return None,
             }

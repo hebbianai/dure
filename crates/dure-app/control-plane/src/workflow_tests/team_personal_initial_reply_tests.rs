@@ -367,6 +367,36 @@ async fn a_held_answer_arrives_once_with_unread_and_alert_before_any_read() {
 #[path = "personal_reply_recovery_tests.rs"]
 mod recovery;
 
+#[tokio::test]
+async fn a_terminal_wait_preserves_the_refused_first_message_on_the_same_page() {
+    use team_personal_tests::{command, post};
+    let start = TerminalStart::held().await;
+    start.report("working", "none", 0);
+    let state = &start.state;
+    let run = recorded(state, "terminal-start").await;
+    let dm = serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
+    command(state, None, &post(&dm, "What changed?", "follow-up"))
+        .await
+        .unwrap();
+    let (opened, _) = personal_ops::opened(state, None).await.unwrap();
+    let deliveries = opened.message_deliveries(dm, vec![1, 2]).await.unwrap();
+    let first = deliveries.iter().find(|d| d.seq == 1).unwrap();
+    let second = deliveries.iter().find(|d| d.seq == 2).unwrap();
+    // The earlier structured prompt already has a final outcome.
+    let mut waits = vec![(first, "delivery.failed")];
+    crate::phone_hub::personal_delivery::waiting(
+        state,
+        &opened,
+        run.plan.agent_id,
+        vec![second],
+        false,
+        &mut waits,
+    )
+    .await;
+    assert_eq!(waits[1].1, "agent.step");
+    assert_eq!(waits[0].1, "delivery.failed");
+}
+
 async fn follow_up(start: &mut TerminalStart) -> String {
     use team_personal_tests::{command, post};
 
@@ -1131,7 +1161,8 @@ async fn a_person_in_work_keeps_their_note_and_reply_when_they_choose_reports_to
     ] {
         let (_root, state, _, _) = backend().await;
         trust_in_codex(&state.home, folder.path());
-        let mut request = note("reports", place);
+        // Work identifies a person's New with a desktop UUID.
+        let mut request = note("00000000-1234-4567-89ab-000000000001", place);
         request["parentClaim"] = json!({"agentId":"agent-lead"});
         request["name"] = json!("Release notes");
         let sent = start(&state, request).await.unwrap();
@@ -1144,7 +1175,7 @@ async fn a_replay_uses_its_own_place_until_the_person_has_a_note() {
     let (_root, state, launcher, _) = backend().await;
     let repo = children::register_child_project(&state).await;
     let mut request = note(
-        "replay",
+        "00000000-1234-4567-89ab-000000000002",
         json!({"kind":"project","projectId":"child-result-project"}),
     );
     request["parentClaim"] = json!({"agentId":"agent-lead"});

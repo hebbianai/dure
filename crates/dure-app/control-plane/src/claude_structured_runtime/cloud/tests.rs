@@ -16,6 +16,32 @@ fn fixture(dir: &Path, name: &str, script: &str) -> PathBuf {
 }
 
 #[tokio::test]
+async fn claude_cloud_reattach_recovers_an_abandoned_background_steer() {
+    use crate::timeline_bridge_test_support::{abandon_inputs, assert_background_recovered};
+
+    let (dir, service, binding) = conversation_with_reference("claude", None).await;
+    let path = dir.path().join("domain.sqlite");
+    abandon_inputs(&path, &binding);
+    let journal = Journal::new(service.clone(), &binding).await.unwrap();
+    let monitor = Monitor::new(journal, dir.path().into(), Forge::on_path(), &binding);
+    let commands = ClaudeCloud {
+        program: dir.path().join("unused"),
+        profiles: Arc::new(ProviderCredentialProfileRegistry::new(
+            dir.path().into(),
+            Arc::new(SqliteDomainStore::open(&path).await.unwrap()),
+        )),
+        first_message: intent(&binding, "first").client_message_id,
+        monitor: Mutex::new(monitor),
+    };
+    let registry = AgentConversationRuntimeRegistry::default();
+    registry
+        .register_attached(&service, &binding, Arc::new(commands))
+        .await
+        .unwrap();
+    assert_background_recovered(&service, &binding).await;
+}
+
+#[tokio::test]
 async fn refuses_prompts_mismatched_links_and_an_unacknowledged_send() {
     let dir = tempfile::tempdir().unwrap();
     let old = fixture(dir.path(), "old", "echo '--remote'");

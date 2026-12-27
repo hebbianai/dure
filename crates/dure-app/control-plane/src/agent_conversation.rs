@@ -405,6 +405,16 @@ where
         Ok(self.store.create_agent_interaction(binding).await?)
     }
 
+    pub(crate) async fn recover_turn_effects(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<(), AgentConversationErrorV1> {
+        Ok(self
+            .store
+            .recover_agent_turn_effects(binding, now_ms()?)
+            .await?)
+    }
+
     pub async fn binding(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,

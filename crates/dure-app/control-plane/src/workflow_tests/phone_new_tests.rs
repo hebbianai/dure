@@ -64,11 +64,11 @@ async fn ask(
     .unwrap()
 }
 fn note() -> Value {
-    json!({"schemaVersion":1,"idempotencyKey":"phone-new-one","note":"Write release notes","providerId":"codex",
+    json!({"schemaVersion":1,"idempotencyKey":"press-phone-new-one","note":"Write release notes","providerId":"codex",
         "place":{"kind":"no_project"}})
 }
 fn status() -> Value {
-    json!({"schemaVersion":1,"idempotencyKey":"phone-new-one","includeStart":true})
+    json!({"schemaVersion":1,"idempotencyKey":"press-phone-new-one","includeStart":true})
 }
 
 #[tokio::test]

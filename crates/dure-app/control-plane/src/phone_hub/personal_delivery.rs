@@ -318,7 +318,7 @@ type Wait<'a> = (&'a Delivery, &'static str);
 
 /// Resolve the cheap delivery facts before asking this recipient's Host.
 /// A missing Host cannot undo a known hold or a durable settlement.
-async fn waiting<'a>(
+pub(crate) async fn waiting<'a>(
     state: &ServiceState,
     opened: &Opened,
     agent: AgentIdV1,
@@ -367,6 +367,8 @@ async fn waiting<'a>(
         // Nothing holds a message for an agent that doesn't run.
         _ => return,
     };
+    // Only the terminal's own waits depend on its current activity.
+    let terminal_from = waits.len();
     if let Some((delivery, _)) = &note {
         waits.push((*delivery, "delivery.waiting"));
     }
@@ -375,7 +377,7 @@ async fn waiting<'a>(
             waits.push((delivery, "delivery.waiting"));
         }
     }
-    if waits.is_empty() {
+    if waits.len() == terminal_from {
         return;
     }
     let Ok(Some(host)) = inspect_terminal(state, &selection, &authority).await else {
@@ -383,7 +385,7 @@ async fn waiting<'a>(
     };
     if let Some(runtime) = host.agent_runtime_state.as_ref() {
         let reason = terminal_wait_reason(runtime);
-        for (_, why) in waits.iter_mut() {
+        for (_, why) in &mut waits[terminal_from..] {
             *why = reason;
         }
     }

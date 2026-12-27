@@ -521,7 +521,8 @@ async fn record_on(
             // cloud handoff. Keep the unknown outcome, but never rediscover
             // this reservation as a live start after reattachment.
             sqlx::query(
-                "UPDATE agent_turn_effects SET state = 'uncertain', updated_at_ms = MAX(updated_at_ms, ?3) \
+                "UPDATE agent_turn_effects SET state = 'uncertain', provider_receipt_json = NULL, \
+                 updated_at_ms = MAX(updated_at_ms, ?3) \
                  WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'prepared'",
             )
             .bind(intent.interaction_session_id.as_str())

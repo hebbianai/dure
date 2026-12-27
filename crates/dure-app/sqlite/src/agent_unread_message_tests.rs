@@ -126,6 +126,50 @@ async fn waiting(store: &SqliteDomainStore) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn a_late_refused_steer_does_not_count_as_work_on_the_unread_prompt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unread-refusal.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let steer = AgentStartTurnIntentV1 {
+        client_message_id: id("refused"),
+        input: "and run clippy".into(),
+        ..start_turn()
+    };
+    store.record_agent_steer_intent(&steer, None).await.unwrap();
+    store
+        .complete_agent_turn_effect_with_admission(
+            &dure_app::AgentCompleteTurnEffectV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: session(),
+                runtime: runtime(1),
+                client_message_id: steer.client_message_id,
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"errorCode":"refused"})),
+                updated_at_ms: 120,
+            },
+            Some(dure_app::AgentTurnAdmission {
+                retry: false,
+                rows: vec![AgentTimelineItemBodyV1::Error {
+                    code: "agent_conversation_provider_failed".into(),
+                    message: "refused".into(),
+                }],
+            }),
+        )
+        .await
+        .unwrap();
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store).await, ["client-message-1-queued"]);
+}
+
 /// The frozen provider had taken the person's message and was killed. The
 /// replacement closes its turn and queues the message again in one write,
 /// ahead of the input queued behind it. Asked again, the replacement queues

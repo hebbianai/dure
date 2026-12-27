@@ -500,6 +500,25 @@ async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1)
 }
 
 #[tokio::test]
+async fn canceling_a_prepared_input_keeps_the_private_owner_out_of_its_receipt() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cancel.sqlite")).await;
+    let first = queued_input(1);
+    reserve_head(&store, &first).await;
+    store
+        .cancel_queued_agent_turn_unless(&cancel(&first), 190, &|_| false)
+        .await
+        .unwrap();
+    let effect = store
+        .agent_input_effect(&first.interaction_session_id, &first.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert_eq!(effect.provider_receipt, None);
+}
+
+#[tokio::test]
 async fn agent_queue_inspection_skips_a_stale_reservation_without_settling_it() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("inspect.sqlite")).await;

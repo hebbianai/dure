@@ -515,19 +515,9 @@ async fn attach_recovers_abandoned_effects_only() {
         return;
     }
     let f = chat_fixture(Codex, None, None).await;
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("attach_recovers_abandoned_effects_only")
-        .env("DURE_EFFECT_TEST_DATABASE", f.manager.store.database_path())
-        .env(
-            "DURE_EFFECT_TEST_BINDING",
-            serde_json::to_string(&f.binding).unwrap(),
-        )
-        .output()
-        .unwrap();
-    assert!(
-        child.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&child.stdout)
+    crate::timeline_bridge_test_support::abandon_inputs(
+        f.manager.store.database_path(),
+        &f.binding,
     );
     let intent = |name| conformance_support::turn_intent(&f.binding, name, name);
     let mut live = intent("live");

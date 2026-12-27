@@ -12,6 +12,38 @@ use crate::agent_conversation_outcome::ConversationOutcome;
 
 pub(crate) type ConversationService = AgentConversationService<SqliteDomainStore>;
 
+/// Leave prepared inputs in the database from a different backend process.
+pub(crate) fn abandon_inputs(path: &std::path::Path, binding: &AgentInteractionBindingV1) {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("attach_recovers_abandoned_effects_only")
+        .env("DURE_EFFECT_TEST_DATABASE", path)
+        .env(
+            "DURE_EFFECT_TEST_BINDING",
+            serde_json::to_string(binding).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+pub(crate) async fn assert_background_recovered(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+) {
+    let page = newest_page(service, binding).await;
+    let queued = page
+        .queued_inputs
+        .inputs
+        .iter()
+        .map(|input| input.client_message_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(queued, ["client-background-queued"]);
+}
+
 /// A Terminal Agent's conversation `conversation_ref` with `provider_id` that
 /// moved into Chat, before its bridge read any of it.
 pub(crate) async fn conversation_fixture(
