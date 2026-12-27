@@ -119,26 +119,23 @@ pub(crate) fn apply_input(
         if crate::held_fresh_prompt::start_writer(state, intent.clone(), input_effect, &admission)
             .is_err()
         {
-            application.outcome = InputTransactionOutcome::NotWritten(
-                OperationReceiptReason::AgentRuntimeChanged,
-            );
+            application.outcome =
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
         }
     }
-    let receipt = match application.outcome {
-        InputTransactionOutcome::Written => input_receipt::written(
-            record_id,
-            application
-                .input_baseline_output_sequence
-                .expect("successful structured input must carry its Host output high-water"),
-            application.admitted_agent_runtime_revision,
-        ),
-        InputTransactionOutcome::NotWritten(reason) => {
-            input_receipt::not_written(record_id, reason, application.detail)
+    let baseline = match application.input_baseline_output_sequence {
+        None if application.outcome.is_written() => {
+            return Err("written structured input lost its Host output high-water".into());
         }
-        InputTransactionOutcome::Failed(reason) => {
-            input_receipt::failed(record_id, reason, application.detail)
-        }
+        baseline => baseline.unwrap_or_default(),
     };
+    let receipt = input_receipt::of_outcome(
+        record_id,
+        application.outcome,
+        application.detail,
+        baseline,
+        application.admitted_agent_runtime_revision,
+    );
     receipt_record(state, terminal_state_record::Body::InputReceipt(receipt))
 }
 
@@ -195,7 +192,11 @@ pub(crate) fn apply_viewport(
                 ) => wheel_receipt::Outcome::Refused(WheelRefused {
                     reason: WheelRefusalReason::AuthorizationDenied as i32,
                 }),
-                InputTransactionOutcome::NotWritten(_) | InputTransactionOutcome::Failed(_) => {
+                // A wheel carries no answers.
+                InputTransactionOutcome::NotWritten(_)
+                | InputTransactionOutcome::Failed(_)
+                | InputTransactionOutcome::HandedOver
+                | InputTransactionOutcome::AnswersRefused(_) => {
                     wheel_receipt::Outcome::Failed(WheelFailed {
                         reason: WheelFailureReason::PtyWriteFailed as i32,
                     })
@@ -340,7 +341,7 @@ mod tests {
             process_observed_agent_prompt: true,
             agent_prompt_while_working: true,
             draft_guarded_input: DraftGuardedInput::Unavailable,
-            attention_response_input: false,
+            attention_response_input: Default::default(),
             draft_resolution_input: false,
             wheel,
             history_find: false,

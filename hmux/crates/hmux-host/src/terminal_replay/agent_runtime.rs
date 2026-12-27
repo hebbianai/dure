@@ -896,6 +896,7 @@ impl TerminalReplay {
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         self.release_unheld_prompts();
+        self.follow_question_wait();
         let Some(current) = &self.agent_runtime_state else {
             return Ok(None);
         };
@@ -1029,6 +1030,8 @@ impl TerminalReplay {
     pub fn record_controller_key_input(&mut self) {
         self.forget_brief_submit();
         self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
+        // That key ends a hook's wait for answers, before anything follows it.
+        self.follow_question_wait();
     }
 
     /// Counts a key toward what it may answer: the attention raised now, and
@@ -1063,17 +1066,11 @@ impl TerminalReplay {
         read: ProgramStatusRead,
         now: Instant,
     ) -> bool {
-        let is_current = !self.keys_since_raised.any()
-            && self.agent_runtime_state.as_ref().is_some_and(|state| {
-                state.lifecycle == AgentRuntimeLifecycle::Running
-                    && state.attention != AgentRuntimeAttention::None
-                    && state.attention_id.as_deref() == Some(&*response.expected_attention_id)
-            });
         let output_applied = read == ProgramStatusRead::Settled
             || self
                 .last_output_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
-        is_current
+        self.attention_unanswered(&response.expected_attention_id)
             && output_applied
             && response
                 .key

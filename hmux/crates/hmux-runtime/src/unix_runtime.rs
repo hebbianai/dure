@@ -131,6 +131,7 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
     MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedAttachBrokerResponse, ManagedCreateBrokerResponse,
@@ -352,6 +353,7 @@ fn advertised_base_capabilities() -> Vec<String> {
     );
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
+    capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY.to_string());
     capabilities
@@ -519,7 +521,7 @@ fn run() -> Result<()> {
             )
         }
         _ => Err(format!(
-            "usage: hmux-runtime --no-autostart <{STANDALONE_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2}|{MANAGED_ATTACH_BROKER_SUBCOMMAND}|{MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND}|{MANAGED_STOP_BROKER_SUBCOMMAND}|{MANAGED_REHOST_BROKER_SUBCOMMAND}|{MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}|{BUILD_INFO_SUBCOMMAND}>"
+            "usage: hmux-runtime --no-autostart <{STANDALONE_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_ADVANCE_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND}|{MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2}|{MANAGED_ATTACH_BROKER_SUBCOMMAND}|{MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND}|{MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND}|{MANAGED_STOP_BROKER_SUBCOMMAND}|{MANAGED_REHOST_BROKER_SUBCOMMAND}|{MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND}|{MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}|{BUILD_INFO_SUBCOMMAND}>"
         )
         .into()),
     }
@@ -4624,6 +4626,28 @@ fn serve_client(
         );
         return Ok(ConnectionEnd::Rejected(rejection));
     }
+    // A waiting hook attaches to nothing, so nothing below applies to it.
+    if question_wait::is_requested(&state.common, &hello) {
+        let proof = hello.authorization_proof_reference.as_deref();
+        let authorized = match state.common.session_class {
+            SessionClass::Managed => state.authorize_managed_connection(proof, true, token)?,
+            SessionClass::Standalone => proof.is_none(),
+        };
+        if !authorized {
+            return refuse(
+                &codec,
+                &writer,
+                ErrorCode::AuthorizationDenied,
+                "Hmux question wait authorization was denied",
+                RetryPosture::Never,
+            );
+        }
+        let read = question_wait::serve(&*state, &state.common, selected_version, transport);
+        return Ok(ConnectionEnd::Detached {
+            attach_mode: "question_wait",
+            read,
+        });
+    }
     let attach_gate = lock_attach_gate(&state.attach_gate);
     if state.termination_requested.load(Ordering::Acquire)
         || state.provider_exit_observed.load(Ordering::Acquire)
@@ -4645,88 +4669,56 @@ fn serve_client(
             RetryPosture::Never,
         );
     }
+    let requests =
+        |capability: &str| hello.requested_capabilities.iter().any(|value| value == capability);
     // Shared terminal input must be advertised by this Host before a client can
     // request it, mirroring managed_provider_stop and agent_state_report below.
     // Granting it on client request alone means a capability the Host chose to
     // withhold cannot actually be withheld -- the gate a relay posture needs.
     let shared = hello.requested_mode == AttachMode::Observer
         && state.common.lists_capability(SHARED_TERMINAL_INPUT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == SHARED_TERMINAL_INPUT_CAPABILITY);
+        && requests(SHARED_TERMINAL_INPUT_CAPABILITY);
     let managed_provider_stop = hello.requested_mode == AttachMode::Observer
         && state.common.session_class == SessionClass::Managed
         && state.common.lists_capability(MANAGED_PROVIDER_STOP_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_STOP_CAPABILITY);
+        && requests(MANAGED_PROVIDER_STOP_CAPABILITY);
     let managed_provider_quiescent_stop = managed_provider_stop
         && state.common.lists_capability(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
+        && requests(MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY);
     let managed_provider_conversation_fenced_stop = managed_provider_stop
         && state.common.lists_capability(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY)
-        && hello.requested_capabilities.iter().any(|value| {
-            value == MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY
-        });
+        && requests(MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY);
     let agent_state_report = hello.requested_mode == AttachMode::Observer
         && state.common.lists_capability(AGENT_STATE_REPORT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_CAPABILITY);
     let agent_state_report_observation_fence = agent_state_report
         && state.common.lists_capability(AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_OBSERVATION_FENCE_CAPABILITY);
     let agent_state_report_completion_id = agent_state_report
         && state.common.lists_capability(AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
+        && requests(AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY);
     let agent_state_report_causality = agent_state_report
         && state
             .common
             .lists_capability(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY)
-        && hello.requested_capabilities.iter().any(|value| {
-            value == hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY
-        });
+        && requests(hmux_host::local_protocol::AGENT_STATE_REPORT_CAUSALITY_CAPABILITY);
     let provider_conversation_identity_only_report = agent_state_report
         && state.common.lists_capability(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
+        && requests(PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY);
     let provider_conversation_continuation = agent_state_report
         && state.common.lists_capability(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
+        && requests(PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
     let managed_authorization_grant_requested = state
         .common
         .lists_capability(MANAGED_AUTHORIZATION_GRANT_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == MANAGED_AUTHORIZATION_GRANT_CAPABILITY);
+        && requests(MANAGED_AUTHORIZATION_GRANT_CAPABILITY);
     let managed_authorization_grant = hello.requested_mode == AttachMode::Observer
         && state.common.session_class == SessionClass::Managed
         && managed_authorization_grant_requested;
     let unpresented_creation_abandon_requested = hello.requested_mode == AttachMode::Controller
         && state.common.session_class == SessionClass::Standalone
         && state.common.lists_capability(UNPRESENTED_CREATION_ABANDON_CAPABILITY)
-        && hello
-            .requested_capabilities
-            .iter()
-            .any(|value| value == UNPRESENTED_CREATION_ABANDON_CAPABILITY);
+        && requests(UNPRESENTED_CREATION_ABANDON_CAPABILITY);
     // Standalone reporters already proved same-user peer identity plus the
     // opaque manifest token, mirroring standalone termination authority.
     // Managed Hosts serve an orchestration boundary, so state reports follow
@@ -4904,7 +4896,7 @@ fn serve_client(
     let draft_guarded_input =
         hmux_runtime_contract::DraftGuardedInput::selected(&selected_capabilities);
     let attention_response_input =
-        hmux_runtime_contract::terminal_attention_response_input_permitted(&selected_capabilities);
+        hmux_runtime_contract::AttentionResponseInput::selected(&selected_capabilities);
     let draft_resolution_input =
         hmux_runtime_contract::terminal_draft_resolution_input_permitted(&selected_capabilities);
     let terminal_base_protocol_minor =
@@ -5324,7 +5316,7 @@ struct ClientPermissions {
     process_observed_agent_prompt: bool,
     agent_prompt_while_working: bool,
     draft_guarded_input: hmux_runtime_contract::DraftGuardedInput,
-    attention_response_input: bool,
+    attention_response_input: hmux_runtime_contract::AttentionResponseInput,
     draft_resolution_input: bool,
     terminal_viewport_wheel: bool,
     terminal_history_find: bool,

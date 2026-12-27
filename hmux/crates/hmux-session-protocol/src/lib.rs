@@ -6,6 +6,7 @@
 
 mod agent_progress;
 mod agent_question;
+mod agent_question_answer;
 pub mod browser_console;
 pub use agent_progress::{
     AGENT_PROGRESS_CAPABILITY, AGENT_PROGRESS_MESSAGES_MAX, AGENT_PROGRESS_QUIET_MS,
@@ -15,6 +16,11 @@ pub use agent_question::{
     AGENT_QUESTION_REQUEST_MAX_OPTIONS, AGENT_QUESTION_REQUEST_MAX_QUESTIONS,
     AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES, AGENT_QUESTION_REQUEST_MAX_TOTAL_BYTES, AgentQuestion,
     AgentQuestionDialogDrawing, AgentQuestionOption, AgentQuestionRequest,
+};
+pub use agent_question_answer::{
+    AGENT_QUESTION_ANSWER_MAX_OWN_WORDS_BYTES, AGENT_QUESTION_WAIT_CAPABILITY, AgentQuestionAnswer,
+    AgentQuestionWait, AgentQuestionWaitOutcome, AgentQuestionWaitResult, AnswerRefusal,
+    NoAnswerReason,
 };
 pub mod browser_dialog;
 mod program_status;

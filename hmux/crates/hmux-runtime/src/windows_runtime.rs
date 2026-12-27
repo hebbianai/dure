@@ -77,6 +77,7 @@ use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND,
     MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2, MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
     MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2, MANAGED_CREATE_RECONCILE_BROKER_SUBCOMMAND,
+    MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND,
     MANAGED_STOP_BROKER_SUBCOMMAND, MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND,
     ManagedAttachBrokerResponse, ManagedAttachRequest, ManagedCreateBrokerResponse,
     ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt,
@@ -193,6 +194,7 @@ fn advertised_capabilities() -> Vec<String> {
         ]
         .map(str::to_string),
     );
+    capabilities.extend(question_wait::HOST_CAPABILITIES.map(str::to_string));
     capabilities
 }
 
@@ -337,6 +339,9 @@ fn run() -> Result<()> {
         [command] if command == MANAGED_ATTACH_BROKER_SUBCOMMAND => managed_attach_broker(),
         [command] if command == MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND => {
             managed_agent_state_report::broker()
+        }
+        [command] if command == MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND => {
+            managed_question_wait::broker()
         }
         [command] if command == MANAGED_STOP_BROKER_SUBCOMMAND => managed_stop_broker(),
         [command] if command == MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND => {
@@ -2256,49 +2261,29 @@ impl WindowsServerState {
                 false,
             ));
         }
-        let transaction = match self.apply_pty_input_transaction(
+        let applied = self.apply_pty_input_transaction(
             &mut host,
             crate::input_transaction::PtyInput::Structured(intent),
             input_effect,
             admission,
-        )? {
-            Ok(transaction) => transaction,
-            Err(failure) => {
-                let body = match failure.outcome() {
-                    crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                        windows_terminal::input_not_written(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                        windows_terminal::input_failed(record_id, reason, failure.detail())
-                    }
-                    crate::input_transaction::InputTransactionOutcome::Written => {
-                        unreachable!("a transaction failure cannot report a completed write")
-                    }
-                };
-                return Ok((
-                    windows_terminal::terminal_record(&host, &self.fence, body),
-                    false,
-                ));
-            }
+        )?;
+        let (outcome, detail) = match &applied {
+            Ok(transaction) => (transaction.outcome, None),
+            Err(failure) => (failure.outcome(), failure.detail()),
         };
-        let body = match transaction.outcome {
-            crate::input_transaction::InputTransactionOutcome::Written => {
-                windows_terminal::input_written(
-                    record_id,
-                    host.current_output_seq(),
-                    transaction.admitted_agent_runtime_revision,
-                )
-            }
-            crate::input_transaction::InputTransactionOutcome::NotWritten(reason) => {
-                windows_terminal::input_not_written(record_id, reason, None)
-            }
-            crate::input_transaction::InputTransactionOutcome::Failed(reason) => {
-                windows_terminal::input_failed(record_id, reason, None)
-            }
-        };
+        let transaction = applied.ok();
+        let body = terminal_state_record::Body::InputReceipt(crate::input_receipt::of_outcome(
+            record_id,
+            outcome,
+            detail,
+            host.current_output_seq(),
+            transaction
+                .as_ref()
+                .and_then(|transaction| transaction.admitted_agent_runtime_revision),
+        ));
         let receipt = windows_terminal::terminal_record(&host, &self.fence, body);
         drop(host);
-        if let Some(runtime_state) = transaction.runtime_state {
+        if let Some(runtime_state) = transaction.and_then(|applied| applied.runtime_state) {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
         }
         Ok((receipt, false))
@@ -2592,6 +2577,24 @@ fn serve_client(
         )?;
         return Ok(());
     }
+    // A waiting hook attaches to nothing, so nothing below applies to it.
+    if question_wait::is_requested(&state.common, &hello) {
+        let managed = state.common.session_class == SessionClass::Managed;
+        if hello.authorization_proof_reference.as_deref() != managed.then_some(token) {
+            send_body(
+                &codec,
+                &writer,
+                1,
+                error_body(
+                    ErrorCode::AuthorizationDenied,
+                    "Hmux question wait authorization was denied",
+                    RetryPosture::Never,
+                ),
+            )?;
+            return Ok(());
+        }
+        return question_wait::serve(&*state, &state.common, selected_version, transport);
+    }
 
     let client_id = state.next_client.fetch_add(1, Ordering::Relaxed);
     let mut owns_control = false;
@@ -2791,15 +2794,11 @@ fn serve_client(
         && selected_capabilities
             .iter()
             .any(|value| value == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY);
-    let profiles = selected_capabilities
-        .iter()
-        .any(|capability| capability == SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
-    let reconnect = selected_capabilities
-        .iter()
-        .any(|capability| capability == RECONNECT_RESUME_CAPABILITY);
-    let structured = selected_capabilities
-        .iter()
-        .any(|capability| capability == TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
+    let selected =
+        |capability: &str| selected_capabilities.iter().any(|value| value == capability);
+    let profiles = selected(SCREEN_SNAPSHOT_PROFILE_CAPABILITY);
+    let reconnect = selected(RECONNECT_RESUME_CAPABILITY);
+    let structured = selected(TERMINAL_VIEWPORT_PROJECTION_CAPABILITY);
     let profile = if profiles {
         hello
             .initial_snapshot_profile
