@@ -668,7 +668,8 @@ agent in the app or run the Apply command in their own terminal. It is also
 refused while another Antigravity process runs on the account.
 
 ```sh
-dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
+dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace, agents
+dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]   # Claude and Codex calls and tokens per agent on this host, last 24h (1–720h)
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
 dure runs switch-account worker --account ACCOUNT --confirm-restart --json
@@ -1389,9 +1390,10 @@ returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
 shows no terminal now: it is too small and shows a status card, it is hidden
 behind another tab or window, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
-need no terminal; `terminal.input` comes back with it. A Space behind another
-view lets go of its terminals after a while; `pane state` and `pane act` bring
-back the terminal of the pane they name.
+need no terminal. `terminal.input` is one of them: without a terminal it takes
+one line at a time and goes through the session's Host. A Space behind another
+view lets go of its terminals after a while; `pane state`, and `pane act` with
+an action the pane doesn't list, bring back the terminal of the pane they name.
 `diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
 and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
 exited with `client pane close`, or every such pane in the Space at once:

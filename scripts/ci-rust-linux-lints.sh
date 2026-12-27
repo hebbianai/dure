@@ -91,7 +91,8 @@ run cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --p
 # The same lint for macOS: no other job compiles what the shipped app has there
 # and its tests don't, or lints any of it. A lint links nothing, so the C that
 # some dependencies compile for macOS, which needs Apple's SDK, is stood in for
-# by a compiler and an archiver that only leave empty files. Their path stays the
+# by a compiler and an archiver that only leave empty files, and by a CMake that
+# does nothing (whisper.cpp, for dictation). Their path stays the
 # same, because Cargo compiles those dependencies again when it changes.
 if [ -d "$(rustc --print target-libdir --target "$macos")" ]; then
   macos_tools="$PWD/src-tauri/target/macos-lint-tools"
@@ -110,9 +111,11 @@ for argument in "$@"; do
   case "$argument" in *.a) : >"$argument" ;; esac
 done
 STAND_IN
-  chmod 755 "$macos_tools/cc" "$macos_tools/ar"
+  printf '#!/bin/sh\n' >"$macos_tools/cmake"
+  chmod 755 "$macos_tools/cc" "$macos_tools/ar" "$macos_tools/cmake"
   export CC_aarch64_apple_darwin="$macos_tools/cc" CXX_aarch64_apple_darwin="$macos_tools/cc"
-  export AR_aarch64_apple_darwin="$macos_tools/ar" SDKROOT="$macos_tools"
+  export AR_aarch64_apple_darwin="$macos_tools/ar" CMAKE_aarch64_apple_darwin="$macos_tools/cmake"
+  export SDKROOT="$macos_tools"
   run cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --target aarch64-apple-darwin -- -D warnings
 else
   printf '\nSkipped the macOS lint: the %s target is not installed (rustup target add %s).\n' "$macos" "$macos"

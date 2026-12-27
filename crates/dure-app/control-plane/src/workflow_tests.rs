@@ -6025,7 +6025,7 @@ async fn closed_reporting_agent_candidate_is_terminal_without_mutating_dispatch(
         ),
         (
             "source-retained",
-            Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+            Some(AgentRuntimeCloseAdvanceV1::source_retained(None)),
             "orchestration_generation_conflict",
             "unassigned",
         ),

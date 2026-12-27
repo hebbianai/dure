@@ -170,7 +170,10 @@ function viewSwitch(current: SessionView, switchView: (view: SessionView) => voi
 /**
  * The glass header: back, what this session is, and how it is doing.
  */
-function header(model: SessionModel, actions: SessionActions): HTMLElement {
+function header(
+  model: Pick<SessionModel, "session" | "machineLabel" | "waiting" | "limitResetsAtMs" | "now" | "runtime" | "trail" | "branch" | "unavailable">,
+  actions: Pick<SessionActions, "back"> & Partial<Pick<SessionActions, "openSourceControl">>,
+): HTMLElement {
   const bar = element("header", "session__header");
   bar.append(listBack(actions.back, model.waiting, "icon-tap session__back"));
 
@@ -208,6 +211,7 @@ function header(model: SessionModel, actions: SessionActions): HTMLElement {
   // The connection's own terms (3017:81400). Another session is on the Work
   // list, one tap on the back or a swipe right away (#3089): the switcher
   // that stood beside this, grouped by Space, is gone with the Spaces.
+  if (!actions.openSourceControl) return bar;
   const icons = element("div", "session__icons");
   const branch = element("button", "icon-tap session__icon--connection");
   branch.type = "button";
@@ -520,6 +524,28 @@ export function showTrackpadDirection(
   }
 }
 
+function reconnectBanner(detail: string, opening: boolean, retry: () => void): HTMLElement {
+  const lost = element("p", "banner banner--warn");
+  lost.append(element("span", undefined, detail));
+  const reconnect = element("button", "banner__action", t("terminal.reconnectNow"));
+  reconnect.type = "button";
+  reconnect.disabled = opening;
+  reconnect.addEventListener("click", retry);
+  lost.append(reconnect);
+  return lost;
+}
+
+/** No attachment yet, so there is no transcript, input or live runtime. */
+export function renderFailedTerminal(
+  model: Pick<SessionModel, "session" | "machineLabel" | "opening" | "waiting"> & { unavailable: string },
+  back: () => void,
+  retry: () => void,
+): HTMLElement {
+  const screen = element("section", "session");
+  screen.append(header(model, { back }), reconnectBanner(model.unavailable, model.opening === model.session.session_id, retry));
+  return screen;
+}
+
 export function renderSessionScreen(
   model: SessionModel,
   originalActions: SessionActions,
@@ -552,14 +578,7 @@ export function renderSessionScreen(
       // read-only line is the terminal's alone. A lost attachment still says so
       // here: the chat learns that the agent is idle through it.
       if (model.unavailable !== undefined) {
-        const lost = element("p", "banner banner--warn");
-        lost.append(element("span", undefined, model.unavailable));
-        const reconnect = element("button", "banner__action", t("terminal.reconnectNow"));
-        reconnect.type = "button";
-        reconnect.disabled = model.opening === model.session.session_id;
-        reconnect.addEventListener("click", actions.enableInput);
-        lost.append(reconnect);
-        screen.append(lost);
+        screen.append(reconnectBanner(model.unavailable, model.opening === model.session.session_id, actions.enableInput));
       }
       // The terminal keeps running under the chat: its surface carries the
       // runtime state, the approval gate and the notifications. Mounted, not

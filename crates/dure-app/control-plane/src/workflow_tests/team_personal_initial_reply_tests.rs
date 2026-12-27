@@ -1690,10 +1690,10 @@ async fn held_order(state: &ServiceState, request: &Value) -> dure_team::id::Res
     dm
 }
 
-/// The desktop identifies the only DM target by the whole party list.
-/// A failed start still needs its waiting-message signal until delivery.
+/// The desktop identifies the only DM target by the whole party list. An
+/// order its agent never got isn't the person's waiting message either.
 #[tokio::test]
-async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
+async fn old_order_on_desktop_is_never_the_persons_and_keeps_its_retry() {
     let (root, state, _, _) = backend_launching(vec![
         LaunchOutcome::Fail("launch_failed"),
         LaunchOutcome::Succeed,
@@ -1707,8 +1707,7 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
     let recent = kept_notice_tests::recent(&state).await;
     let waiting = &recent["items"][0];
     assert_eq!(waiting["with"].as_array().unwrap().len(), 1);
-    assert_eq!(waiting["newest"]["author"], json!(opened.person));
-    assert_ne!(waiting["messagesWithdrawn"], true);
+    assert_eq!(waiting["newest"]["author"], waiting["with"][0]["principal"]);
     assert_eq!(waiting["with"][0]["here"], true);
     let (again, conversation) = again_from_work(&state, &failed).await;
     assert_eq!(conversation, json!(dm));
@@ -1729,7 +1728,7 @@ async fn old_order_on_desktop_preserves_the_child_and_the_wait_until_taken() {
 }
 
 #[tokio::test]
-async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
+async fn a_held_old_order_names_the_lead_as_its_author() {
     use dure_team::id::AgentRef;
     let (root, state, _, _) = backend().await;
     let (opened, home) = personal_ops::opened(&state, None).await.unwrap();
@@ -1743,8 +1742,7 @@ async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
     let key = "run-333344445555";
     let dm = held_order(&state, &child_note(key, &root)).await;
     let run = recorded(&state, key).await;
-    let before = messages(&state, json!(dm)).await;
-    assert_eq!(before[0]["author"], json!(opened.person));
+    assert_eq!(messages(&state, json!(dm)).await[0]["author"], json!(lead));
 
     discard(&state, &json!(run.operation_id)).await.unwrap();
     let row = &kept_notice_tests::recent(&state).await["items"][0];
@@ -1754,7 +1752,7 @@ async fn discarding_a_held_old_order_reveals_the_lead_as_its_author() {
 }
 
 #[tokio::test]
-async fn a_held_old_order_still_waits_for_the_person_on_desktop_after_rehosting() {
+async fn a_held_old_order_stays_the_agents_on_desktop_after_rehosting() {
     let (root, state, _, _) = backend_launching(vec![LaunchOutcome::Fail("launch_failed")]).await;
     let request = child_note("run-666677778888", &root);
     let dm = held_order(&state, &request).await;
@@ -1764,14 +1762,12 @@ async fn a_held_old_order_still_waits_for_the_person_on_desktop_after_rehosting(
 
     state.phone_hub.shutdown().await;
     state.phone_hub.host(Weak::new()).await.unwrap();
-    let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
     let recent = kept_notice_tests::recent(&state).await;
     let row = &recent["items"][0];
     assert_eq!(row["conversation"], json!(dm));
     assert_eq!(row["with"].as_array().unwrap().len(), 1);
     assert_eq!(row["with"][0]["here"], true);
-    assert_eq!(row["newest"]["author"], json!(opened.person));
-    assert_ne!(row["messagesWithdrawn"], true);
+    assert_eq!(row["newest"]["author"], row["with"][0]["principal"]);
     assert_eq!(recent, before);
 }
 
@@ -2179,12 +2175,31 @@ async fn old_order_without_its_receipt_stays_personal() {
 }
 
 #[tokio::test]
-async fn old_order_does_not_hide_reports_to_or_an_ambiguous_parent() {
-    for key in [
-        "00000000-1234-4567-89ab-000000000000",
-        "press-123",
-        "run-custom",
-    ] {
+async fn old_order_with_a_retry_key_of_its_own_is_the_agents() {
+    // `dure run --idempotency-key` takes any key, as scripts pass one.
+    for key in ["run-custom", "nightly-build-7", "press"] {
+        let (_root, state, _, _) = backend().await;
+        let mut request = note(key, json!({"kind":"no_project"}));
+        request["parentClaim"] = json!({"agentId":"agent-lead"});
+        let (_, dm) = old_order(&state, request).await;
+        let (opened, _) = personal_ops::opened(&state, None).await.unwrap();
+        let row = &kept_notice_tests::recent(&state).await["items"][0];
+        assert_eq!(
+            row["newest"]["author"], row["with"][0]["principal"],
+            "{key}"
+        );
+        assert_eq!(row["unread"], 0, "{key}");
+        assert_ne!(
+            messages(&state, json!(dm)).await[0]["author"],
+            json!(opened.person),
+            "{key}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn old_order_does_not_hide_reports_to() {
+    for key in ["00000000-1234-4567-89ab-000000000000", "press-123"] {
         let (_root, state, _, _) = backend().await;
         let mut request = note(key, json!({"kind":"no_project"}));
         request["parentClaim"] = json!({"agentId":"agent-lead"});

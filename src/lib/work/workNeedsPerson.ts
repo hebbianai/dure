@@ -40,13 +40,14 @@ export function messageWaitsOn(conversations: readonly TeamRecentConversation[])
 }
 
 /** The rows whose agent has not started and needs the person, by row key: its
- * start waits for their answer about its folder (#3460), or it failed and
- * their message still waits for another try (#3532). A start that nothing can
- * go on with holds no message, and one whose folder they declined waits for
- * nothing. */
+ * start waits for their answer about its folder (#3460), it stopped at a
+ * sign-in, or it failed and their message still waits for another try (#3532).
+ * Only they can answer the first two, whoever gave the order (#4436). A start
+ * that nothing can go on with holds no message, and one whose folder they
+ * declined waits for nothing. */
 export function waitingStarts(
 	{ starts, waits }: {
-		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true; folderDeclined?: true }>;
+		readonly starts: ReadonlyMap<string, StartingAgent & { onlyRemove?: true; folderDeclined?: true; login?: object }>;
 		readonly waits: ReadonlyMap<string, StartingAgent>;
 	},
 	conversations: readonly ListDirect[],
@@ -72,7 +73,7 @@ export function waitingStarts(
 		const start = starts.get(key);
 		const sinceMs = row.newest.atMs;
 		if (waits.has(key)) waiting.set(key, { agentId, reason: "folder_trust", sinceMs });
-		else if (start && !start.onlyRemove && readerMessageWaits(row)) waiting.set(key, { agentId, reason: "start_failed", sinceMs });
+		else if (start?.login || (start && !start.onlyRemove && readerMessageWaits(row))) waiting.set(key, { agentId, reason: "start_failed", sinceMs });
 	}
 	return waiting;
 }

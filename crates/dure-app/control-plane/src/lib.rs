@@ -4549,6 +4549,9 @@ async fn dispatch_authorized(
         agent_read::MARK_OPERATION => {
             boxed_operation(|| agent_read::mark(state, &request.body)).await
         }
+        account_usage::by_agent::OPERATION => {
+            boxed_operation(|| account_usage::by_agent::read(state, &request.body)).await
+        }
         account_usage::REFRESH_OPERATION => {
             boxed_operation(|| account_usage::refresh(state, &request.body)).await
         }

@@ -19,7 +19,6 @@ use crate::row::{bound, decoded, json, token};
 pub struct StartMessage {
     pub conversation: ResourceId,
     pub start: ClientId,
-    pub held: bool,
     pub agent: AgentRef,
     pub principal: PrincipalId,
     pub last_seq: u64,
@@ -64,7 +63,6 @@ impl<'a> HomeRecords<'a> {
                 Ok(StartMessage {
                     conversation: token(row, "conversation")?,
                     start: token(row, "start")?,
-                    held: row.get("held")?,
                     agent: token(row, "agent")?,
                     principal: token(row, "principal")?,
                     last_seq: crate::row::number(row, "last_seq")?,

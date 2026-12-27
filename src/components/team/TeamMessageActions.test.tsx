@@ -238,6 +238,15 @@ describe("a file a message carries", () => {
 		expect(files.saveFileAs).toHaveBeenCalledWith("/Users/mina/Desktop/report.zip", "UEsDBA==");
 	});
 
+	it("stands between the text and the question, right above its choices", () => {
+		const ask: TeamMessage["ask"] = { response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "1", label: "The chart" }, { id: "2", label: "A table" }] }, state: "open" };
+		const row = show(message({ author: "theo", body: "It is ready.\n\nWhich one?", attachments: [report], ask }), { readAttachment });
+		const text = row.textContent ?? "";
+		const places = ["It is ready.", "report.zip", "Which one?", "The chart"].map((each) => text.indexOf(each));
+		expect(places).toEqual([...places].sort((a, b) => a - b));
+		expect(places[0]).toBeGreaterThanOrEqual(0);
+	});
+
 	it("opens its own menu on a right-click on its chip, and the message's beside it", () => {
 		const row = show(message({ attachments: [report] }), { readAttachment });
 		const chip = row.querySelector('[data-slot="message-file"]') as HTMLElement;
