@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { exerciseWork } from "./antigravity-work-smoke.mjs";
+import { exerciseWork, projectSettings } from "./antigravity-work-smoke.mjs";
 
 async function exerciseStandIn(alter = () => {}) {
   const lines = [];
@@ -63,5 +63,12 @@ test("duplicate or reordered explicit inputs fail even after a successful write"
   expect(result).toEqual({
     ok: false,
     lines: ["burst FAIL during provider record", "resume FAIL during provider record", "question PASS"],
+  });
+});
+
+test("the dedicated home trusts just the fresh project and its generated command", () => {
+  expect(projectSettings("/qa/project", "qa-wait-1")).toEqual({
+    trustedWorkspaces: ["/qa/project"],
+    permissions: { allow: ["command(./qa-wait-1)"] },
   });
 });

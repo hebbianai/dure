@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // node scripts/qa/antigravity-work-smoke.mjs --bin DIR --agy FILE --home DIR
+// node scripts/qa/antigravity-work-smoke.mjs --bin DIR --check-storage
 // DIR for --bin contains dure-control-plane, hmux and hmux-runtime.
-// Use a dedicated, signed-in QA home, prepared for the program to run a
-// harmless shell command in a fresh project. Never pass a personal home.
+// Use a dedicated, signed-in QA home with onboarding complete and no
+// settings.json or .bash_profile. Never pass a personal home.
+// --check-storage creates an empty home and runs only the stand-in.
 // Only synthetic markers and pass/fail leave the disposable environment.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -95,42 +97,123 @@ export async function exerciseWork(program, print, settle = sleep) {
   return ok;
 }
 
+const quoted = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+export function projectSettings(work, command) {
+  return {
+    trustedWorkspaces: [work],
+    permissions: { allow: [`command(./${command})`] },
+  };
+}
+
+function prepareProject(work, home, root, agy, environment) {
+  const configuration = path.join(home, ".gemini/antigravity-cli");
+  assert.equal(fs.realpathSync(configuration), configuration);
+  const command = `qa-wait-${randomUUID()}`;
+  // Only this generated command can run without a question. It accepts
+  // only the two marker names for this project.
+  fs.writeFileSync(path.join(work, command),
+    '#!/bin/sh\nset -eu\ncase "$1" in qa-burst|qa-resume) ;; *) exit 1;; esac\ntouch "$1-start"\nsleep 45\ntouch "$1-done"\n',
+    { mode: 0o700, flag: "wx" });
+  const entry = path.join(root, "agy");
+  // This guard runs even on version checks. A missing storage flag must
+  // never result in starting the real program against the system keychain.
+  const program = agy ?? path.join(root, "stand-in");
+  if (!agy) {
+    fs.writeFileSync(program, `#!/bin/sh
+case "$1" in --version|-v) echo "agy 1.6.4"; exit 0;; esac
+test -t 0 && test -n "$HMUX_SESSION_ID" && test -n "$HMUX_WORKSPACE_ID" || exit 1
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 || exit 1
+printf 'file-only' > ${quoted(path.join(root, "observed"))}
+exec sleep 120
+`, { mode: 0o700, flag: "wx" });
+  }
+  fs.writeFileSync(entry, `#!/bin/sh
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = 1 || exit 1
+exec ${quoted(program)} "$@"
+`, { mode: 0o700, flag: "wx" });
+  const profile = path.join(home, ".bash_profile");
+  const contents = `export PATH=${quoted(environment.PATH)}\n`;
+  fs.writeFileSync(profile, contents, { mode: 0o600, flag: "wx" });
+  const settings = path.join(configuration, "settings.json");
+  const data = JSON.stringify(projectSettings(work, command), null, 2) + "\n";
+  function cleanup() {
+    if (fs.readFileSync(profile, "utf8") === contents) fs.unlinkSync(profile);
+    if (fs.existsSync(settings) && fs.readFileSync(settings, "utf8") === data) fs.unlinkSync(settings);
+  }
+  try {
+    fs.writeFileSync(settings, data, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    fs.unlinkSync(profile);
+    throw error;
+  }
+  return { command, cleanup };
+}
+
 async function main() {
   const { values } = parseArgs({ options: {
     home: { type: "string" }, bin: { type: "string" }, agy: { type: "string" },
+    "check-storage": { type: "boolean" },
   } });
-  const home = fs.realpathSync(values.home);
+  const probe = values["check-storage"];
+  if (probe) assert.ok(!values.home && !values.agy);
   const bin = fs.realpathSync(values.bin);
-  const agy = fs.realpathSync(values.agy);
+  const agy = probe ? undefined : fs.realpathSync(values.agy);
+  process.umask(0o077);
+  // Keep the local backend socket below the macOS path limit.
+  const root = fs.realpathSync(fs.mkdtempSync("/tmp/dure-work-"));
+  const home = probe ? path.join(root, "home") : fs.realpathSync(values.home);
+  if (probe) fs.mkdirSync(path.join(home, ".gemini/antigravity-cli"), { recursive: true });
   assert.notEqual(home, fs.realpathSync(os.homedir()));
   assert.ok(!fs.existsSync(path.join(home, ".dure")), "Use a clean QA home");
-  assert.ok(fs.statSync(path.join(home, ".gemini")).isDirectory());
-  process.umask(0o077);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-work-"));
   const work = path.join(root, "project");
   const discovery = path.join(root, "discovery");
   const dureHome = path.join(root, "dure");
   for (const directory of [work, discovery, dureHome]) fs.mkdirSync(directory);
-  fs.symlinkSync(agy, path.join(root, "agy"));
+
   const environment = {
     HOME: home, DURE_HOME: dureHome, DURE_ANTIGRAVITY_CONFIG_DIR: home,
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
     DURE_APP_CHANNEL: "qa-work", HMUX_DISCOVERY_ROOT: discovery, TMPDIR: root,
     PATH: [root, bin, path.dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":"),
-    SHELL: "/bin/sh", TERM: "xterm-256color", LANG: "en_US.UTF-8",
+    SHELL: "/bin/bash", TERM: "xterm-256color", LANG: "en_US.UTF-8",
     DURE_CONTROL_PLANE_BIN: path.join(bin, "dure-control-plane"),
     DURE_HMUX_BIN: path.join(bin, "hmux"), DURE_HMUX_RUNTIME_BIN: path.join(bin, "hmux-runtime"),
   };
+  const prepared = prepareProject(work, home, root, agy, environment);
+  try {
+    await exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared });
+  } finally {
+    prepared.cleanup();
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+  if (probe) console.log("Host stand-in PASS with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1");
+}
+
+async function exerciseHost({ root, environment, work, home, discovery, dureHome, probe, prepared }) {
   const execute = promisify(execFile);
   const command = async (file, args) => (await execute(file, args, { env: environment, cwd: work,
     maxBuffer: 8 * 1024 * 1024 })).stdout;
   const cli = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
-  const dure = async (...args) => JSON.parse(await command(process.execPath, [cli, ...args, "--json"]));
+  const dure = async (...args) => {
+    try {
+      return JSON.parse(await command(process.execPath, [cli, ...args, "--json"]));
+    } catch (error) {
+      if (probe) {
+        const code = error.stdout?.match(/"code"\s*:\s*"([a-z_]+)"/u)?.[1] ?? "unavailable";
+        console.error(`Stand-in failed at ${args[0]} (${code})`);
+      }
+      throw error;
+    }
+  };
   const show = async (agent) => {
     const { binding, runtimeWorkspaceId } = (await dure("runtime", "get", agent)).result.receipt.authority.authority;
     return JSON.parse(await command(environment.DURE_HMUX_BIN, [
       "--discovery-root", discovery, "--json", "session", "show", binding.sessionId, "--workspace", runtimeWorkspaceId,
     ]));
   };
+  const selected = await command(environment.SHELL, ["-lc", "command -v agy"]);
+  assert.equal(selected.trim(), path.join(root, "agy"));
   await command("git", ["init", "--quiet"]);
   await command("git", ["-c", "user.name=QA", "-c", "user.email=qa@example.test", "-c", "commit.gpgsign=false",
     "commit", "--allow-empty", "--quiet", "-m", "QA"]);
@@ -164,16 +247,22 @@ async function main() {
       JOIN workflow_interaction_deliveries d ON d.authority_key=e.authority_key AND d.event_cursor=e.cursor
       WHERE instr(i.record_json, ?) > 0`);
     const start = async (mode) => {
-      const marker = `qa-${mode}-${randomUUID()}`;
+      const marker = `qa-${mode}`;
       const prompt = mode === "question"
         ? "Use your interactive question tool to ask me to choose tea or coffee. Keep the question open until I answer."
-        : `Run exactly this single foreground command and wait for it to finish without backgrounding it.\ntouch ${marker}-start && sleep 45 && touch ${marker}-done\nThen report the result. Do not run any other command.`;
+        : `Run exactly this single foreground command and wait for it to finish without backgrounding it.\n./${prepared.command} ${marker}\nThen report the result. Do not run any other command.`;
       const { summary } = await dure("run", "--project", "qa-work", "--provider", "antigravity",
         "--runtime", "terminal", "--send-delivery", "inbox", "--no-parent", "--name", mode, "--notify", "none", prompt);
       agent = summary.agentId;
       assert.ok(agent);
       const { principal } = await team({ do: "register_agent", agent, managers: [] });
       const { id } = await team({ do: "open_dm", with: principal });
+      if (probe) {
+        await until(() => fs.existsSync(path.join(root, "observed")), 15_000);
+        assert.equal(fs.readFileSync(path.join(root, "observed"), "utf8"), "file-only");
+        assert.equal((await show(agent)).health, "healthy");
+        return;
+      }
       const identity = async () => (await show(agent)).providerConversationIdentity?.conversation_id;
       const conversation = await until(identity);
       assert.match(conversation, /^[a-zA-Z0-9_-]+$/u);
@@ -199,7 +288,9 @@ async function main() {
         },
       };
     };
-    if (!await exerciseWork({ start, stop }, console.log)) process.exitCode = 1;
+    if (probe) {
+      await start("storage");
+    } else if (!await exerciseWork({ start, stop }, console.log)) process.exitCode = 1;
   } finally {
     db?.close();
     try {
@@ -207,12 +298,16 @@ async function main() {
     } finally {
       await call("backend.shutdown", { schemaVersion: 2, mode: "stop" });
     }
-    fs.rmSync(root, { recursive: true, force: true });
   }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  main().catch(() => {
+  main().catch((error) => {
+    if (process.argv.includes("--check-storage")) {
+      const line = error.stack?.match(/antigravity-work-smoke\.mjs:(\d+)/u)?.[1];
+      const code = /^[A-Za-z_]+$/u.test(error.code) ? error.code : "failed";
+      console.error(`Stand-in ${code} at line ${line ?? "unknown"}`);
+    }
     console.error("QA setup or cleanup failed. Check the build and the dedicated QA home.");
     process.exitCode = 1;
   });

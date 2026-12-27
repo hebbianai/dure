@@ -365,6 +365,7 @@ pub(crate) async fn prepare_wake_request(
                     .as_ref()
                     .is_some_and(|bound| bound != &current) =>
         {
+            // Refusal harm (access): the Host names a different conversation that would receive the person's private message.
             return Err("hmux_agent_prompt_runtime_changed");
         }
         Some(current) => current,
