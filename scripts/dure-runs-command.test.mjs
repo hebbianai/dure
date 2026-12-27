@@ -18,7 +18,7 @@ import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest,
   currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY,
   runPresentationRequest } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
-import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { runOf, sendBackend, sessionRow, SHOW } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY, runtimeStateLabel } from "../cli/lib/run-agent-selection.mjs";
 import { lookUntilIdle, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
@@ -2816,6 +2816,326 @@ describe("Run account switching", () => {
     expect(kept.holdReads).toBe(2);
     // The switch waits on whatever the read says, until the time is up.
     expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out", tries: 1 } });
+  });
+
+  const ENDS_WORK = "agent_runtime.hibernate.wake_after_stop.stop_background.v1";
+
+  /** A backend that also ends background work by a restart: the change waits
+   * on, and the restarted session is at rest. */
+  function endsWork(f, kept, refusal) {
+    f.backend.profile.expected.capabilities.push(ENDS_WORK);
+    const answer = f.requestBackend.getMockImplementation();
+    const restarts = [];
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation !== "agent_runtime.hibernate") return answer(backend, r);
+      restarts.push(r);
+      if (refusal) throw refusal;
+      f.runtime.receipt = { ...f.runtime.receipt, selectionRevision: f.runtime.receipt.selectionRevision + 1 };
+      Object.assign(kept, { busy: null, backgroundWork: undefined });
+      return { result: f.runtime };
+    });
+    return restarts;
+  }
+
+  it("--when-idle offers after ten minutes to go on without the work it names, once (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    const { said } = await waitMinutes(f, 45, () => {});
+    const offer = "To switch without that work, which ends it and any wakeup the session set, press Ctrl-C and run: " +
+      `dure runs switch-account ${f.entry.agentId} --account work ` +
+      "--confirm-restart --when-idle --timeout 2700 --end-background-work shell-1 --backend local";
+    // The first notice comes at once, when waiting is still the answer.
+    expect(said).toHaveLength(2);
+    expect(said[0]).not.toContain("--end-background-work");
+    expect(said[1]).toContain(offer);
+    // An offer ends nothing.
+    expect(restarts).toEqual([]);
+  });
+
+  it.each([
+    ["some of it has no name here", (f, kept) => { kept.backgroundWork.counts.shells = 20; }],
+    ["its backend can't", (f) => { f.backend.profile.expected.capabilities = [AT_REST]; }],
+  ])("--when-idle offers nothing where %s (#2961)", async (_label, change) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    endsWork(f, kept);
+    change(f, kept);
+    const { said } = await waitMinutes(f, 45, () => {});
+    expect(said.join("\n")).not.toContain("--end-background-work");
+  });
+
+  /** The same wait by a person who agreed to end `ids`. */
+  const waitWithout = (f, ids, minutes, then) =>
+    waitMinutes({ ...f, opts: { ...f.opts, endWork: ids } }, minutes, then);
+
+  it("--end-background-work ends the named work by one restart, and the switch follows (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    const { report } = await waitWithout(f, ["shell-1"], 60, () => { if (restarts.length && kept.change) kept.rests(); });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", endedWork: [{ id: "shell-1" }] } });
+    expect(restarts).toHaveLength(1);
+    expect(restarts[0].body).toEqual({ schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1,
+      wakeAfterStop: true, stopBackgroundWork: true });
+    expect(restarts[0].requiredCapabilities).toContain(ENDS_WORK);
+    expect(formatRunsCommand(report)).toContain("Background work ended for the switch: shell shell-1: Run the release checks");
+  });
+
+  it.each([
+    ["other work runs too", "agent_background_work", ["shell-2"]],
+    ["a turn runs", "agent_working", ["shell-1"]],
+  ])("--end-background-work ends nothing while %s (#2961)", async (_label, busy, ids) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, busy, shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    const { report } = await waitWithout(f, ids, 5, () => {});
+    expect(restarts).toEqual([]);
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out" });
+    expect(report.accountSwitch).not.toHaveProperty("endedWork");
+  });
+
+  it("--end-background-work waits on when the session is at work again by then (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
+      code: "agent_runtime_source_busy", disposition: "retry_same", reasonCode: "agent_working" } }));
+    const { report, said } = await waitWithout(f, ["shell-1"], 60, () => { if (restarts.length === 2 && kept.change) kept.rests(); });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    expect(report.accountSwitch).not.toHaveProperty("endedWork");
+    // The person already runs the command an offer would name.
+    expect(said.join("\n")).not.toContain("--end-background-work");
+  });
+
+  /** The runtime of a restart whose session didn't start, from `when()` on. */
+  function parksWhen(f, kept, when) {
+    const inspect = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => r.operation === "agent_runtime.projection.inspect" && when()
+      ? { result: { schemaVersion: 1, state: "transitioning", stage: "repair_required", agentId: f.entry.agentId,
+        operationId: "restart-operation", journalRevision: 3, projectionContext: f.runtime.projectionContext,
+        targetInteractionProfile: "native_cli", targetExecutionProfile: f.runtime.receipt.executionProfile,
+        ...(kept.change ? { atRest: kept.change } : {}) } }
+      : inspect(backend, r));
+  }
+
+  it("--end-background-work that gives up before it sees the restart fail still says so (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    // Ctrl-C comes in the pause in which the restart fails.
+    const aborted = new AbortController();
+    parksWhen(f, kept, () => aborted.signal.aborted);
+    const { report } = await waitWithout({ ...f, signal: aborted.signal }, ["shell-1"], 5, () => { if (restarts.length) aborted.abort(); });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
+    expect(formatRunsCommand(report)).toContain("The session did not start again after its background work was ended");
+  });
+
+  it.each([["never arrived", false], ["went through", true]])(
+    "--end-background-work reads from the runtime whether an unanswered restart %s (#2961)", async (_label, through) => {
+      const f = accountFixture("claude");
+      const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+      const restarts = endsWork(f, kept, new BackendTransportError("backend_transport_timeout"));
+      const { report } = await waitWithout(f, ["shell-1"], 5, () => {
+        if (!restarts.length || kept.busy === "agent_working") return;
+        if (through) f.runtime.receipt = { ...f.runtime.receipt, selectionRevision: f.runtime.receipt.selectionRevision + 1 };
+        kept.busy = "agent_working";
+      });
+      expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out" });
+      expect(Boolean(report.accountSwitch.endedWork)).toBe(through);
+      expect(formatRunsCommand(report).includes("The named background work was ended")).toBe(through);
+    });
+
+  it.each(["answered", "lost"])("--end-background-work says so when the session doesn't start again (#2961): answer %s", async (answer) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept, answer === "lost" ? new BackendTransportError("backend_transport_timeout")
+      : new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_runtime_repair_required", disposition: "terminal" } }));
+    parksWhen(f, kept, () => restarts.length);
+    const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
+    expect(restarts).toHaveLength(1);
+    // The next look sees it, and the command doesn't wait on for its time to run out.
+    expect(report.accountSwitch.waited.waitedMs).toBeLessThan(60_000);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("The session did not start again after its background work was ended");
+    expect(text).toContain("--confirm-restart");
+    expect(text).not.toContain("Nothing was stopped");
+  });
+
+  it("--end-background-work that gives up after the restart doesn't say nothing was stopped (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    endsWork(f, kept);
+    const { report } = await waitWithout(f, ["shell-1"], 5, () => { kept.busy ??= "agent_working"; });
+    expect(report.accountSwitch).toMatchObject({ waited: { outcome: "timed_out" }, endedWork: [{ id: "shell-1" }] });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("The named background work was ended and the session restarted on the account it had");
+    expect(text).not.toContain("Nothing was stopped");
+  });
+
+  it("--end-background-work ends the wait on a backend that can't say what runs (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    kept.cannotSay = true;
+    const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
+    expect(report.accountSwitch.error.message).toContain("is too old to end background work for a switch");
+    expect(restarts).toEqual([]);
+    expect(kept.change).toBeUndefined();
+  });
+
+  it("--end-background-work takes the switch back when the work can't be ended (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    endsWork(f, kept, new BackendTransportError("backend_transport_remote_error", { details: {
+      code: "agent_runtime_provider_conversation_unavailable", disposition: "terminal" } }));
+    const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+      error: { remoteCode: "agent_runtime_provider_conversation_unavailable" } } });
+    expect(kept.change).toBeUndefined();
+  });
+
+  it("--end-background-work is refused before anything is asked where it can't work (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const { report } = await waitWithout(f, ["shell-1"], 5, () => {});
+    expect(report).toMatchObject({ ok: false, error: { code: "backend_transport_profile_capability_missing" } });
+    expect(kept.asks).toEqual([]);
+    const parse = (...extra) => collectRunsCommand({ ...f, opts: parseRunsOptions(["switch-account", f.entry.name, "--account", "work", "--confirm-restart", ...extra]) });
+    for (const extra of [["--end-background-work", "shell-1"], ["--when-idle", "--end-background-work", ""], ["--when-idle", "--end-background-work", "a b"]]) {
+      expect((await parse(...extra)).error.code).toBe("runs_request_invalid");
+    }
+  });
+
+  /** The Host shows the Agent's terminal session as it is now: running, or
+   * ended once `ends()` was called, when nothing is busy any more. */
+  function showsSession(f, kept) {
+    const answer = f.requestBackend.getMockImplementation();
+    let health = "healthy";
+    f.requestBackend.mockImplementation(async (backend, r) => r.operation === SHOW
+      ? { result: { schemaVersion: 1, session: { ...sessionRow(r.body.sessionId, r.body.workspaceId), health,
+        ...(health === "exited" ? { lifecycle: "exited" } : {}) } } }
+      : answer(backend, r));
+    return { ends: () => { health = "exited"; kept.busy = null; } };
+  }
+
+  it("--when-idle makes the switch itself once the session has ended (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    // The backend starts no Agent for a change that waits. A model picked in
+    // the app meanwhile waits in the same change.
+    const { report } = await waitMinutes(f, 60, (waited) => {
+      if (kept.change?.changeId === "change-1") {
+        f.runtime.receipt.launchSelection = { model: null, effort: null, permissionMode: "default" };
+        kept.change = { ...kept.change, changeId: "from-the-app", choice: { ...kept.change.choice, model: { id: "opus" } } };
+      }
+      if (waited >= 1) session.ends();
+    });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered", tries: 2 } } });
+    expect(report.accountSwitch.waited.waitedMs).toBeLessThan(2 * 60_000);
+    // One request, in the place of the change that waited, with all it held.
+    expect(kept.asks).toHaveLength(2);
+    expect(kept.asks[1].body).toMatchObject({ expectedSourceRevision: 1, atRest: { replaces: "from-the-app" },
+      targetExecutionProfile: { reference_id: "work" }, targetLaunchSelection: { model: "opus" } });
+  });
+
+  it("--when-idle switches an ended session to the account as it is registered by then (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 60, () => { f.profile.credentialGeneration = "generation-3"; session.ends(); });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    expect(kept.asks[1].body.targetExecutionProfile).toMatchObject({ credential_generation: "generation-3" });
+  });
+
+  it("--when-idle takes the switch back when the account is gone once the session has ended (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 60, () => { f.profile.referenceId = "another"; session.ends(); });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", error: { message: expect.stringContaining("work") } } });
+    expect(kept.change).toBeUndefined();
+    expect(kept.asks.filter(({ body }) => body.targetExecutionProfile?.reference_id === "work")).toHaveLength(1);
+    expect(f.runtime.receipt.selectionRevision).toBe(1);
+  });
+
+  it("--when-idle looks again when another request replaced the change as the session ended (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const answer = f.requestBackend.getMockImplementation();
+    let raced = false;
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && r.body.atRest?.replaces && !raced) {
+        raced = true;
+        kept.change = { ...kept.change, changeId: "from-the-app" };
+      }
+      return answer(backend, r);
+    });
+    const { report } = await waitMinutes(f, 60, () => session.ends());
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    expect(kept.asks.map(({ body }) => body.atRest.replaces)).toEqual([undefined, "change-1", "from-the-app"]);
+  });
+
+  it("--when-idle moves an ended session to a newer registration of the account it runs on (#2961)", async () => {
+    const f = accountFixture("claude");
+    f.runtime.receipt.executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-1" };
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 60, () => session.ends());
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    expect(kept.asks).toHaveLength(2);
+    expect(kept.asks[1].body.targetExecutionProfile).toMatchObject({ reference_id: "work", credential_generation: "generation-2" });
+  });
+
+  it("--when-idle starts nothing for a session that ends as the time runs out (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 5, (waited) => { if (waited >= 5) session.ends(); });
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out", tries: 1 });
+    expect(f.runtime.receipt.selectionRevision).toBe(1);
+  });
+
+  it("--when-idle leaves an ended session alone while its restart is under way (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const got = await answer(backend, r);
+      return r.operation === "agent_runtime.projection.inspect" && kept.change
+        ? { result: { ...got.result, pendingNativeRehost: { state: "applying", operationId: "restart-1" } } } : got;
+    });
+    const { report } = await waitMinutes(f, 5, () => session.ends());
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out", tries: 1 });
+  });
+
+  it("--when-idle asks once for a session read as ended that the backend finds at work (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 5, () => { session.ends(); kept.busy = "agent_working"; });
+    expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out", tries: 2 });
+  });
+
+  it("--when-idle says so when the switch it made for an ended session did not start (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work");
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && r.body.targetExecutionProfile && r.body.atRest?.replaces) {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      return answer(backend, r);
+    });
+    const session = showsSession(f, kept);
+    const { report } = await waitMinutes(f, 60, () => session.ends());
+    expect(report.accountSwitch).toMatchObject({ state: "exited", waited: { outcome: "answered" },
+      error: { remoteCode: "agent_runtime_repair_required" } });
+    expect(report.accountSwitch.waited.waitedMs).toBeLessThan(60_000);
   });
 
   it("--when-idle waits the same way for a Chat session (#3902)", async () => {

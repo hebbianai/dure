@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { UnopenedSpaceWatches } from "@/components/workspace/UnopenedSpaceWatches";
 import { Workspace } from "@/components/workspace/Workspace";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
@@ -519,6 +520,7 @@ export function WorkspaceDeck({
             frozen={resting.includes(desktop.id)}
           />
         ))}
+      <UnopenedSpaceWatches spaces={spaces} mounted={tiers.mounted} />
     </>
   );
 }

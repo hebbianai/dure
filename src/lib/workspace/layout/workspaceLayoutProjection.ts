@@ -1,8 +1,10 @@
 import type { DockviewApi } from "dockview-react";
-import { slimGitHubIssueLayout } from "@/lib/github/githubIssuePane";
 import { migrateTerminalBindingsInLayout } from "@/lib/terminal/terminalBinding";
 import { pruneEmptyDockviewGroups } from "@/lib/workspace/layout/layoutLifecycle";
-import { withoutMaximizedPane } from "@/lib/workspace/layout/persistedPaneLayout";
+import {
+	withoutMaximizedPane,
+	withoutRetiredPanePanels,
+} from "@/lib/workspace/layout/persistedPaneLayout";
 import { ungroupStackedLayout } from "@/lib/workspace/layout/stackedLayout";
 import type { Agent, Project } from "@/types";
 
@@ -49,13 +51,13 @@ interface StoredLayout {
 }
 
 /**
- * The form a layout is stored and compared in: repaired groups, GitHub issue
- * panes without their transcript, and no maximized pane (#392). Keeps the
- * same layout object when nothing needed to change.
+ * The form a layout is stored and compared in: retired panels dropped,
+ * repaired groups, and no maximized pane (#392). Keeps the same layout object
+ * when nothing needed to change.
  */
 function storedLayout(layout: unknown): StoredLayout | undefined {
 	const stored = withoutMaximizedPane(
-		slimGitHubIssueLayout(pruneEmptyDockviewGroups(layout)),
+		pruneEmptyDockviewGroups(withoutRetiredPanePanels(layout)),
 	);
 	return stored
 		? { layout: stored, signature: JSON.stringify(stored) }

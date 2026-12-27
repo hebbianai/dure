@@ -59,6 +59,7 @@ vi.mock("@/lib/workspace/desktop/desktopVisibilityLeaseRuntime", () => ({
 	installDesktopVisibilityLeasePublisher: () => () => undefined,
 }));
 vi.mock("@/lib/workspace/window/windowShellShape", () => ({
+	secondaryTitleInset: () => 82,
 	shellChromeClass: () => "",
 	useWindowShellShape: () => false,
 }));

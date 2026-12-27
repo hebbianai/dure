@@ -1471,30 +1471,33 @@ async fn execute_prepared_stage(
                     )
                     .await
                 }
-                Ok(_) => {
+                result => {
+                    let (code, detail) = match result {
+                        Ok(effect)
+                            if matches!(
+                                effect.state,
+                                AgentTurnEffectStateV1::Uncertain
+                                    | AgentTurnEffectStateV1::Prepared
+                            ) || dure_app::agent_input_is_unconfirmed(
+                                effect.provider_receipt.as_ref(),
+                            ) =>
+                        {
+                            (dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(), None)
+                        }
+                        Ok(_) => ("agent_spawn_structured_prompt_failed".into(), None),
+                        Err(failure) => (failure.code, failure.detail),
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
-                Err(failure) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: failure.code,
-                            error_detail: failure.detail,
-                            may_have_written: None,
+                            may_have_written: (code
+                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                .then_some(true),
+                            error_code: code,
+                            error_detail: detail,
                         },
                     )
                     .await
@@ -1751,7 +1754,7 @@ fn native_launch(
     }
 }
 
-fn structured_binding(
+pub(crate) fn structured_binding(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<&AgentInteractionBindingV1, String> {
     receipt
@@ -2133,7 +2136,7 @@ async fn amp_login_confirmed(
         .cloned()
         .collect();
     let Some(executable) =
-        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+        dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
                 program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")

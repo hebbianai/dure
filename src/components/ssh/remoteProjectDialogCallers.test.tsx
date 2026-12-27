@@ -25,7 +25,7 @@ import { WorkNewComposer } from "@/components/work/WorkNewComposer";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useComposerDrafts, draftAt } from "@/lib/team/composerDrafts";
 import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
-import { SshPane } from "@/components/ssh/SshPane";
+import { SshHostsSection } from "@/components/settings/SshHostsSection";
 import { setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 
@@ -40,15 +40,16 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("the Remote Explorer lets it leave, and is done with it then", async () => {
-	render(<SshPane />);
-	fireEvent.contextMenu(await screen.findByText("db"));
-	fireEvent.click(await screen.findByText("Add remote project"));
+it("Settings → Servers lets it leave, and closes the dialog and settings when it does", async () => {
+	const onClose = vi.fn();
+	render(<SshHostsSection onClose={onClose} />);
+	fireEvent.click(await screen.findByRole("button", { name: "Add remote project: db" }));
 	await screen.findByText("folder browser");
 	const onLeave = mocks.dialog.mock.lastCall?.[0].onLeave;
 	expect(onLeave).toBeTypeOf("function");
 	act(() => onLeave());
 	await waitFor(() => expect(screen.queryByText("folder browser")).toBeNull());
+	expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("the New box keeps its note when its remote folder browser closes", async () => {

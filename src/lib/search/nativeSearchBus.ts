@@ -1,5 +1,13 @@
 const OPEN_NATIVE_SEARCH_EVENT = "dure:open-native-search";
 
+export function openNativeSearch(initialQuery = ""): void {
+	window.dispatchEvent(
+		new CustomEvent(OPEN_NATIVE_SEARCH_EVENT, {
+			detail: { initialQuery },
+		}),
+	);
+}
+
 export function onOpenNativeSearch(
 	callback: (initialQuery: string) => void,
 ): () => void {

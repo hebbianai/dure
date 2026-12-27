@@ -116,6 +116,16 @@
   color: var(--error);
 }
 
+/* One a limit stopped waits for the person's choice, as an approval does. */
+.talk__asks > .talk-ask--limit {
+  background: color-mix(in srgb, var(--status-blocked) 8%, transparent);
+  color: var(--foreground);
+}
+
+.talk-ask--limit .talk-ask__why > .needs-you__ask {
+  color: var(--status-blocked);
+}
+
 .talk-ask__why > .talk-ask__more {
   margin-top: 2px;
 }

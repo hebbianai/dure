@@ -16,7 +16,10 @@ import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgen
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
-import { openConversationInSessions } from "@/lib/sessions/sessionsPaneTarget";
+import {
+	openConversationInWorkImporter,
+	type SessionsPaneTarget,
+} from "@/lib/sessions/sessionsPaneTarget";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { useStore } from "@/store";
@@ -31,6 +34,10 @@ export interface EndedSessionSurface {
 	/** Signs the Agent's account in where the surface shows it. Absent when it
 	 * has no place for that. */
 	readonly signIn?: () => void;
+	/** Opens the held conversation in the surface's past-session browser. */
+	readonly openHeldConversation?: (
+		target: Omit<SessionsPaneTarget, "nonce">,
+	) => void;
 	readonly close: () => void;
 }
 
@@ -62,7 +69,13 @@ export function resumeEndedAgent(
  * with or without a pane. */
 export function useEndedSessionRecovery(
 	agent: Agent,
-	{ paneId, showAgent, signIn, close }: EndedSessionSurface,
+	{
+		paneId,
+		showAgent,
+		signIn,
+		openHeldConversation,
+		close,
+	}: EndedSessionSurface,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
 	const signInRequired = useExitedAtSignIn(agent);
 	const accountName = useAgentAccountName(agent);
@@ -102,12 +115,14 @@ export function useEndedSessionRecovery(
 					openHeldSession: () => {
 						const holder = continuation.holder;
 						if (!holder) return;
-						void openConversationInSessions({
+						const target = {
 							provider: agent.provider,
 							conversationId,
 							sessionId: holder.sessionId,
 							workspaceId: holder.workspaceId,
-						});
+						};
+						if (openHeldConversation) openHeldConversation(target);
+						else void openConversationInWorkImporter(target);
 					},
 				}
 			: {}),

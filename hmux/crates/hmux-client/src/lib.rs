@@ -71,6 +71,8 @@ mod observer;
 pub mod recovery_journal;
 mod report_agent_state;
 #[cfg(feature = "local-runtime")]
+pub mod resume_launch;
+#[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
 #[cfg(all(feature = "local-runtime", any(unix, windows)))]
@@ -192,7 +194,7 @@ pub mod transport;
 // keeps that from requiring a direct `hmux-host` dependency.
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use held_process::{HeldLocalProcess, LocalFileIdentity, LocalProcessOwner};
-#[cfg(all(unix, feature = "local-runtime"))]
+#[cfg(feature = "local-runtime")]
 pub use hmux_host::local_discovery::{DiscoveryGcMode, DiscoveryGcSelection};
 pub use hmux_local_platform::peer_attestation::{AttestationError, PeerAttestation, SessionScope};
 pub use hmux_runtime_contract::{

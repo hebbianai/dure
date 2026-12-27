@@ -234,4 +234,44 @@ describe("WorkspaceLayoutProjection", () => {
 		expect(view.fromJSON).not.toHaveBeenCalled();
 		expect(state.saveLayout).not.toHaveBeenCalled();
 	});
+
+	it("drops retired GitHub panels before projecting into Dockview so fromJSON never sees an unknown component", () => {
+		const sourceApi = makeDockview();
+		sourceApi.addPanel({ id: "keep", component: "launcher" });
+		sourceApi.addPanel({
+			id: "gh-ws",
+			component: "github",
+			position: { referencePanel: "keep", direction: "right" },
+		});
+		sourceApi.addPanel({
+			id: "gh-issue",
+			component: "githubissue",
+			position: { referencePanel: "gh-ws", direction: "below" },
+		});
+		const saved = sourceApi.toJSON();
+		const state = memoryState({ space: saved });
+
+		const container = document.createElement("div");
+		document.body.append(container);
+		const strictApi = createDockview(container, {
+			createComponent: (options) => {
+				if (options.name !== "launcher") {
+					throw new Error(`Unknown component: ${options.name}`);
+				}
+				const element = document.createElement("div");
+				return { element, init() {}, dispose: () => element.remove() };
+			},
+		});
+		cleanups.push(() => {
+			strictApi.dispose();
+			container.remove();
+		});
+		strictApi.layout(1000, 600);
+
+		const projection = new WorkspaceLayoutProjection(() => state);
+		expect(projection.project(strictApi, "space", MOUNT)).toBe("projected");
+		expect(strictApi.panels.map((panel) => panel.id)).toEqual(["keep"]);
+		expect(Object.keys((state.layouts.space as Layout).panels)).toEqual(["keep"]);
+		expect(state.saveLayout).toHaveBeenCalledOnce();
+	});
 });
