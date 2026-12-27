@@ -98,6 +98,9 @@ export interface AgentChatSessionSnapshot {
 export interface AgentChatSettledSnapshot
 	extends Omit<AgentChatSessionSnapshot, "page"> {
 	page?: AgentTimelineSettledPageV1;
+	/** First sequence covered by the controller's uninterrupted reads. A hidden
+	 * pane may skip several complete pages of transcript between renders. */
+	continuousFrom?: number;
 }
 
 /** What `next` says without its live text: `previous` itself when nothing else
@@ -109,8 +112,17 @@ export function settledAgentChatSnapshot(
 	const settled: AgentChatSettledSnapshot = { ...next };
 	if (next.page) {
 		const { liveText: _, ...page } = next.page;
-		settled.page =
-			previous?.page && shallow(previous.page, page) ? previous.page : page;
+		const before = previous?.page;
+		settled.page = before && shallow(before, page) ? before : page;
+		const first = page.rows[0]?.cursor.sequence;
+		settled.continuousFrom =
+			before &&
+			before.finalCursor.epoch === page.finalCursor.epoch &&
+			before.binding.providerConversationRef === page.binding.providerConversationRef &&
+			first !== undefined &&
+			first <= before.finalCursor.sequence + 1
+				? previous.continuousFrom ?? first
+				: first;
 	}
 	return previous && shallow(previous, settled) ? previous : settled;
 }
@@ -133,8 +145,8 @@ function onlyTranscriptChanged(
 	previous: AgentChatSettledSnapshot,
 	next: AgentChatSettledSnapshot,
 ): boolean {
-	const { page: before, ...prior } = previous;
-	const { page: after, ...current } = next;
+	const { page: before, continuousFrom: _oldFrom, ...prior } = previous;
+	const { page: after, continuousFrom: _newFrom, ...current } = next;
 	if (!before || !after || !shallow(prior, current)) return false;
 	const { rows: _oldRows, finalCursor: _oldCursor, ...oldFacts } = before;
 	const { rows: _newRows, finalCursor: _newCursor, ...newFacts } = after;

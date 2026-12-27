@@ -13,7 +13,10 @@ import {
 	observedTurnSettings,
 } from "./observedRuntimeFacts";
 
-type Chat = Pick<AgentChatSessionView, "draftIdentity" | "page">;
+type Chat = Pick<
+	AgentChatSessionView,
+	"draftIdentity" | "page" | "continuousFrom"
+>;
 
 export interface ContextUsage {
 	lastSequence: number;
@@ -49,10 +52,11 @@ export function contextUsageKey({ draftIdentity, page }: Chat) {
 // After a reconnect a fresh tail may skip a summary or a change of model.
 // Advance the cursor on every continuous page, even without a new report.
 function carry<T extends { lastSequence: number }>(
-	page: NonNullable<Chat["page"]>,
+	{ page, continuousFrom }: Chat,
 	previous?: T,
 ) {
-	const first = page.rows[0]?.cursor.sequence;
+	if (!page) return;
+	const first = continuousFrom ?? page.rows[0]?.cursor.sequence;
 	const lastSequence = page.finalCursor.sequence;
 	if (
 		previous &&
@@ -66,9 +70,10 @@ function carry<T extends { lastSequence: number }>(
 /** The pinned Chat can resolve aliases differently from the installed CLI.
  * Its catalog may leave the page before the first usage report arrives. */
 export function contextCatalog(
-	{ page }: Chat,
+	session: Chat,
 	previous?: ContextCatalog,
 ): ContextCatalog | undefined {
+	const { page } = session;
 	if (!page) return;
 	const models = observedProviderCatalog(
 		page,
@@ -76,7 +81,7 @@ export function contextCatalog(
 	);
 	return models
 		? { models, lastSequence: page.finalCursor.sequence }
-		: carry(page, previous);
+		: carry(session, previous);
 }
 
 export interface ContextCatalog {
@@ -101,7 +106,7 @@ export function contextUsage(
 	)
 		return;
 
-	let reading = carry(page, previous);
+	let reading = carry(session, previous);
 	let reported: string | undefined;
 	for (let index = rows.length - 1; index >= 0; index--) {
 		const item = rows[index]?.item;

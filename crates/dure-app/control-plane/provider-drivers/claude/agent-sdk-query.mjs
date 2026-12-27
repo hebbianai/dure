@@ -910,7 +910,6 @@ export function createClaudeAgentSdkQueryFactory({
 		const awaitLaterAnswer = (turn) => {
 			turn.finalAssistantTextBlock = null;
 			turn.lastAssistantError = undefined;
-			turn.lastRequest = undefined;
 		};
 		const rejectActiveTurn = (error) => {
 			if (!activeTurn) return;

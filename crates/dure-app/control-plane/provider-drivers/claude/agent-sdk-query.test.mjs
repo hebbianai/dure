@@ -1961,6 +1961,38 @@ for (const [pick, ran, expected] of [
 	});
 }
 
+test("context usage keeps the turn's request when a queued steer gets only an API error", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	const modelUsage = { [initialModel]: { contextWindow: 200_000 } };
+	const controller = await createController(prepared, observed, steeredQuery(observed, (output, inputs) => {
+		if (inputs.length < 2) return;
+		const [prompt, steer] = inputs.map(({ uuid }) => uuid);
+		output.push(commandLifecycle(steer, "queued"));
+		output.push(mainRequest(initialModel));
+		output.push({ ...successResult(prompt), modelUsage });
+		output.push(commandLifecycle(prompt, "completed"));
+		output.push(commandLifecycle(steer, "started"));
+		output.push(initializationMessage(observed.bindings.at(-1)));
+		const error = "API Error: 529 Overloaded";
+		output.push(apiErrorMessage("server_error", error));
+		output.push({ ...successResult(steer, error), is_error: true, modelUsage });
+		output.push(commandLifecycle(steer, "completed"));
+	}));
+	const turn = controller.startTurn({ clientMessageId: "prompt", input: "go" });
+	await waitForCondition(() => observed.inputs.length === 1);
+	controller.steerTurn({ clientMessageId: "steer", input: "go further" });
+	await assert.rejects(turn, {
+		code: "DURE_CLAUDE_AGENT_SDK_CONTRACT",
+		message: "dure_claude_agent_sdk_turn_failed",
+	});
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ model: initialModel, usedTokens: 901, capacityTokens: 200_000 }],
+	);
+});
+
 test("context usage takes the final delta of the same main request only", async () => {
 	const prepared = binding(46, null);
 	const observed = observations(prepared);
