@@ -148,10 +148,12 @@ function EarlierProjectsCard({
 					text={
 						taken
 							? t("settings.mobile.answers.otherAppReplace", { server: name })
-							: t("agents.earlierProjects.effect", {
-									server: name,
-									settings: t("settings.dialog.title"),
-								})
+							: t(
+									count === 1
+										? "agents.earlierProjects.effect.one"
+										: "agents.earlierProjects.effect.other",
+									{ server: name, settings: t("settings.dialog.title") },
+								)
 					}
 					name={name}
 				/>
