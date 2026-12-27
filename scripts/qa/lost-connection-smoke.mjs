@@ -30,6 +30,9 @@ const TOLD = "Your last answer was cut off by a lost connection or a fault at th
 const LOST_MS = 75_000;
 /** Dure looks again every 15 seconds. */
 const GOES_ON_WITHIN_MS = 60_000;
+/** What the agent that started it heard since its own task: Codex puts entries
+ * of its own before that. */
+const heard = (told) => told.slice(told.findIndex((said) => said.includes(MANAGER)) + 1);
 /** Anything sent twice arrives by then. */
 const SETTLE_MS = 45_000;
 
@@ -74,7 +77,7 @@ async function scenario(spec, context, agents) {
   await delay(LOST_MS);
   const { json: listed } = await context.dure(["ls"], { allowFailure: true });
   context.log({ whileLost: listed });
-  const heardWhileLost = connection.told.manager.length;
+  const heardWhileLost = heard(connection.told.manager).length;
   connection.backAt = Date.now();
   await until(() => connection.finished > 0, "x", { timeoutMs: GOES_ON_WITHIN_MS }).catch(() => {});
   await delay(SETTLE_MS);
@@ -85,7 +88,10 @@ async function scenario(spec, context, agents) {
     wentOn: connection.finished === 1,
     toldOnce: times(TOLD) === 1,
     taskNotSentAgain: times(TASK) === 1,
-    managerHeardNoFailure: heardWhileLost <= 1 && !connection.told.manager.some((said) => /failed|cut off/iu.test(said)),
+    // A terminal agent is told only that there is a message: the one it may
+    // get says that the work is done.
+    managerHeardNoFailure: heardWhileLost === 0 && heard(connection.told.manager).length <= 1 &&
+      !connection.told.manager.some((said) => /failed|cut off/iu.test(said)),
   };
 }
 
