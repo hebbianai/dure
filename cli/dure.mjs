@@ -2793,28 +2793,10 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Every shipped skill (cli/skills/<name>) on every present provider, via
-  // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
-  // deliberately excluded: inspectSkills reports it in `external`, but this
-  // report already carries it under the orchestration-integration dependency
-  // above, with richer per-provider evidence — reporting it twice here would
-  // give one fact two owners that can disagree.
-  const skillsInspection = inspectSkills({ home: homedir() });
-  const skillDetails = skillsInspection.skills.map((skill) => ({
-    provider: skill.provider,
-    name: skill.name,
-    state: skill.state,
-    target: skill.target,
-    // Task 5's settings-page parser (src/lib/agents/agentEnvironment.ts)
-    // compares these verbatim — `--global --provider <p>` in that exact
-    // order — and silently drops the whole dependency if a single detail's
-    // command does not match. Never reorder or reword these.
-    fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
-    updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
-  }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
+  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }, { skillsDependency }] = await Promise.all([
     import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
     import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
+    import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
   const report = {
@@ -2826,15 +2808,7 @@ async function cmdEnvironmentDoctor(opts) {
       claudeChatRuntime.claudeChatRuntimeDependency(
         await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
       ),
-      {
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: skillDetails.every((detail) => detail.state === "current"),
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        refreshCommand: skillsInspection.skills.some((skill) => skill.refreshable) ? "dure skills refresh --global" : null,
-        details: skillDetails,
-      },
+      skillsDependency({ home: homedir() }),
       await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
       lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
     ],
