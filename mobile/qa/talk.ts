@@ -489,14 +489,11 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-unknown": ["error", true],
 	"asks-failed-resting": ["error", true],
 	"asks-failed-terminal": ["error", true],
-<<<<<<< HEAD
 	"asks-failed-terminal-limit": ["error", true],
-=======
 	"asks-failed-model": ["error", true],
 	"asks-failed-model-moving": ["error", true],
 	"asks-failed-model-failed": ["error", true],
 	"asks-failed-model-untold": ["error", true],
->>>>>>> origin/main
 	"goes-on": ["waiting", true],
 	"goes-on-unreached": ["waiting", true],
 	"goes-on-unknown": ["waiting", true],
