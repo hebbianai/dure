@@ -6,6 +6,7 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useGoOn } from "@/components/agents/chat/useGoOn";
 import type { GoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { useAgentsAtGroupLimit } from "@/components/hub/useAgentsAtGroupLimit";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
@@ -17,28 +18,20 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { matchedLimitReached, terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { offerModel } from "@/lib/hub/modelOffers";
-import { reportsQuotaGroups } from "@/lib/usage/quotaGroup";
-import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** Every agent its backend lists at a limit, where limits are per group of
- * models. Only the main window answers a phone. */
+/** Only the main window answers a phone. */
 export function HubModelOffers() {
-	const agents = useStore((state) => state.agents);
-	const terminals = useAgentAttention((state) => state.recoveryLimits);
-	const chats = useAgentAttention((state) => state.chatLimits);
+	const limited = useAgentsAtGroupLimit();
 	if (!isMainWindow()) return null;
-	return agents.map((agent) => {
-		if (!reportsQuotaGroups(agent.provider)) return null;
-		const target = agentSessionWindowTarget(agent);
-		if (target?.kind === "chat")
-			return chats[agent.id] === undefined ? null : (
-				<ChatOffer key={agent.id} agent={agent} profile={target.profile} />
-			);
-		return target && terminals[agent.id] ? <TerminalOffer key={agent.id} agent={agent} /> : null;
-	});
+	return limited.map(({ agent, target }) =>
+		target.kind === "chat" ? (
+			<ChatOffer key={agent.id} agent={agent} profile={target.profile} />
+		) : (
+			<TerminalOffer key={agent.id} agent={agent} />
+		),
+	);
 }
 
 function ChatOffer({ agent, profile }: { agent: Agent; profile: AgentStructuredInteractionProfileV1 }) {

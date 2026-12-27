@@ -17,7 +17,6 @@ import {
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
-import { createModelOfferPresses } from "./modelOfferPresses";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -838,7 +837,7 @@ export function startApp(root: HTMLElement): () => void {
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
-      switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => modelOffer(card) } });
+      switchAccount: ({ view: { row } }) => accountSwitch(row), modelOffer: (card) => home.modelOffer(card) } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   let pendingHubAttach: number | undefined;
@@ -883,16 +882,8 @@ export function startApp(root: HTMLElement): () => void {
   /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible()); chatOnly.told(hubId); incoming.heard();
-  }, { visible: () => homeVisible(), changed: () => redrawAsks(), approvalGate: homeGate, readAgain: () => void (!disposed && readHubs({ fresh: true })) });
+  }, { visible: () => homeVisible(), changed: () => { if (disposed) return; if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({}); }, approvalGate: homeGate, readAgain: async () => { if (!disposed) await readHubs({ fresh: true }); } });
   const homeListing = home.current;
-  /** What the person pressed on an agent's card changed how it draws. */
-  function redrawAsks(): void {
-    if (disposed) return;
-    if (state.screen.kind === "talk") { publishHome({}, true, true); chatOnly.listed(); } else setState({});
-  }
-  const modelOffer = createModelOfferPresses({
-    apply: ipc.hubSetAgentSetting, hubs: () => Object.values(state.hubSessions), refresh: () => readHubs({ fresh: true }), changed: redrawAsks,
-  });
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
   const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
