@@ -3105,7 +3105,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         .await
     );
     state.native_limits.forget(&agent_reset);
-    watched.later(Duration::from_secs(50));
+    watched.clock.fetch_add(50_000, Ordering::SeqCst);
     state.native_limits.decide(
         &agent_plain,
         "plain-agent-terminal",
@@ -3195,7 +3195,7 @@ async fn claude_limit_dialog_with_active_recovery_waits_for_usage_reading() {
         .await
         .unwrap();
     watch.settled().await;
-    watched.later(Duration::from_secs(35));
+    watched.clock.fetch_add(35_000, Ordering::SeqCst);
     pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
         .await
         .unwrap();
