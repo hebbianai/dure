@@ -55,6 +55,13 @@ const HELD_HANDOFF_TEXT: Readonly<Record<RecoveryHold, string>> = {
  * pane never hops back onto the account it just left. */
 const reportedLimitAtSec = new Map<string, number>();
 
+/** The login each agent's latest failure was first seen on: the limit it
+ * reports is that login's, also once the agent runs on another (#2662). */
+const failureLogins = new Map<
+	string,
+	{ readonly failureAtMs: number; readonly key: string }
+>();
+
 export type UsageLimitHandoffView =
 	| { readonly kind: "none" }
 	/** This episode was already acted on (here or in a previous mount of the
@@ -199,10 +206,13 @@ export function useUsageLimitHandoff({
 			stoppedAtLimit(failureReason)
 		) {
 			// An actual limit failure outranks an older usage reading.
-			reportedLimitAtSec.set(
-				`${provider}:${currentCredentialId}`,
-				failureCreatedAtMs / 1000,
-			);
+			const seen = failureLogins.get(agentId);
+			const key =
+				seen?.failureAtMs === failureCreatedAtMs
+					? seen.key
+					: `${provider}:${currentCredentialId}`;
+			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, key });
+			reportedLimitAtSec.set(key, failureCreatedAtMs / 1000);
 		}
 		let current = true;
 		void usageRecent(5)

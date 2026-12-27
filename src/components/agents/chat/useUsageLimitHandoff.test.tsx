@@ -633,6 +633,29 @@ it("answers the failure on a surface opened after the press, once the agent got 
 	);
 });
 
+// The limit a failure reports is the login's it was seen on: an agent that
+// then runs on another login, by a switch of any kind, doesn't mark that one
+// as at its limit for the next decision (#2662).
+it("keeps a limit on the login it was seen on once the agent runs on another", async () => {
+	const props = input();
+	const initialProps: HandoffInput = props;
+	const moved = renderHook(
+		(current: HandoffInput) => useUsageLimitHandoff(current),
+		{ initialProps },
+	);
+	await waitFor(() => expect(moved.result.current.view.kind).toBe("decided"));
+	moved.rerender({ ...props, currentCredentialId: "account-next" });
+	await act(async () => {});
+	moved.unmount();
+	const other = renderHook(() => useUsageLimitHandoff(input()));
+	await waitFor(() =>
+		expect(other.result.current.view).toMatchObject({
+			kind: "decided",
+			decision: { kind: "handoff", targetCredentialId: "account-next" },
+		}),
+	);
+});
+
 it("offers no other provider where an account of its own has room, or for a sign-in that expired", async () => {
 	const roomHere = {
 		...claudeInput(),
