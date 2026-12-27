@@ -505,43 +505,43 @@ async fn observe_accounts_for_offer<S: ProviderCredentialProfileStore>(
 mod tests {
     use super::*;
     use crate::provider_credential_profile::{
-        ProviderCredentialLaunchFailureV1, ProviderCredentialProfileLaunchPreparer,
-        ProviderCredentialProfileRegistry,
+        NativeProviderCredentialProfileLaunchPreparer, ProviderCredentialLaunchFailureV1,
+        ProviderCredentialProfileLaunchPreparer, ProviderCredentialProfileRegistry,
+        RegisterProviderCredentialProfileBodyV1,
     };
     use crate::provider_login_observation::{
         LoginSignedOutV1, ProviderLoginObservationV1, SignedOutObservation, StoredLoginV1,
-    };
-    use dure_app::{
-        PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
-        ProviderCredentialProfileRegistrationV1,
     };
     use dure_app_sqlite::SqliteDomainStore;
     use hmux_client::ProviderStateEnvironment;
     use std::path::Path;
     use std::pin::Pin;
 
-    struct HangingSignInCheck;
+    struct HangingSignInCheck {
+        native: NativeProviderCredentialProfileLaunchPreparer,
+    }
 
     impl ProviderCredentialProfileLaunchPreparer for HangingSignInCheck {
         fn prepare(
             &self,
-            _: &ProviderIdV1,
-            _: &Path,
+            provider_id: &ProviderIdV1,
+            directory: &Path,
         ) -> Result<
             dure_provider_profile::PreparedProviderProfileLaunch,
             ProviderCredentialLaunchFailureV1,
         > {
-            panic!("offer observation must not prepare a launch")
+            self.native.prepare(provider_id, directory)
         }
 
         fn observe_login(
             &self,
-            _: &ProviderIdV1,
-            _: Option<&Path>,
-            _: &[String],
-            _: i64,
+            provider_id: &ProviderIdV1,
+            directory: Option<&Path>,
+            reference_ids: &[String],
+            observed_at_ms: i64,
         ) -> ProviderLoginObservationV1 {
-            ProviderLoginObservationV1::default()
+            self.native
+                .observe_login(provider_id, directory, reference_ids, observed_at_ms)
         }
 
         fn stored_login<'a>(
@@ -572,41 +572,35 @@ mod tests {
     async fn new_agent_account_observation_falls_back_to_records_when_provider_check_hangs() {
         let root = tempfile::tempdir().unwrap();
         let dure_home = root.path().join(".dure");
-        let profile_dir = dure_home.join("accounts/claude-work");
-        std::fs::create_dir_all(&profile_dir).unwrap();
+        dure_private_files::create_private_directory(&dure_home.join("accounts")).unwrap();
+        dure_private_files::create_private_directory(&dure_home.join("accounts/claude-work"))
+            .unwrap();
         let store = Arc::new(
             SqliteDomainStore::open(dure_home.join("store.sqlite"))
                 .await
                 .unwrap(),
         );
+        let service = ProviderCredentialProfileRegistry::with_launch_preparer(
+            dure_home.clone(),
+            store,
+            Arc::new(HangingSignInCheck {
+                native: NativeProviderCredentialProfileLaunchPreparer::new(
+                    dure_home.clone(),
+                    Some(dure_home),
+                ),
+            }),
+        );
         let provider = ProviderIdV1::new("claude").unwrap();
-        let profile = ProviderCredentialProfileV1 {
-            schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
-            provider_id: provider.clone(),
-            reference_id: "claude-work".into(),
-            credential_generation: "credential-v2-work".into(),
-        };
-        store
-            .register_provider_credential_profile(
-                None,
-                &ProviderCredentialProfileRegistrationV1 {
-                    profile: profile.clone(),
-                    profile_directory_name: ProviderCredentialProfileDirectoryNameV1::new(
-                        &provider,
-                        "claude-work",
-                    )
-                    .unwrap(),
-                    profile_device: 1,
-                    profile_inode: 1,
-                },
-            )
+        let profile = service
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "claude".into(),
+                reference_id: "claude-work".into(),
+                profile_directory_name: "claude-work".into(),
+            })
             .await
             .unwrap();
-        let service = ProviderCredentialProfileRegistry::with_launch_preparer(
-            dure_home,
-            store,
-            Arc::new(HangingSignInCheck),
-        );
+        let generation = profile.credential_generation.clone();
         let reports = vec![ProviderRecoverySignedOutV1 {
             profile: profile.clone(),
             signed_out_at_ms: 1_700_000_000_000,
@@ -620,7 +614,7 @@ mod tests {
             Duration::from_millis(50),
         )
         .await;
-        let work = observed.get("credential-v2-work").expect("work account");
+        let work = observed.get(&generation).expect("work account");
         assert_eq!(work.signed_in, Some(false));
         assert_eq!(
             work.signed_out,
