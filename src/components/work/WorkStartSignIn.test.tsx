@@ -101,7 +101,7 @@ it("opens one separate terminal beside the conversation on the Run's host and ne
 	expect(terminal.closest("aside")).not.toBeNull();
 	expect(terminal.closest("section")).toBeNull();
 	expect(calls.remote).toHaveBeenCalledExactlyOnceWith({
-		hostId: host.id, ownerId: expect.any(String), commandLine: providerDefaultRemoteLoginCmd("codex"),
+		hostId: host.id, ownerId: expect.any(String), commandLine: `${providerDefaultRemoteLoginCmd("codex")} && exit`,
 	});
 	expect(calls.local).not.toHaveBeenCalled();
 	act(() => calls.exit(0));

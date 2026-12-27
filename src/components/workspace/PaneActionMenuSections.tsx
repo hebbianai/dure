@@ -43,6 +43,7 @@ import {
   setAgentNotificationsMuted,
 } from "@/lib/agents/agentNotificationMute";
 import { forkAgent } from "@/lib/agents/fork";
+import { serverSignInNeeded } from "@/lib/agents/serverSignIn";
 import { providerForkInheritsConversation } from "@/lib/agents/providerForkCapability";
 import type { FileTarget } from "@/lib/files/fileTarget";
 import { t } from "@/lib/i18n";
@@ -533,7 +534,9 @@ export function buildPaneActionMenuSections({
                 .then((forked) => openAgentPanel(desktopId, forked))
                 .catch((error) =>
                   messageDialog(
-                    t("workspace.paneMenu.forkFailed", { error: String(error) }),
+                    t("workspace.paneMenu.forkFailed", {
+                      error: serverSignInNeeded(error) ?? String(error),
+                    }),
                     { kind: "error" },
                   ),
                 );
