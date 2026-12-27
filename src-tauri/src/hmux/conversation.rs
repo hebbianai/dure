@@ -5,10 +5,11 @@ use super::{
     SessionSummary,
 };
 use hmux_client::{
-    recovery_journal::managed_create_ledger, PermissionMode, ProviderConversationIdentitySeed,
+    recovery_journal::managed_create_ledger, ManagedRehostSourceRecipe, PermissionMode,
+    ProviderConversationIdentitySeed,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -104,7 +105,7 @@ impl HmuxManager {
         super::validate_identifier("workspace id", &request.workspace_id)?;
         super::validate_identifier("provider id", &request.provider_id)?;
         super::validate_identifier("conversation id", &request.conversation_id)?;
-        let expected_cwd = fs::canonicalize(&request.cwd).map_err(|_| {
+        let expected_cwd = dunce::canonicalize(&request.cwd).map_err(|_| {
             "existing_managed_writer_cwd_unavailable: provider cwd is missing".to_string()
         })?;
         let catalog = product_catalog().map_err(|error| error.to_string())?;
@@ -134,8 +135,7 @@ impl HmuxManager {
             "existing_managed_writer_unverified: create receipt is unavailable".to_string()
         })?;
         let fence = receipt.generation_fence().ok_or_else(|| {
-            "existing_managed_writer_unverified: create generation fence is unavailable"
-                .to_string()
+            "existing_managed_writer_unverified: create generation fence is unavailable".to_string()
         })?;
         if receipt.provider_id() != request.provider_id
             || receipt.permission_mode() != request.permission_mode
@@ -157,34 +157,14 @@ impl HmuxManager {
             &request.workspace_id,
             &request.session_id,
         )?;
-        let credential_id = match recipe {
-            Some(recipe) => {
-                let credential_id = recipe.rehost().launch_reference().map(str::to_string);
-                if recipe.provider_id() != request.provider_id
-                    || recipe.permission_mode() != request.permission_mode
-                    || recipe.provider_cwd() != expected_cwd
-                    || credential_id != request.credential_id
-                {
-                    return Err(
-                        "existing_managed_writer_mismatch: launch identity changed".to_string(),
-                    );
-                }
-                credential_id
-            }
-            None if request.credential_id.is_none() => None,
-            None => {
-                return Err(
-                    "existing_managed_writer_unverified: credential launch identity is unavailable"
-                        .to_string(),
-                );
-            }
-        };
+        let (credential_id, inspected_cwd) =
+            verified_existing_writer_recipe(recipe, &expected_cwd, &request)?;
         let identity = self.inspect_managed_conversation_identity(
             app,
             request.session_id.clone(),
             request.workspace_id.clone(),
             request.provider_id.clone(),
-            request.cwd,
+            inspected_cwd.to_string_lossy().into_owned(),
         )?;
         if identity.conversation_id != request.conversation_id {
             return Err(
@@ -244,16 +224,13 @@ impl HmuxManager {
                     .to_string(),
             );
         }
-        let observer = LocalSessionObserver::connect(
-            &catalog,
-            &selector,
-            ObserverAttachOptions::default(),
-        )
-        .map_err(|error| {
-            format!(
+        let observer =
+            LocalSessionObserver::connect(&catalog, &selector, ObserverAttachOptions::default())
+                .map_err(|error| {
+                    format!(
                 "conversation_identity_source_unavailable: attach managed Host failed: {error}"
             )
-        })?;
+                })?;
         let projected_conversation_id = {
             let attachment = observer.attachment();
             if !descriptor.same_generation(&attachment.session) {
@@ -299,11 +276,7 @@ impl HmuxManager {
             );
         }
         if inspected_from_provider {
-            self.report_managed_provider_conversation_identity(
-                app,
-                &descriptor,
-                &conversation_id,
-            )?;
+            self.report_managed_provider_conversation_identity(app, &descriptor, &conversation_id)?;
         }
         crate::session_credentials::observe_managed_conversation(&descriptor, &conversation_id)?;
         Ok(ManagedConversationIdentity {
@@ -312,6 +285,41 @@ impl HmuxManager {
             provider_id,
             conversation_id,
         })
+    }
+}
+
+/// Validates the ledger launch recipe for an existing managed writer and
+/// returns its credential reference and verified launch directory. Accepts a
+/// recorded directory equal to `expected_cwd` or inside it within the same
+/// checkout so a Claude conversation resumed in a subfolder is still
+/// recognized by its registered checkout root without admitting another
+/// checkout (#2062).
+fn verified_existing_writer_recipe(
+    recipe: Option<ManagedRehostSourceRecipe>,
+    expected_cwd: &Path,
+    request: &ExistingManagedWriterRequest,
+) -> Result<(Option<String>, PathBuf), String> {
+    match recipe {
+        Some(recipe) => {
+            let credential_id = recipe.rehost().launch_reference().map(str::to_string);
+            let Some(provider_cwd) =
+                dure_git_checkout::same_checkout_directory(expected_cwd, recipe.provider_cwd())
+            else {
+                return Err("existing_managed_writer_mismatch: launch identity changed".to_string());
+            };
+            if recipe.provider_id() != request.provider_id
+                || recipe.permission_mode() != request.permission_mode
+                || credential_id != request.credential_id
+            {
+                return Err("existing_managed_writer_mismatch: launch identity changed".to_string());
+            }
+            Ok((credential_id, provider_cwd))
+        }
+        None if request.credential_id.is_none() => Ok((None, expected_cwd.to_path_buf())),
+        None => Err(
+            "existing_managed_writer_unverified: credential launch identity is unavailable"
+                .to_string(),
+        ),
     }
 }
 
@@ -347,22 +355,21 @@ mod tests {
     use hmux_client::recovery_journal::managed_create_ledger::{
         reserve_with_rehost_recipe_and_conversation, ManagedCreateLedgerState,
     };
-    #[cfg(unix)]
-    use hmux_client::{
-        ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, PermissionMode,
-        ProviderConversationIdentitySeed,
-    };
     use hmux_client::{
         EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion,
         ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
         SessionDescriptor, SessionLifecycle, VersionRange,
+    };
+    #[cfg(unix)]
+    use hmux_client::{
+        ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, PermissionMode,
+        ProviderConversationIdentitySeed,
     };
 
     #[cfg(unix)]
     #[test]
     fn names_the_running_session_that_holds_a_conversation() {
         use std::os::unix::fs::PermissionsExt as _;
-
 
         let root = tempfile::tempdir().unwrap();
         // No ledger was ever written here, and asking writes none.
@@ -516,8 +523,97 @@ mod tests {
         let mut mismatched = projection();
         mismatched.host_instance_id = "host-successor".into();
         assert!(
-            validate_projected_conversation_identity(&descriptor(), "codex", &mismatched)
-                .is_err()
+            validate_projected_conversation_identity(&descriptor(), "codex", &mismatched).is_err()
         );
+    }
+
+    #[test]
+    fn existing_writer_recipe_accepts_same_checkout_subfolder_and_rejects_other_checkouts() {
+        use super::{verified_existing_writer_recipe, ExistingManagedWriterRequest};
+        use hmux_client::{
+            ManagedCreateRequest, ManagedRehostRecipe, ManagedRehostSourceRecipe, PermissionMode,
+        };
+        use std::fs;
+        use std::path::Path;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap().join("repo");
+        let app = root.join("packages/app");
+        let worktree = root.join(".worktrees/other/packages/app");
+        let nested_repo = root.join("vendor/subrepo/src");
+        let outside = dunce::canonicalize(temp.path()).unwrap().join("other");
+        fs::create_dir_all(&app).unwrap();
+        fs::create_dir_all(&worktree).unwrap();
+        fs::create_dir_all(&nested_repo).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(root.join(".worktrees/other/.git"), "gitdir: elsewhere\n").unwrap();
+        fs::create_dir(root.join("vendor/subrepo/.git")).unwrap();
+
+        let recipe_in = |cwd: &Path| {
+            let create = ManagedCreateRequest::new(
+                "create-1",
+                "session-1",
+                "workspace-1",
+                "claude",
+                PermissionMode::Default,
+                cwd,
+                vec!["claude".into(), "--resume".into(), "conv-1".into()],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_managed_rehost_recipe(
+                ManagedRehostRecipe::new(
+                    vec!["claude".into(), "--resume".into(), "conv-1".into()],
+                    Some("work".into()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            ManagedRehostSourceRecipe::from_create_request(&create).unwrap()
+        };
+        let request = ExistingManagedWriterRequest {
+            session_id: "session-1".into(),
+            workspace_id: "workspace-1".into(),
+            provider_id: "claude".into(),
+            conversation_id: "conv-1".into(),
+            cwd: root.to_string_lossy().into_owned(),
+            permission_mode: PermissionMode::Default,
+            credential_id: Some("work".into()),
+        };
+
+        assert_eq!(
+            verified_existing_writer_recipe(Some(recipe_in(&root)), &root, &request),
+            Ok((Some("work".into()), root.clone()))
+        );
+        assert_eq!(
+            verified_existing_writer_recipe(Some(recipe_in(&app)), &root, &request),
+            Ok((Some("work".into()), app.clone()))
+        );
+
+        for rejected in [&worktree, &nested_repo, &outside] {
+            let err = verified_existing_writer_recipe(Some(recipe_in(rejected)), &root, &request)
+                .unwrap_err();
+            assert!(
+                err.starts_with("existing_managed_writer_mismatch:"),
+                "{}: {err}",
+                rejected.display()
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let link_inside = root.join("packages/link-app");
+            std::os::unix::fs::symlink(&app, &link_inside).unwrap();
+            let err =
+                verified_existing_writer_recipe(Some(recipe_in(&link_inside)), &root, &request)
+                    .unwrap_err();
+            assert!(err.starts_with("existing_managed_writer_mismatch:"));
+        }
+
+        fs::remove_dir(&app).unwrap();
+        let err =
+            verified_existing_writer_recipe(Some(recipe_in(&app)), &root, &request).unwrap_err();
+        assert!(err.starts_with("existing_managed_writer_mismatch:"));
     }
 }

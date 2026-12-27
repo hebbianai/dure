@@ -1034,43 +1034,52 @@ pub(super) async fn load_or_admit_with_activation(
     if in_place {
         return commit_in_place(state, &intent, at_rest.mark()).await;
     }
+    let start_folder = match runtime_workspace(state, &intent.source).await {
+        Ok((_, root)) => crate::conversation_folder::for_restart(state, &intent, &root).await,
+        Err(_) => None,
+    };
     if let Some(current) = replacing {
-        return replacement::supersede(state, &current, intent, prepared, at_rest.mark()).await;
+        return replacement::supersede(
+            state,
+            &current,
+            intent,
+            prepared,
+            at_rest.mark(),
+            start_folder.as_deref(),
+        )
+        .await;
     }
-    let admitted = match activation {
+    let (deferred, ends_at_rest, failure) = match activation {
         TargetActivation::Immediate | TargetActivation::Recovery | TargetActivation::AtRest => {
-            match at_rest.mark() {
-                Some(end) => {
-                    dure_app::AgentRuntimeAtRestStore::admit_agent_runtime_transition_ending_at_rest(
-                        &*state.store,
-                        &intent,
-                        end,
-                    )
-                    .await
-                }
-                None => state.store.admit_agent_runtime_transition(&intent).await,
-            }
+            (None, at_rest.mark(), None)
         }
-        TargetActivation::Deferred => {
-            state
-                .store
-                .admit_agent_rest(&intent, rests_after_failure)
-                .await
-        }
-        TargetActivation::OnNextStart => {
-            state
-                .store
-                .admit_deferred_agent_runtime_transition(&intent)
-                .await
-        }
-        TargetActivation::WakeAfterStop { .. } | TargetActivation::WakeEnded => {
-            state
-                .store
-                .admit_agent_runtime_transition_waking_after_stop(&intent)
-                .await
-        }
-    }
-    .map_err(store_error)?;
+        TargetActivation::Deferred => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting),
+            None,
+            rests_after_failure,
+        ),
+        TargetActivation::OnNextStart => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting),
+            None,
+            None,
+        ),
+        TargetActivation::WakeAfterStop { .. } | TargetActivation::WakeEnded => (
+            Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+            None,
+            None,
+        ),
+    };
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition_with_start_folder(
+            &intent,
+            deferred,
+            ends_at_rest,
+            failure,
+            start_folder.as_deref(),
+        )
+        .await
+        .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted), prepared))
 }
 

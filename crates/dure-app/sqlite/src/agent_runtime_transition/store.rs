@@ -64,7 +64,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         intent: &'a dure_app::AgentRuntimeTransitionIntentV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionRecordV1> {
         Box::pin(agent_runtime_transition::admit(
-            &self.pool, intent, None, None, None,
+            &self.pool, intent, None, None, None, None,
         ))
     }
 
@@ -88,6 +88,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
             Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting),
             None,
             failure,
+            None,
         ))
     }
 
@@ -99,6 +100,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
             &self.pool,
             intent,
             Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop),
+            None,
             None,
             None,
         ))
@@ -125,7 +127,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         request: &'a dure_app::AgentRuntimeTransitionSupersedeRequestV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionEffectAuthorizationV1> {
         Box::pin(agent_runtime_transition::supersede(
-            &self.pool, request, None,
+            &self.pool, request, None, None,
         ))
     }
 

@@ -22,7 +22,8 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * holds is refused there and that session is never stopped. The terminal
  * surface is pinned because only the Hmux create takes that reservation.
  * It runs in the project's root folder, or in the existing linked worktree
- * rooted at `worktreePath`: the folder the conversation started in. Like a
+ * rooted at `worktreePath`; the backend starts a Claude conversation in the
+ * subfolder of it that Claude recorded as its start, frozen at preview. Like a
  * `dure run`, the started Agent is registered with the local app, which then
  * lists it, and the app's record of an earlier Agent on the same conversation
  * points to it. `agentLookup` says why it is a new Agent: `none` has the
@@ -65,6 +66,7 @@ export async function collectRunConversationResume({
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
     idempotencyKey: requestId, includePresentationProject: appAdoptsBackgroundRuns(descriptor, backend.profile),
+    includeStartFolder: providerId === "claude",
   });
   if (preview.kind === "dure.agent_spawn.error" || !preview.receipt) {
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });
@@ -104,6 +106,7 @@ export async function collectRunConversationResume({
   const prepared = {
     ...base, ok: true, state: "preview", agentId: planned.plan.agentId, operationId: planned.operationId,
     projectId: resolvedProject, worktreePath: resolvedWorktree, account: resolvedAccount,
+    ...(preview.startFolder ? { startFolder: preview.startFolder } : {}),
     ...(unrecorded?.others ? { notChecked: unrecorded.others } : {}),
     continuation: {
       requestId,
@@ -194,8 +197,10 @@ export function formatRunConversationResume(report) {
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
       ...(report.notice ? [report.notice] : []),
-      `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
-        ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
+      `Apply starts a new terminal Agent on this conversation in ${report.startFolder
+        ? report.startFolder
+        : report.worktreePath
+          ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
     ...(report.sessionId ? [`Session: ${show(report.sessionId)}`,

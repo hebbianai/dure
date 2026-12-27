@@ -492,6 +492,9 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
         provider_executable: String,
         provider_arguments: Vec<String>,
         provider_resume_arguments: Option<Vec<String>>,
+        /// The subfolder inside the workspace recorded at preview, for a
+        /// Claude conversation that started there. None starts at the root.
+        start_folder: Option<String>,
         prompt_target: AgentProviderPromptTargetV1,
         /// The launch's first-run prompts, from its provider launch plan.
         first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
@@ -952,6 +955,7 @@ async fn execute_prepared_stage(
                 provider_executable,
                 provider_arguments,
                 provider_resume_arguments,
+                start_folder,
                 prompt_target,
                 first_run_prompts,
                 launcher,
@@ -963,6 +967,7 @@ async fn execute_prepared_stage(
             };
             let workspace_root = workspace_root
                 .ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
+            let working_directory = start_folder.as_deref().unwrap_or(workspace_root);
             let (session_id, runtime) = native_launch(&receipt.plan)?;
             let initial_prompt = body
                 .prompt
@@ -990,7 +995,7 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 ),
                 initial_prompt,
-                working_directory: workspace_root.into(),
+                working_directory: working_directory.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
                 unattended: execution.unattended,
@@ -1014,7 +1019,7 @@ async fn execute_prepared_stage(
                 attempt,
                 body,
                 execution,
-                workspace_root,
+                working_directory,
             )
             .await?
             {
@@ -1149,6 +1154,7 @@ async fn execute_prepared_stage(
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
             let AgentSpawnLaunchExecution::NativeCli {
+                start_folder,
                 prompt_target,
                 first_run_prompts,
                 launcher,
@@ -1173,14 +1179,14 @@ async fn execute_prepared_stage(
                 let host_holds_it = *prompt_target == AgentProviderPromptTargetV1::ProviderEvent;
                 // Only a positive reading counts: an unreadable answer keeps
                 // the prompt out of the dialog.
-                let gate_answered =
-                    match (gate.launch_prompt_carried || host_holds_it, workspace_root) {
-                        (false, Some(root)) => {
-                            startup_gate_answered(*provider_state_preparer, &receipt, gate, root)
-                                .await
-                        }
-                        _ => false,
-                    };
+                let started_in = start_folder.as_deref().or(workspace_root);
+                let gate_answered = match (gate.launch_prompt_carried || host_holds_it, started_in)
+                {
+                    (false, Some(root)) => {
+                        startup_gate_answered(*provider_state_preparer, &receipt, gate, root).await
+                    }
+                    _ => false,
+                };
                 if let Some(prompt) = prompt_stopped_at_gate(gate, host_holds_it, gate_answered) {
                     return prompt_behind_startup_gate(store, &receipt, attempt, gate, prompt)
                         .await;

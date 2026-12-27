@@ -445,3 +445,7 @@ WHERE schedule_id = 'schedules.schedule_id';
 INSERT INTO agents_following_checks (agent_id) VALUES ('agents.agent_id');
 INSERT INTO pull_request_deliveries (url, head_commit, agent_id, state, attempt, input_id)
 VALUES ('https://github.com/example/app/pull/12', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'agents.agent_id', 'told', 1, 'pr-checks-235a003d50260fb65ac10a6f371948ab');
+
+-- step 108 -> 109
+UPDATE agent_spawn_events SET start_folder = '/workspace/project/packages/app';
+UPDATE agent_runtime_transitions SET start_folder = '/workspace/project/packages/app';

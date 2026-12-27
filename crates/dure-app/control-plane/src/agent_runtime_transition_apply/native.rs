@@ -1338,7 +1338,16 @@ async fn target_launch(
             std::path::PathBuf::from(&movement.target_workspace.root_path),
         )
     } else {
-        wake_workspace(state, transition, source).await?
+        let (workspace_id, root) = wake_workspace(state, transition, source).await?;
+        let folder = state
+            .store
+            .agent_runtime_transition_start_folder(&transition.intent.operation_id)
+            .await
+            .map_err(|error| TargetStartFailure::retryable(store_error(error)))?;
+        (
+            workspace_id,
+            folder.map(std::path::PathBuf::from).unwrap_or(root),
+        )
     };
     let working_directory = workspace
         .to_str()

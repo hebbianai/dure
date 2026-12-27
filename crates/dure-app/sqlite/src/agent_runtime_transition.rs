@@ -31,6 +31,12 @@ pub(crate) use deferred::ensure_target_activation_on;
 mod store;
 pub(crate) use request_replay::resume;
 
+/// The subfolder inside a checkout that a resumed Claude terminal transition
+/// starts its target in (#2062). Frozen once at transition admission so every
+/// retry sends the exact same Hmux create request.
+pub(crate) const ADD_START_FOLDER: &str =
+    "ALTER TABLE agent_runtime_transitions ADD COLUMN start_folder TEXT";
+
 /// Launchers publish the initial selection after the provider started, beside
 /// its binding, so it waits out a held write lock on the same schedule.
 pub(crate) async fn initialize_selection(
@@ -407,6 +413,7 @@ pub(crate) async fn supersede(
     pool: &SqlitePool,
     request: &AgentRuntimeTransitionSupersedeRequestV1,
     ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+    start_folder: Option<&str>,
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
     request.validate()?;
     let mut connection = pool
@@ -461,7 +468,7 @@ pub(crate) async fn supersede(
             });
         }
         update_transition(&mut connection, &current, &superseded).await?;
-        insert_transition(&mut connection, &successor).await?;
+        insert_transition(&mut connection, &successor, start_folder).await?;
         Ok(AgentRuntimeTransitionEffectAuthorizationV1::Authorized(
             successor,
         ))
@@ -786,9 +793,11 @@ fn replay_admission(
 async fn insert_transition(
     connection: &mut SqliteConnection,
     record: &AgentRuntimeTransitionRecordV1,
+    start_folder: Option<&str>,
 ) -> Result<(), DomainStoreErrorV1> {
     let record_json = serde_json::to_string(record)
         .map_err(|error| serialization("agent runtime transition", error))?;
+    let start_folder = start_folder.filter(|folder| !folder.is_empty());
     sqlx::query(
         r#"
         INSERT INTO agent_runtime_transitions (
@@ -799,8 +808,9 @@ async fn insert_transition(
             journal_revision,
             record_json,
             created_at_ms,
-            updated_at_ms
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            updated_at_ms,
+            start_folder
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         "#,
     )
     .bind(record.intent.operation_id.as_str())
@@ -811,10 +821,29 @@ async fn insert_transition(
     .bind(record_json)
     .bind(record.created_at_ms)
     .bind(record.updated_at_ms)
+    .bind(start_folder)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("admit_agent_runtime_transition", error))?;
     Ok(())
+}
+
+/// The subfolder inside a checkout recorded at admission for transition
+/// `operation_id`, or `None` when the target starts at its workspace root or
+/// predates this field.
+pub(crate) async fn start_folder(
+    pool: &SqlitePool,
+    operation_id: &OperationIdV1,
+) -> Result<Option<String>, DomainStoreErrorV1> {
+    let folder: Option<String> = sqlx::query_scalar(
+        "SELECT start_folder FROM agent_runtime_transitions WHERE operation_id = ?1",
+    )
+    .bind(operation_id.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_runtime_transition_start_folder", error))?
+    .flatten();
+    Ok(folder.filter(|folder| !folder.is_empty()))
 }
 
 pub(crate) async fn supersede_for_native_rehost_on(

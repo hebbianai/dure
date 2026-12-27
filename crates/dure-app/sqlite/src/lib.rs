@@ -367,6 +367,15 @@ impl SqliteDomainStore {
         agent_spawn::launch_features(&self.pool, operation_id).await
     }
 
+    /// The subfolder inside a checkout recorded at preview for Run
+    /// `operation_id`, or `None` when it starts at the workspace root.
+    pub async fn agent_spawn_start_folder(
+        &self,
+        operation_id: &OperationIdV1,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        agent_spawn::start_folder(&self.pool, operation_id).await
+    }
+
     pub async fn append_agent_spawn_plan_resolving_provider_defaults<F>(
         &self,
         draft: AgentSpawnPlanIntentDraftV1,
@@ -377,14 +386,77 @@ impl SqliteDomainStore {
     where
         F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
     {
+        self.append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
+            draft,
+            event_id,
+            recorded_at_ms,
+            None,
+            admit,
+        )
+        .await
+    }
+
+    pub async fn append_agent_spawn_plan_resolving_provider_defaults_with_start_folder<F>(
+        &self,
+        draft: AgentSpawnPlanIntentDraftV1,
+        event_id: OperationEventIdV1,
+        recorded_at_ms: i64,
+        start_folder: Option<&str>,
+        admit: F,
+    ) -> Result<AgentSpawnJournalReceiptV1, DomainStoreErrorV1>
+    where
+        F: FnOnce(AgentSpawnPlanV1) -> Result<AgentSpawnPlanV1, DomainStoreErrorV1>,
+    {
         agent_spawn::append_planned_resolving_provider_defaults(
             self,
             draft,
             event_id,
             recorded_at_ms,
+            start_folder,
             admit,
         )
         .await
+    }
+
+    /// The subfolder inside a checkout recorded at admission for transition
+    /// `operation_id`, or `None` when it starts at the workspace root.
+    pub async fn agent_runtime_transition_start_folder(
+        &self,
+        operation_id: &OperationIdV1,
+    ) -> Result<Option<String>, DomainStoreErrorV1> {
+        agent_runtime_transition::start_folder(&self.pool, operation_id).await
+    }
+
+    /// Admits a runtime transition with its frozen `start_folder` in one
+    /// transaction.
+    pub async fn admit_agent_runtime_transition_with_start_folder(
+        &self,
+        intent: &dure_app::AgentRuntimeTransitionIntentV1,
+        deferred: Option<dure_app::AgentRuntimeDeferredTargetV1>,
+        ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+        rests_after_failure: Option<dure_app::AgentRestAfterFailureV1>,
+        start_folder: Option<&str>,
+    ) -> Result<dure_app::AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
+        agent_runtime_transition::admit(
+            &self.pool,
+            intent,
+            deferred,
+            ends_at_rest,
+            rests_after_failure,
+            start_folder,
+        )
+        .await
+    }
+
+    /// Supersedes a runtime transition with the successor's frozen
+    /// `start_folder` in one transaction.
+    pub async fn supersede_agent_runtime_transition_with_start_folder(
+        &self,
+        request: &dure_app::AgentRuntimeTransitionSupersedeRequestV1,
+        ends_at_rest: Option<&dure_app::AgentRuntimeAtRestEndV1>,
+        start_folder: Option<&str>,
+    ) -> Result<dure_app::AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
+        agent_runtime_transition::supersede(&self.pool, request, ends_at_rest, start_folder).await
     }
 
     pub async fn expire_dispatch_deadlines(

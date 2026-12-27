@@ -503,6 +503,7 @@ impl AgentRuntimeAtRestStore for SqliteDomainStore {
             None,
             Some(end),
             None,
+            None,
         ))
     }
 
@@ -527,6 +528,7 @@ impl AgentRuntimeAtRestStore for SqliteDomainStore {
             &self.pool,
             request,
             Some(end),
+            None,
         ))
     }
 }

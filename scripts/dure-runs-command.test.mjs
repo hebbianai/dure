@@ -6112,6 +6112,39 @@ describe("Resume from a provider conversation ID", () => {
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
+  it("names the frozen subfolder in preview when the backend supports agent_spawn.start_folder.v1", async () => {
+    const f = conversationFixture();
+    f.backend.profile.expected.capabilities.push("agent_spawn.start_folder.v1");
+    const baseRequest = f.requestBackend.getMockImplementation();
+    const subfolder = "/work/dure/packages/app";
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      const answered = await baseRequest(profile, request);
+      if (request.operation === "agent_spawn.preview" && request.body.includeStartFolder) {
+        answered.result.startFolder = subfolder;
+      }
+      return answered;
+    });
+    const report = await collectRunsCommand(f);
+    expect(report.ok).toBe(true);
+    expect(report.conversationResume.startFolder).toBe(subfolder);
+    expect(f.requestBackend.mock.calls[0][1].body.includeStartFolder).toBe(true);
+    expect(f.requestBackend.mock.calls[0][1].requiredCapabilities).toContain("agent_spawn.start_folder.v1");
+    expect(formatRunsCommand(report)).toContain(`on this conversation in ${subfolder}, with account default.`);
+
+    // When the backend resolves no subfolder (startFolder: null), preview names the root.
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      const answered = await baseRequest(profile, request);
+      if (request.operation === "agent_spawn.preview" && request.body.includeStartFolder) {
+        answered.result.startFolder = null;
+      }
+      return answered;
+    });
+    const atRoot = await collectRunsCommand(f);
+    expect(atRoot.ok).toBe(true);
+    expect(atRoot.conversationResume.startFolder).toBeUndefined();
+    expect(formatRunsCommand(atRoot)).toContain("on this conversation in the project's root folder, with account default.");
+  });
+
   /** The same on a backend that names the Agents that have a conversation.
    * `unrecorded` are the Agents of the folder it starts in whose conversation
    * the backend never recorded, by what Hmux says of their session: its health

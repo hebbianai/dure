@@ -169,6 +169,7 @@ struct PreviewInput<'a> {
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
     nonce: Option<&'a str>,
+    start_folder: Option<&'a str>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -221,6 +222,30 @@ pub(crate) async fn preview(
     request: AgentSpawnPreviewIntentV1,
     recorded_at_ms: i64,
 ) -> Result<AgentSpawnJournalReceiptV1, String> {
+    preview_with_start_folder(
+        store,
+        agent_providers,
+        backend_id,
+        backend_generation,
+        project,
+        request,
+        recorded_at_ms,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn preview_with_start_folder(
+    store: &SqliteDomainStore,
+    agent_providers: &AgentProviderRegistry,
+    backend_id: &str,
+    backend_generation: &str,
+    project: ProjectProjection,
+    request: AgentSpawnPreviewIntentV1,
+    recorded_at_ms: i64,
+    start_folder: Option<&str>,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
     preview_inner(
         store,
         agent_providers,
@@ -232,6 +257,7 @@ pub(crate) async fn preview(
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
             nonce: None,
+            start_folder,
         },
     )
     .await
@@ -257,6 +283,7 @@ pub(crate) async fn preview_with_service_resolved_base(
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
             nonce: None,
+            start_folder: None,
         },
     )
     .await
@@ -289,6 +316,7 @@ pub(crate) async fn preview_for_start(
             } else {
                 WorktreeBaseReconciliation::Exact
             },
+            start_folder: None,
         },
     )
     .await
@@ -307,6 +335,7 @@ async fn preview_inner(
         worktree_base_reconciliation,
         recorded_at_ms,
         nonce,
+        start_folder,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -366,10 +395,11 @@ async fn preview_inner(
     // rejection the store reports carries only the static spawn code.
     let mut provider_failure = None;
     let appended = store
-        .append_agent_spawn_plan_resolving_provider_defaults(
+        .append_agent_spawn_plan_resolving_provider_defaults_with_start_folder(
             draft,
             event_id,
             recorded_at_ms,
+            start_folder,
             |plan| {
                 if matches!(plan.launch, AgentSpawnLaunchPlanV1::StructuredProtocol) {
                     return Ok(plan);
