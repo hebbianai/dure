@@ -212,6 +212,8 @@ export const ko: Record<string, string> = {
   "account.unnamed": "이름 없는 로그인 · {id}",
   "account.summaryPending": "{current} → 대기 상태가 되면 {next}",
   "account.pendingDetail": "대기 상태가 되면 전환 · {usage}",
+  "account.pendingWhenIdle": "대기 상태가 되면 전환",
+  "account.signedOut.switchHint": "{status} 컴퓨터에서 로그인하세요.",
   "account.usage.fiveHour": "5시간 한도 {percent}% 사용",
   "account.usage.weekly": "주간 한도 {percent}% 사용",
   "account.usage.withReset": "{usage} · {reset} 후 초기화",

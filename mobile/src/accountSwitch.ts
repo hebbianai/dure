@@ -117,6 +117,17 @@ export function signedOutText(
   });
 }
 
+/** Signed-out detail for an account under "Switch to", ending with guidance to sign in on the computer. */
+export function signedOutSwitchText(
+  signedOut: SessionAccountSignedOut | null | undefined,
+  provider?: string | null,
+  nowMs?: number,
+): string {
+  const base = signedOutText(signedOut, provider, nowMs);
+  const status = /[.。!?]$/.test(base) ? base : `${base}.`;
+  return t("account.signedOut.switchHint", { status });
+}
+
 /** "92% of the 5-hour limit used · resets in 1h 20m". */
 export function usageText(usage: SessionAccountUsage | null | undefined): string | undefined {
   if (!usage) return undefined;

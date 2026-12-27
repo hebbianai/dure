@@ -210,6 +210,8 @@ export const en: Record<string, string> = {
   "account.unnamed": "Unnamed login · {id}",
   "account.summaryPending": "{current} → {next} when idle",
   "account.pendingDetail": "Switches when idle · {usage}",
+  "account.pendingWhenIdle": "Switches when idle",
+  "account.signedOut.switchHint": "{status} Sign in on the computer.",
   "account.usage.fiveHour": "{percent}% of the 5-hour limit used",
   "account.usage.weekly": "{percent}% of the weekly limit used",
   "account.usage.withReset": "{usage} · resets in {reset}",

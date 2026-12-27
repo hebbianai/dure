@@ -40,7 +40,7 @@ const accounts: SessionAccountChoice[] = state === "signedOut"
 				account_id: "acct-personal",
 				label: "personal",
 				current: false,
-				pending: false,
+				pending: true,
 				usage: { used_percent: 28, window: "five_hour", resets_in: "2h 15m" },
 				agent_ran: true,
 			},
