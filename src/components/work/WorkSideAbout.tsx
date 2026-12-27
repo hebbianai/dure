@@ -1,7 +1,7 @@
-import { CompactionToday } from "@/components/agents/chat/CompactionLine";
+import { CompactionFacts, Fact } from "./WorkSideFacts";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { Clock3 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { WorkAccount } from "@/components/work/WorkAccount";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
@@ -237,7 +237,6 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					<Fact label={t("work.side.about.agent")}>
 						{PROVIDERS[agent.provider].label}
 					</Fact>
-					<CompactionToday profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{launch.facts.model && (
 						<Fact label={t("agents.chat.modelLabel")}>
 							<LaunchFactValue
@@ -297,6 +296,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					{agent.branch && (
 						<Fact label={t("spaces.pane.branch")}>{agent.branch}</Fact>
 					)}
+					<CompactionFacts profile={agentManagerBackendProfileId(agent)} agentId={agent.id} />
 					{worksFor && (
 						<Fact label={t("work.side.about.worksFor")}>{worksFor}</Fact>
 					)}
@@ -587,19 +587,6 @@ function KeptChange({
 			>
 				{t("common.cancel")}
 			</Button>
-		</div>
-	);
-}
-
-/** One fact: its name, and what it is at the row's end. A long one, such as
- * a branch, wraps whole and is never cut. */
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-	return (
-		<div className="flex min-h-8 items-center justify-between gap-6 py-1">
-			<dt className="shrink-0 text-muted-foreground">{label}</dt>
-			<dd className="m-0 flex min-w-0 justify-end text-right text-foreground [overflow-wrap:anywhere]">
-				{children}
-			</dd>
 		</div>
 	);
 }

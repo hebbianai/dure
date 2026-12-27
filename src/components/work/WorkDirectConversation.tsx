@@ -867,7 +867,9 @@ function DirectTimeline({
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
 					{reviewAction}
 					{!failedStart && row.agent && (
-						<WorkCompaction key={row.key} profile={profile} agent={row.agent.app} />
+						<div className="px-2 @2xl/chat:px-3">
+							<WorkCompaction key={row.key} profile={profile} agent={row.agent.app} />
+						</div>
 					)}
 					{/* Its start ended with the person's answer: no message reaches it. */}
 					{!failedStart?.folderDeclined && (

@@ -1,5 +1,5 @@
 import type { CompactionV1 } from "@/lib/ipc/dureCompaction";
-import { currentLang, t } from "@/lib/i18n";
+import { currentLang, sentences, t } from "@/lib/i18n";
 import { workedDurationIn } from "@/lib/ui/compactDuration";
 import type { AgentChangeListener } from "./agentChangeWatch";
 
@@ -34,25 +34,23 @@ export function shortCompactCommand(provider?: string) {
 }
 
 export function loadSentence(fact: CompactionV1) {
-	const reason = t(
-		fact.toldAgent ? "agents.compaction.told" : "agents.compaction.load",
-	);
-	if (fact.line === "messages")
-		return t("agents.compaction.messages", {
-			count: fact.messageCount ?? 0,
-			reason,
-		});
-	return t(
-		fact.long ? "agents.compaction.oftenLong" : "agents.compaction.often",
-		{
-			n: fact.compactionCount ?? 0,
-			duration: compactionDuration(fact.figureSeconds),
-			reason,
-		},
-	);
+	const lead =
+		fact.line === "messages"
+			? t("agents.compaction.messages", { count: fact.messageCount ?? 0 })
+			: t(
+					fact.long ? "agents.compaction.oftenLong" : "agents.compaction.often",
+					{
+						n: fact.compactionCount ?? 0,
+						duration: compactionDuration(fact.figureSeconds),
+					},
+				);
+	return fact.toldAgent ? sentences([lead, t("agents.compaction.told")]) : lead;
 }
 
-export function loadSenders(fact: CompactionV1) {
+export function loadSenders(
+	fact: CompactionV1,
+	place: "tooltip" | "about" = "tooltip",
+) {
 	const { senders, messageCount: count } = fact;
 	if (!senders || !count) return;
 	// Older backends included unregistered senders by that literal name.
@@ -93,18 +91,28 @@ export function loadSenders(fact: CompactionV1) {
 	}
 	const [a, b, c] = parts;
 	if (!a) return;
-	const sources =
-		b && c
-			? t("agents.compaction.three", { a, b, c })
-			: b
-				? t("agents.compaction.two", { a, b })
-				: a;
-	if (fact.line === "messages")
-		return t("agents.compaction.sources", { sources });
-	return t(
-		count === 1
-			? "agents.compaction.receivedOnce"
-			: "agents.compaction.received",
-		{ count, sources },
-	);
+	const sources = c
+		? t("agents.compaction.three")
+		: b
+			? t("agents.compaction.two")
+			: "{a}";
+	const template =
+		place === "about"
+			? sources
+			: fact.line === "messages"
+				? t("agents.compaction.sources", { sources })
+				: t(
+						count === 1
+							? "agents.compaction.receivedOnce"
+							: "agents.compaction.received",
+						{ count, sources },
+					);
+
+	// Keep each sender with its count. Split the translation before inserting
+	// names so punctuation or braces in a name are always literal.
+	return template.split(/(\{[abc]\})/).map((part) => {
+		const value =
+			part === "{a}" ? a : part === "{b}" ? b : part === "{c}" ? c : undefined;
+		return value ? { slot: part, text: value } : { text: part };
+	});
 }

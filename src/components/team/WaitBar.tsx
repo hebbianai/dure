@@ -29,7 +29,7 @@ export function WaitBar({
 }) {
 	if (tone === "quiet")
 		return (
-			<div data-slot={slot} className="flex shrink-0 items-start gap-2 px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground @2xl/chat:px-4">
+			<div data-slot={slot} className="flex shrink-0 items-start gap-1 pt-0.5 pr-1 pb-1.5 pl-8.5 text-meta text-muted-foreground @2xl/chat:pl-7.5">
 				{children}
 			</div>
 		);

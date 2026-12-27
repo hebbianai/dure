@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { focusByKeyboard } from "@/test/keyboardFocus";
 import { setLang } from "@/lib/i18n";
 import { WorkCompaction } from "@/components/work/WorkCompaction";
 import { managedAgentFixture } from "@/test/agentFixtures";
@@ -15,10 +16,8 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { ChatComposer } from "./ChatComposer";
-import {
-	CompactionToday,
-	CompactionInMainConversation,
-} from "./CompactionLine";
+import { CompactionFacts } from "@/components/work/WorkSideFacts";
+import { CompactionInMainConversation } from "./CompactionLine";
 import { readCompaction } from "@/lib/ipc/dureCompaction";
 
 vi.mock("@/lib/ipc/dureCompaction", () => ({ readCompaction: vi.fn() }));
@@ -59,7 +58,11 @@ it.each([true, false])(
 				/This agent spent .* of the last 3 hours compacting its conversation instead of working\./,
 			),
 		).toBeTruthy();
-		fireEvent.click(screen.getByText(button));
+		const action = screen.getByText(button);
+		const sentence = screen.getByText(/This agent spent/);
+		expect(sentence.contains(action)).toBe(false);
+		expect(action.parentElement?.classList.contains("flex-col")).toBe(true);
+		fireEvent.click(action);
 		expect(screen.getByRole("dialog").textContent).toContain(
 			"The summary keeps the goal, open work and the files changed, and leaves out the other details of the conversation. The agent can't recall those details afterwards.",
 		);
@@ -90,7 +93,7 @@ it("hides for the episode and leaves the About row", async () => {
 	render(
 		<>
 			<ChatComposer session={session} disabled={false} />
-			<CompactionToday profile="local" agentId="agent-1" />
+			<CompactionFacts profile="local" agentId="agent-1" />
 		</>,
 	);
 	await screen.findByText(button);
@@ -98,9 +101,7 @@ it("hides for the episode and leaves the About row", async () => {
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
 	await waitFor(() => expect(screen.queryByText(button)).toBeNull());
 	expect(readCompaction).toHaveBeenCalledWith("local", "agent-1", "one");
-	expect(
-		screen.getByText(/Compacting today: 6 times · 2 h 10 min/),
-	).toBeTruthy();
+	expect(screen.getByText(/6 times · 2 h 10 min/)).toBeTruthy();
 });
 
 it("has no row for a day with no stops and no action on another provider", async () => {
@@ -115,11 +116,11 @@ it("has no row for a day with no stops and no action on another provider", async
 				session={chatComposerSessionFixture("codex")}
 				disabled={false}
 			/>
-			<CompactionToday profile="local" agentId="agent-1" />
+			<CompactionFacts profile="local" agentId="agent-1" />
 		</>,
 	);
 	await waitFor(() => expect(readCompaction).toHaveBeenCalled());
-	expect(screen.queryByText(/Compacting today/)).toBeNull();
+	expect(screen.queryByText(/Compacted today/)).toBeNull();
 	expect(screen.queryByText(button)).toBeNull();
 });
 
@@ -189,11 +190,11 @@ it("removes yesterday's About row at local midnight", async () => {
 		vi.mocked(readCompaction)
 			.mockResolvedValueOnce(facts)
 			.mockResolvedValue(undefined);
-		render(<CompactionToday profile="remote" agentId="child" />);
+		render(<CompactionFacts profile="remote" agentId="child" />);
 		await act(() => vi.advanceTimersByTimeAsync(0));
-		expect(screen.getByText(/Compacting today/)).toBeTruthy();
+		expect(screen.getByText(/Compacted today/)).toBeTruthy();
 		await act(() => vi.advanceTimersByTimeAsync(5000));
-		expect(screen.queryByText(/Compacting today/)).toBeNull();
+		expect(screen.queryByText(/Compacted today/)).toBeNull();
 		expect(readCompaction).toHaveBeenCalledTimes(2);
 	} finally {
 		vi.useRealTimers();
@@ -209,7 +210,7 @@ it.each([
 		"In that time it got 42 messages: 18 from roadmap-2662, 11 from you and 13 from 2 other agents.",
 	],
 ] as const)(
-	"shows the frequent line and %i senders without an action",
+	"shows %i senders only in the keyboard tooltip of the frequent line",
 	async (n, expected) => {
 		const senders = [
 			{ name: "roadmap-2662", count: 18 },
@@ -233,11 +234,23 @@ it.each([
 				disabled={false}
 			/>,
 		);
-		await screen.findByText(
-			"Compacted 7 times in the last 3 hours, for 1 h 30 min in all. It may have too much to do, so Dure told it.",
+		const line = await screen.findByText(
+			"This agent compacted 7 times in the last 3 hours, 1 h 30 min in all. Dure suggested it hand off part of its work.",
 		);
-		if (expected) expect(screen.getByText(expected)).toBeTruthy();
-		else expect(screen.queryByText(/In that time/)).toBeNull();
+		expect(
+			line.closest('[data-slot="compaction-line"]')?.textContent,
+		).not.toContain("roadmap-2662");
+		expect(line.classList.contains("text-pretty")).toBe(true);
+		expect(screen.queryByRole("tooltip")).toBeNull();
+		if (expected) {
+			expect(line.tabIndex).toBe(0);
+			focusByKeyboard(line);
+			const tip = await screen.findByRole("tooltip");
+			expect(tip.textContent).toBe(expected);
+			expect(tip.querySelector(".inline-block")?.textContent).toBe(
+				"18 from roadmap-2662",
+			);
+		} else expect(line.tabIndex).toBe(-1);
 		expect(screen.queryByText(button)).toBeNull();
 	},
 );
@@ -258,18 +271,74 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 				session={chatComposerSessionFixture("codex")}
 				disabled={false}
 			/>
-			<CompactionToday profile="local" agentId="agent-1" />
+			<CompactionFacts profile="local" agentId="agent-1" />
 		</>,
 	);
-	await screen.findByText(
-		"Got 52 messages in the last 3 hours. It may have too much to do.",
+	const line = await screen.findByText(
+		"This agent got 52 messages in the last 3 hours.",
 	);
-	expect(screen.getByText("52 from you.")).toBeTruthy();
-	expect(screen.getByText("Compacting today: 6 times")).toBeTruthy();
+	expect(line.textContent).not.toContain("Dure");
+	focusByKeyboard(line);
+	expect((await screen.findByRole("tooltip")).textContent).toBe("52 from you.");
+	expect(
+		screen.getByText("Messages, last 3 hours").nextElementSibling?.textContent,
+	).toBe("52");
+	expect(screen.getByText("6 times")).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
 	vi.mocked(readCompaction).mockResolvedValue({ ...facts, showLine: false });
 	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-	await waitFor(() => expect(screen.queryByText(/Got 52/)).toBeNull());
+	await waitFor(() => expect(screen.queryByText(/got 52/)).toBeNull());
+});
+
+it("keeps the rolling message fact when no compaction happened today", async () => {
+	vi.mocked(readCompaction).mockResolvedValue({
+		...facts,
+		showLine: false,
+		todayCount: 0,
+		todaySeconds: 0,
+		messageCount: 2,
+		senders: [{ name: "Billing export", count: 2 }],
+	});
+	render(<CompactionFacts profile="remote" agentId="agent-1" />);
+	expect(
+		(await screen.findByText("Messages, last 3 hours")).nextElementSibling
+			?.textContent,
+	).toBe("2");
+	expect(screen.getByText("2 from Billing export")).toBeTruthy();
+	expect(screen.queryByText("Compacted today")).toBeNull();
+});
+
+it("shows a known zero message count without sender details", async () => {
+	vi.mocked(readCompaction).mockResolvedValue({
+		...facts,
+		messageCount: 0,
+		senders: [],
+	});
+	render(<CompactionFacts profile="remote" agentId="agent-1" />);
+	const row = (await screen.findByText("Messages, last 3 hours")).parentElement;
+	expect(row?.querySelector("dd")?.textContent).toBe("0");
+	expect(row?.querySelectorAll("dd")).toHaveLength(1);
+});
+
+it("refreshes the message count at the next window boundary even when hidden", async () => {
+	vi.useFakeTimers();
+	try {
+		vi.mocked(readCompaction)
+			.mockResolvedValueOnce({
+				...facts,
+				showLine: false,
+				messageCount: 52,
+				untilMs: Date.now() + 3000,
+			})
+			.mockResolvedValue({ ...facts, showLine: false, messageCount: 51 });
+		render(<CompactionFacts profile="remote" agentId="agent-1" />);
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(screen.getByText("52")).toBeTruthy();
+		await act(() => vi.advanceTimersByTimeAsync(3000));
+		expect(screen.getByText("51")).toBeTruthy();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it("drops a waiting command if the terminal was replaced", async () => {

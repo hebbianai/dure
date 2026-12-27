@@ -1,7 +1,13 @@
 import { afterEach, expect, it } from "vitest";
 import { ensureLangLoaded, setLang } from "@/lib/i18n";
 import { LANGUAGES } from "@/locales/languages";
-import { loadSentence, loadSenders } from "./compaction";
+import { loadSentence, loadSenders as senderParts } from "./compaction";
+
+function loadSenders(fact: Parameters<typeof senderParts>[0]) {
+	return senderParts(fact)
+		?.map(({ text }) => text)
+		.join("");
+}
 
 const fact = {
 	episode: "one",
@@ -26,31 +32,74 @@ const fact = {
 
 afterEach(() => setLang("en"));
 
-it.each(LANGUAGES)("fills the two lines in $id", async ({ id }) => {
-	await ensureLangLoaded(id);
-	setLang(id);
-	const messages = { ...fact, line: "messages", toldAgent: true } as const;
-	for (const value of [fact, messages]) {
-		const line = loadSentence(value);
-		const sources = loadSenders(value);
-		expect(line).not.toMatch(/agents\.compaction|[{}]/);
-		expect(sources).not.toMatch(/agents\.compaction|[{}]|agent-\d/);
-		expect(sources).toContain("roadmap-2662");
-		expect(sources).toContain("13");
-		expect(line.includes("Dure")).toBe(value === messages);
-	}
-	if (id === "ko") {
-		expect(loadSentence(fact)).toBe(
-			"최근 3시간 동안 7번 압축했습니다. 할 일이 너무 많을 수 있습니다.",
-		);
-		expect(loadSentence(messages)).toBe(
-			"최근 3시간 동안 메시지 42개를 받았습니다. 할 일이 너무 많을 수 있어 Dure가 알렸습니다.",
-		);
-		expect(loadSenders(fact)).toBe(
-			"그동안 메시지 42개를 받았습니다: roadmap-2662에게서 18개, 나에게서 11개, 다른 에이전트 6명에게서 13개.",
-		);
-	}
-});
+it.each(LANGUAGES)(
+	"fills the sentence and sender details in $id",
+	async ({ id }) => {
+		await ensureLangLoaded(id);
+		setLang(id);
+		const messages = { ...fact, line: "messages", toldAgent: true } as const;
+		for (const value of [fact, messages]) {
+			const line = loadSentence(value);
+			const sources = loadSenders(value);
+			expect(line).not.toMatch(/agents\.compaction|[{}]/);
+			expect(sources).not.toMatch(/agents\.compaction|[{}]|agent-\d/);
+			expect(sources).toContain("roadmap-2662");
+			expect(sources).toContain("13");
+			expect(line.includes("Dure")).toBe(value === messages);
+		}
+		for (const value of [
+			fact,
+			messages,
+			{ ...fact, long: true, figureSeconds: 4320 },
+		]) {
+			const bare = loadSentence({ ...value, toldAgent: false });
+			expect(bare).not.toContain("Dure");
+			expect(loadSentence({ ...value, toldAgent: true })).toContain("Dure");
+			expect(loadSentence({ ...value, toldAgent: undefined })).toBe(bare);
+		}
+		if (id === "en") {
+			expect(loadSentence(fact)).toBe(
+				"This agent compacted 7 times in the last 3 hours.",
+			);
+			expect(loadSentence(messages)).toBe(
+				"This agent got 42 messages in the last 3 hours. Dure suggested it hand off part of its work.",
+			);
+		}
+		if (id === "ko") {
+			expect(
+				loadSentence({
+					...fact,
+					long: true,
+					compactionCount: 14,
+					figureSeconds: 4320,
+					toldAgent: true,
+				}),
+			).toBe(
+				"이 에이전트는 최근 3시간 동안 14번, 모두 1시간 12분 동안 압축했습니다. Dure가 일부 작업을 넘기도록 제안했습니다.",
+			);
+			expect(
+				loadSenders({
+					...messages,
+					messageCount: 61,
+					senders: [
+						{ name: "청구 내보내기", count: 24 },
+						{ count: 19 },
+						{ name: "ops", count: 18 },
+					],
+				}),
+			).toBe("청구 내보내기 24개, 나 19개, 그 외 에이전트 18개");
+			expect(loadSentence(fact)).toBe(
+				"이 에이전트는 최근 3시간 동안 7번 압축했습니다.",
+			);
+			expect(loadSentence(messages)).toBe(
+				"이 에이전트는 최근 3시간 동안 메시지 42개를 받았습니다. Dure가 일부 작업을 넘기도록 제안했습니다.",
+			);
+			expect(loadSenders(fact)).toBe(
+				"roadmap-2662 18개, 나 11개, 그 외 에이전트 13개",
+			);
+		}
+	},
+);
 
 it("does not describe the person as another agent when two agents sent more", () => {
 	expect(
