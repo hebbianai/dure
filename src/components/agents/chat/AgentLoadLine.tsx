@@ -15,12 +15,12 @@ import {
 	useState,
 } from "react";
 import { WaitBar } from "@/components/team/WaitBar";
-import { Button, ConfirmationButton } from "@/components/ui/button";
+import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { Button } from "@/components/ui/button";
 import {
 	Dialog,
 	DialogContent,
 	DialogDescription,
-	DialogFooter,
 	DialogHeader,
 	DialogTitle,
 } from "@/components/ui/dialog";
@@ -181,6 +181,23 @@ function handoverReason(reason?: string) {
 	}
 }
 
+function LineAction(props: {
+	children: string;
+	disabled?: boolean;
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			type="button"
+			variant="outline"
+			size="xs"
+			wrap
+			className={CHAT_QUIET_ACTION}
+			{...props}
+		/>
+	);
+}
+
 export function AgentLoadLine({
 	agentId,
 	profile,
@@ -225,6 +242,26 @@ export function AgentLoadLine({
 		else if (hadHandover.current) returnedAt.current = performance.now();
 		hadHandover.current = !!status;
 	}, [status]);
+	const startFresh = async () => {
+		if (!fact || sending || disabled) return;
+		setSending(true);
+		try {
+			const status = await reduceAgentContext(agentId);
+			if (status.state !== "queued") setStarted({ fact, status });
+		} catch (error) {
+			setStarted({
+				fact,
+				status: {
+					state: "failed",
+					reason: dureBackendRefused(error, "agent_context_busy")
+						? "busy"
+						: "unconfirmed",
+				},
+			});
+		} finally {
+			setSending(false);
+		}
+	};
 	if (status) {
 		const key = status.episode ?? fact?.episode;
 		const resend = async () => {
@@ -263,29 +300,35 @@ export function AgentLoadLine({
 											})}
 				</span>
 				{status.state === "uncertain" && (
-					<Button
-						variant="outline"
-						size="xs"
-						wrap
-						className={CHAT_QUIET_ACTION}
-						disabled={sending}
-						onClick={() => void resend()}
-					>
+					<LineAction disabled={sending} onClick={() => void resend()}>
 						{t("agents.handover.resend")}
-					</Button>
+					</LineAction>
 				)}
-				{status.state !== "writing" && status.state !== "starting" && (
+				{status.state === "waiting" && (
+					<LineAction disabled={sending} onClick={() => hide.current(key)}>
+						{t("agents.handover.withdraw")}
+					</LineAction>
+				)}
+				{status.state === "failed" &&
+					status.reason !== "busy" &&
+					!ended &&
+					command &&
+					profile === "local" && (
+						<LineAction
+							disabled={disabled || sending}
+							onClick={() => void startFresh()}
+						>
+							{t("common.retry")}
+						</LineAction>
+					)}
+				{(status.state === "failed" || status.state === "uncertain") && (
 					<IconButton
 						disabled={sending}
-						title={
-							status.state === "waiting"
-								? t("agents.handover.withdraw")
-								: t("agents.compaction.hide")
-						}
+						title={t("agents.compaction.hide")}
 						onClick={() => {
-							if (started?.fact === fact && status.state === "failed")
-								setStarted(undefined);
-							else if (key) hide.current(key);
+							// A refused request left nothing in the backend to hide.
+							if (fact?.handover) hide.current(key);
+							else setStarted(undefined);
 						}}
 					>
 						<X />
@@ -304,25 +347,16 @@ export function AgentLoadLine({
 		if (!command || !send || sending || disabled) return;
 		setFailed(false);
 		setAsking(undefined);
+		if (fresh) {
+			if (offer) await startFresh();
+			return;
+		}
 		setSending(true);
-		if (busy && !fresh) setWaiting(episode);
+		if (busy) setWaiting(episode);
 		try {
-			if (fresh && offer) {
-				const status = await reduceAgentContext(agentId);
-				if (status.state !== "queued") setStarted({ fact, status });
-			} else if (!fresh) await send(command);
-		} catch (error) {
-			if (fresh)
-				setStarted({
-					fact,
-					status: {
-						state: "failed",
-						reason: dureBackendRefused(error, "agent_context_busy")
-							? "busy"
-							: "unconfirmed",
-					},
-				});
-			else setFailed(true);
+			await send(command);
+		} catch {
+			setFailed(true);
 			setWaiting(undefined);
 		} finally {
 			setSending(false);
@@ -404,24 +438,21 @@ export function AgentLoadLine({
 							{fresh ? t("agents.handover.body") : t("agents.compaction.body")}
 						</DialogDescription>
 					</DialogHeader>
-					<DialogFooter className="flex-row flex-wrap justify-end">
-						<ConfirmationButton
-							onClick={() => void confirm()}
-							disabled={disabled || sending}
-						>
-							{fresh
-								? t("agents.handover.confirm")
-								: t("agents.compaction.confirm")}
-						</ConfirmationButton>
-						<ConfirmationButton
-							variant="glass"
-							onClick={() => setAsking(undefined)}
-						>
-							{fresh
+					<DialogActionFooter
+						cancelLabel={
+							fresh
 								? t("agents.handover.cancel")
-								: t("agents.compaction.cancel")}
-						</ConfirmationButton>
-					</DialogFooter>
+								: t("agents.compaction.cancel")
+						}
+						onCancel={() => setAsking(undefined)}
+						confirmLabel={
+							fresh
+								? t("agents.handover.confirm")
+								: t("agents.compaction.confirm")
+						}
+						disabled={disabled || sending}
+						onConfirm={() => void confirm()}
+					/>
 				</DialogContent>
 			</Dialog>
 		</WaitBar>

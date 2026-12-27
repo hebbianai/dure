@@ -593,6 +593,7 @@ it("keeps a terminal handover failure visible when the agent ends", async () => 
 		),
 	).toBeTruthy();
 	expect(screen.queryByText(button)).toBeNull();
+	expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 function showHandover() {
@@ -625,6 +626,27 @@ it.each(["waiting", "failed", "uncertain"] as const)(
 		expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "one");
 	},
 );
+
+it("tries a kept failure again without asking twice, and hides it after a refusal", async () => {
+	const kept = {
+		...facts,
+		handover: { state: "failed", reason: "interleaved" },
+	} as const;
+	vi.mocked(readAgentLoad).mockResolvedValue(kept);
+	vi.mocked(reduceAgentContext)
+		.mockRejectedValueOnce(new Error("offline"))
+		.mockResolvedValue({ state: "writing" });
+	showHandover();
+	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+	await screen.findByText(/the request could not be confirmed/);
+	fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+	expect(readAgentLoad).toHaveBeenLastCalledWith("local", "agent-1", "one");
+	fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+	await screen.findByText("Writing a handover…");
+	expect(screen.queryByRole("dialog")).toBeNull();
+	expect(reduceAgentContext).toHaveBeenCalledTimes(2);
+	expect(reduceAgentContext).toHaveBeenLastCalledWith("agent-1");
+});
 
 it("keeps both actions and explains a failed resend", async () => {
 	vi.mocked(readAgentLoad).mockResolvedValue({
