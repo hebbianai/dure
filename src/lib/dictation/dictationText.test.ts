@@ -49,7 +49,7 @@ describe("dictationFailure", () => {
 		const reading = dictationFailure("engine_failed");
 		const unsupported = dictationFailure("engine_unsupported");
 		const missing = dictationFailure("microphone_missing");
-		expect(new Set([missing.text, unsupported.text, microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(7);
+		expect(new Set([dictationFailure("model_missing").text, missing.text, unsupported.text, microphone, permission.text, download.text, corrupt.text, reading.text]).size).toBe(8);
 	});
 
 	it("offers the system's settings for a permission, and for nothing else", () => {

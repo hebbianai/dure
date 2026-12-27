@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -14,6 +14,8 @@ pub struct Microphone;
 
 /// A device that has not opened by now will not.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How soon after a recording has ended its device closes.
+const END_POLL: Duration = Duration::from_millis(100);
 
 impl AudioSource for Microphone {
     fn start(&mut self, _: &Stop) -> Result<Box<dyn Recording>, DictationError> {
@@ -23,17 +25,14 @@ impl AudioSource for Microphone {
         // cross to another.
         let thread = std::thread::Builder::new()
             .name("dictation-microphone".into())
-            .spawn(move || {
-                match open(|format| Arc::new(Heard::new(format))) {
-                    Ok((stream, heard)) => {
-                        let _ = opened.send(Ok(heard));
-                        // Until `finish`, or the recording is dropped.
-                        let _ = stopped.recv();
-                        drop(stream);
-                    }
-                    Err(error) => {
-                        let _ = opened.send(Err(error));
-                    }
+            .spawn(move || match open(|format| Arc::new(Heard::new(format))) {
+                Ok((stream, heard)) => {
+                    let _ = opened.send(Ok(Arc::clone(&heard)));
+                    until_over(&stopped, &heard);
+                    drop(stream);
+                }
+                Err(error) => {
+                    let _ = opened.send(Err(error));
                 }
             })
             .map_err(|error| DictationError::MicrophoneUnavailable(error.to_string()))?;
@@ -46,6 +45,14 @@ impl AudioSource for Microphone {
             thread: Some(thread),
         }))
     }
+}
+
+/// Until `finish`, until the recording is dropped, or until it has ended by
+/// itself.
+fn until_over(stopped: &Receiver<()>, heard: &Heard) {
+    while heard.ended().is_none()
+        && stopped.recv_timeout(END_POLL) == Err(RecvTimeoutError::Timeout)
+    {}
 }
 
 fn unavailable(error: cpal::Error) -> DictationError {
@@ -146,5 +153,36 @@ impl Recording for MicrophoneRecording {
 impl Drop for MicrophoneRecording {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_device_closes_when_the_recording_ends_by_itself_and_when_it_is_stopped() {
+        let format = Format {
+            channels: 1,
+            sample_rate: 10,
+        };
+        let device = |heard: &Arc<Heard>| {
+            let (stop, stopped) = mpsc::channel::<()>();
+            let (closed, closing) = mpsc::channel();
+            let heard = Arc::clone(heard);
+            std::thread::spawn(move || {
+                until_over(&stopped, &heard);
+                let _ = closed.send(());
+            });
+            (stop, closing)
+        };
+        let full = Arc::new(Heard::new(format));
+        let (_held, closing) = device(&full);
+        assert!(closing.recv_timeout(Duration::from_millis(300)).is_err());
+        full.hear(&[0.5; 6_000]);
+        closing.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (stop, closing) = device(&Arc::new(Heard::new(format)));
+        drop(stop);
+        closing.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 }

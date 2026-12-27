@@ -55,7 +55,8 @@ pub trait AudioSource: Send {
 }
 
 /// What a recording that is going on shows. It is read from any thread and
-/// never waits for the recording.
+/// never waits for the recording. A recording whose level nobody reads any more
+/// ends by itself.
 pub trait Meter: Send + Sync {
     /// How loud the last moment was, 0 to 1.
     fn level(&self) -> f32;
@@ -67,11 +68,12 @@ pub trait Meter: Send + Sync {
 pub enum Ended {
     /// The recording is as long as one may be.
     Full,
-    /// The device stopped.
+    /// The device stopped, or nobody follows the recording any more.
     Gone,
 }
 
-/// One recording that is going on. Dropping it stops the device and throws
+/// One recording that is going on. It closes its device as soon as its meter
+/// says it has ended, and keeps the sound until `finish`. Dropping it stops the device and throws
 /// the sound away.
 pub trait Recording: Send {
     fn meter(&self) -> Arc<dyn Meter>;

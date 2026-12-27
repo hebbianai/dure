@@ -8,6 +8,8 @@ export interface DictationStatusWire {
 	model: "missing" | "downloading" | "ready";
 	/** How long the model's file is. */
 	modelBytes: number;
+	/** Whether speech is read on a graphics chip, which is much faster. */
+	onGraphicsChip: boolean;
 	receivedBytes: number;
 	/** The code of what stopped the last download. */
 	downloadFailure: string | null;

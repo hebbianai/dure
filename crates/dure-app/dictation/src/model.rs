@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -45,10 +45,31 @@ impl ModelStore {
         self.root.join(engine.id()).join(engine.model().file_name)
     }
 
-    /// A file takes its final name only once its digest matched, so its
-    /// presence is the whole question.
+    /// Whether a file of the model's length has its name. What is in it counts
+    /// when it is read.
     pub fn installed(&self, engine: &dyn Engine) -> bool {
-        self.path(engine).is_file()
+        fs::metadata(self.path(engine))
+            .is_ok_and(|found| found.is_file() && found.len() == engine.model().bytes)
+    }
+
+    /// The model's bytes, checked against its digest. The caller loads these
+    /// and not the file, which any program of the person's may change. A file
+    /// that is not the model is removed, as if it had never been fetched.
+    pub fn read(&self, engine: &dyn Engine) -> Result<Vec<u8>, DictationError> {
+        let model = engine.model();
+        if !self.installed(engine) {
+            return Err(DictationError::ModelMissing);
+        }
+        let path = self.path(engine);
+        let mut bytes = Vec::with_capacity(usize::try_from(model.bytes).unwrap_or_default());
+        File::open(&path)
+            .and_then(|file| file.take(model.bytes + 1).read_to_end(&mut bytes))
+            .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
+        if hex(Sha256::digest(&bytes)) != model.sha256 {
+            let _ = fs::remove_file(&path);
+            return Err(DictationError::ModelMissing);
+        }
+        Ok(bytes)
     }
 
     /// Fetches the model beside its final place, checks its digest, and only
@@ -100,15 +121,18 @@ fn fetch_checked(
         Ok(())
     })?;
     file.sync_all().map_err(failed)?;
-    let hex: String = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if hex != model.sha256 {
+    if hex(digest.finalize()) != model.sha256 {
         return Err(DictationError::ModelCorrupt);
     }
     Ok(())
+}
+
+fn hex(digest: impl AsRef<[u8]>) -> String {
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -135,7 +159,7 @@ mod tests {
         fn model(&self) -> &'static ModelDescriptor {
             &MODEL
         }
-        fn load(&self, _: &Path) -> Result<Box<dyn crate::Transcriber>, DictationError> {
+        fn load(&self, _: &[u8]) -> Result<Box<dyn crate::Transcriber>, DictationError> {
             unreachable!("a store loads nothing")
         }
     }
@@ -190,6 +214,24 @@ mod tests {
         assert_eq!(*seen.borrow(), vec![4, 8, 12, 15]);
         // Installed already: nothing is fetched again.
         store.install(&Fake, &Refuses, &|_| {}).unwrap();
+    }
+
+    #[test]
+    fn a_model_that_was_changed_or_cut_after_its_download_is_not_read_and_is_fetched_again() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path());
+        let path = store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
+        // Same length, one byte changed.
+        fs::write(&path, b"hello dictatioN").unwrap();
+        assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
+        assert!(!path.exists());
+        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        fs::write(&path, b"hello").unwrap();
+        assert!(!store.installed(&Fake));
+        assert_eq!(store.read(&Fake), Err(DictationError::ModelMissing));
+        store.install(&Fake, &Serves(BODY), &|_| {}).unwrap();
+        assert_eq!(store.read(&Fake).unwrap(), BODY);
     }
 
     #[test]

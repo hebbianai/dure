@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use crate::{DictationError, ModelDescriptor, Speech, Stop};
 
 /// What was said.
@@ -20,7 +18,12 @@ pub trait Engine: Send + Sync {
     fn supported(&self) -> bool {
         true
     }
-    fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError>;
+    /// Whether it runs on a graphics chip here.
+    fn on_graphics_chip(&self) -> bool {
+        false
+    }
+    /// `model` is the file's content, already checked against its digest.
+    fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError>;
 }
 
 /// A loaded model. The language is the speaker's to choose by speaking: an

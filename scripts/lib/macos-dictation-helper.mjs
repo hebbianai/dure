@@ -36,6 +36,12 @@ export function verifyDictationHelper(app, { expected = true, readEntitlements =
 	const helper = path.join(contents, "Resources", "resources", "dictation", HELPER_NAME);
 	const program = path.join(helper, "Contents", "MacOS", HELPER_PROGRAM);
 	if (expected) verifyHelper(helper, program, readEntitlements, info);
+	const programs = path.join(contents, "MacOS");
+	for (const name of fs.readdirSync(programs)) {
+		if (fs.readFileSync(path.join(programs, name)).includes(DEVELOPMENT_HELPER_IDENTIFIER)) {
+			throw new Error(`macos_dictation_helper_unexpected: ${name} opens the helper of a checkout`);
+		}
+	}
 	for (const file of machOExecutablesUnder(contents)) {
 		if ((!expected || file !== program) && MICROPHONE in readEntitlements(file)) {
 			throw new Error(`macos_dictation_microphone_leak: ${path.relative(app, file)} claims the microphone; only the dictation helper may`);

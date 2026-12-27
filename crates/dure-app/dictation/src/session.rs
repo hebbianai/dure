@@ -66,7 +66,12 @@ impl Dictation {
                 language: None,
             });
         }
-        let transcript = self.transcriber()?.transcribe(&speech, stop)?;
+        let transcriber = self.transcriber()?;
+        // Loading takes a while, and an engine may ask only after its first step.
+        if stop.stopped() {
+            return Err(DictationError::NotRecording);
+        }
+        let transcript = transcriber.transcribe(&speech, stop)?;
         Ok(Transcript {
             text: transcript.text.trim().to_string(),
             ..transcript
@@ -81,11 +86,9 @@ impl Dictation {
 
     fn transcriber(&mut self) -> Result<&mut dyn Transcriber, DictationError> {
         if self.loaded.is_none() {
-            if !self.store.installed(self.engine.as_ref()) {
-                return Err(DictationError::ModelMissing);
-            }
+            let model = self.store.read(self.engine.as_ref())?;
             self.loaded = Some(Loaded {
-                transcriber: self.engine.load(&self.store.path(self.engine.as_ref()))?,
+                transcriber: self.engine.load(&model)?,
                 used: Instant::now(),
             });
         }
@@ -97,7 +100,6 @@ impl Dictation {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -107,7 +109,8 @@ mod tests {
     const MODEL: ModelDescriptor = ModelDescriptor {
         file_name: "small.bin",
         url: "",
-        sha256: "",
+        // `printf model | sha256sum`
+        sha256: "9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4",
         bytes: 5,
     };
 
@@ -125,10 +128,11 @@ mod tests {
         fn model(&self) -> &'static ModelDescriptor {
             &MODEL
         }
-        fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError> {
+        fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
             self.loads.fetch_add(1, Ordering::SeqCst);
-            let name = model.file_name().unwrap().to_string_lossy();
-            Ok(Box::new(FakeTranscriber(format!("first:{name}"))))
+            Ok(Box::new(FakeTranscriber(
+                String::from_utf8_lossy(model).into_owned(),
+            )))
         }
     }
 
@@ -245,10 +249,25 @@ mod tests {
         assert!(bench.dictation.recording.is_some());
         assert_eq!(meter.level(), 0.25);
         let transcript = bench.dictation.finish(&Stop::default()).unwrap();
-        assert_eq!(transcript.text, "first:small.bin heard 16000 samples");
+        assert_eq!(transcript.text, "model heard 16000 samples");
         assert_eq!(transcript.language.as_deref(), Some("ko"));
         assert!(!bench.dictation.recording.is_some());
         assert_eq!(*bench.open.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_model_changed_on_disk_is_never_handed_to_the_engine() {
+        let mut bench = bench(voice(), false);
+        put(&bench);
+        let path = bench.dictation.store.path(bench.dictation.engine.as_ref());
+        std::fs::write(&path, b"MODEL").unwrap();
+        bench.dictation.start(&Stop::default()).unwrap();
+        assert_eq!(
+            bench.dictation.finish(&Stop::default()),
+            Err(DictationError::ModelMissing)
+        );
+        assert_eq!(bench.loads.load(Ordering::SeqCst), 0);
+        assert!(!path.exists());
     }
 
     #[test]

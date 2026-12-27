@@ -8,12 +8,15 @@ import { t } from "@/lib/i18n";
 const ipc = vi.hoisted(() => ({
 	recording: null as number | null,
 	calls: [] as string[],
+	/** What the reading waits for. */
+	read: Promise.resolve(),
 }));
 
 vi.mock("@/lib/ipc/dictation", () => ({
 	dictationStatus: async () => ({
 		model: "ready",
 		modelBytes: 1,
+		onGraphicsChip: true,
 		receivedBytes: 0,
 		downloadFailure: null,
 		recording: ipc.recording,
@@ -32,6 +35,7 @@ vi.mock("@/lib/ipc/dictation", () => ({
 	dictationFinish: async () => {
 		ipc.calls.push("finish");
 		ipc.recording = null;
+		await ipc.read;
 		return { text: " 테스트 돌려줘", language: "ko" };
 	},
 }));
@@ -61,6 +65,7 @@ describe("the composer's microphone", () => {
 		vi.useFakeTimers();
 		ipc.recording = null;
 		ipc.calls = [];
+		ipc.read = Promise.resolve();
 	});
 
 	afterEach(() => {
@@ -84,6 +89,48 @@ describe("the composer's microphone", () => {
 		await settle();
 		expect(ipc.calls).toEqual(["start", "finish"]);
 		expect(draft().value).toBe("먼저 테스트 돌려줘");
+	});
+
+	it("keeps what is typed while the words are read, and adds them after it", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		let read = () => {};
+		ipc.read = new Promise((resolve) => (read = resolve));
+		render(<Composer />);
+		fireEvent.change(draft(), { target: { value: "먼저" } });
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		expect(draft().disabled || draft().readOnly).toBe(false);
+		fireEvent.change(draft(), { target: { value: "먼저 빌드하고" } });
+		read();
+		await settle();
+		expect(draft().value).toBe("먼저 빌드하고 테스트 돌려줘");
+	});
+
+	it("ends the reading on Escape, adds nothing, and dictates again at once", async () => {
+		Object.assign(globalThis, { __TAURI_INTERNALS__: {} });
+		const own = vi.fn();
+		let read = () => {};
+		ipc.read = new Promise((resolve) => (read = resolve));
+		render(<Composer onKeyDown={own} />);
+		fireEvent.change(draft(), { target: { value: "keep" } });
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		fireEvent.keyDown(draft(), { key: "Escape" });
+		await settle();
+		expect(own).not.toHaveBeenCalled();
+		expect(ipc.calls).toEqual(["start", "finish", "cancel"]);
+		fireEvent.click(microphone() as HTMLButtonElement);
+		await settle();
+		// The words of the one before come late, and to nobody.
+		read();
+		await settle();
+		expect(ipc.calls).toEqual(["start", "finish", "cancel", "start"]);
+		expect(draft().value).toBe("keep");
+		expect(microphone()?.getAttribute("aria-pressed")).toBe("true");
 	});
 
 	it("throws the recording away on Escape and keeps the draft", async () => {

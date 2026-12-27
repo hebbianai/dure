@@ -51,7 +51,7 @@ export function ChatComposerDictationButton({
 /** What dictation is doing, in the composer's box above the draft: the
  * question before a model is fetched, then one quiet line for each step. */
 export function ChatComposerDictationLine({ dictation }: { dictation: Dictation }) {
-	const { phase, status } = dictation;
+	const { phase, slow, status } = dictation;
 	if (phase === "idle") return null;
 	if (phase === "asking") {
 		return (
@@ -70,7 +70,9 @@ export function ChatComposerDictationLine({ dictation }: { dictation: Dictation 
 			? t("agents.chat.dictation.downloading", { percent: status ? downloadPercent(status) : 0 })
 			: phase === "listening"
 				? t("agents.chat.dictation.listening")
-				: t(phase === "opening" ? "agents.chat.dictation.opening" : "agents.chat.dictation.reading");
+				: phase === "opening"
+					? t("agents.chat.dictation.opening")
+					: t(slow ? "agents.chat.dictation.readingSlowly" : "agents.chat.dictation.reading");
 	return (
 		<TextShimmer
 			role="status"

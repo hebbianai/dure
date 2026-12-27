@@ -18,6 +18,7 @@ function fakeProvider(initial: Partial<DictationStatus> = {}) {
 		status: {
 			model: "ready",
 			modelBytes: MODEL_BYTES,
+			onGraphicsChip: true,
 			receivedBytes: 0,
 			downloadFailure: null,
 			recording: null,
@@ -355,6 +356,32 @@ describe("composer dictation", () => {
 		expect(toasts.map((toast) => [toast.text, toast.action?.label])).toEqual([
 			[t("agents.chat.dictation.composerGone"), t("common.copy")],
 		]);
+	});
+
+	it("offers the download again when the model was found damaged", async () => {
+		const { provider, calls } = fakeProvider();
+		render(<Composer provider={{ ...provider, finish: () => Promise.reject("model_missing") }} />);
+		await press();
+		await press();
+		expect(toasts.map((toast) => toast.text)).toEqual([t("agents.chat.dictation.failure.modelGone")]);
+		await act(async () => {
+			fireEvent.click(screen.getByText(t("agents.chat.dictation.download")));
+		});
+		expect(calls).toEqual(["start", "prepare"]);
+	});
+
+	it("says after ten seconds why the reading is slow, where no graphics chip does it", async () => {
+		for (const onGraphicsChip of [false, true]) {
+			const { provider } = fakeProvider({ onGraphicsChip });
+			const view = render(<Composer provider={{ ...provider, finish: () => new Promise(() => {}) }} />);
+			await press();
+			await press();
+			await wait(9_900);
+			expect(line()).toBe(t("agents.chat.dictation.reading"));
+			await wait(200);
+			expect(line()).toBe(t(onGraphicsChip ? "agents.chat.dictation.reading" : "agents.chat.dictation.readingSlowly"));
+			view.unmount();
+		}
 	});
 
 	it("stays out of another composer's recording", async () => {

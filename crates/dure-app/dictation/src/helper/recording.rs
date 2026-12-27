@@ -46,19 +46,23 @@ pub fn follow(stream: UnixStream, key: &Key) -> Result<Box<dyn Recording>, Dicta
         .set_read_timeout(Some(SOUND_TIMEOUT))
         .map_err(stopped)?;
     let heard = Arc::new(Heard::new(format));
+    let ends = stream.try_clone().map_err(stopped)?;
     let reader = std::thread::Builder::new()
         .name("dictation-helper".into())
         .spawn({
             let heard = Arc::clone(&heard);
             move || {
-                loop {
+                while heard.ended().is_none() {
                     match from.hear() {
                         Ok(Some(Said::Sound(samples))) => heard.hear(&samples),
                         Ok(Some(Said::Failed(detail))) => heard.fail(detail),
-                        Ok(_) => return heard.fail("the helper ended".into()),
-                        Err(error) => return heard.fail(error.to_string()),
+                        Ok(_) => heard.fail("the helper ended".into()),
+                        Err(error) => heard.fail(error.to_string()),
                     }
                 }
+                // The helper closes the microphone and ends, whether or not
+                // anybody asks for what was heard.
+                let _ = ends.shutdown(Shutdown::Both);
             }
         })
         .map_err(stopped)?;
@@ -126,6 +130,26 @@ mod tests {
         helper.join().unwrap();
         assert_eq!(captured.samples, [0.5, 0.5, 0.5, 0.5, 0.25, 0.25]);
         assert_eq!((captured.channels, captured.sample_rate), (1, 16_000));
+    }
+
+    #[test]
+    fn the_longest_recording_ends_the_helper_and_keeps_its_sound() {
+        let (dure, mut helper) = UnixStream::pair().unwrap();
+        helper
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut teller = Teller::new(helper.try_clone().unwrap(), &KEY);
+        let format = Format {
+            channels: 1,
+            sample_rate: 10,
+        };
+        teller.tell(&Said::Opened(format)).unwrap();
+        let recording = follow(dure, &KEY).unwrap();
+        teller.tell(&Said::Sound(vec![0.5; 6_000])).unwrap();
+        // Nobody has finished or dropped the recording.
+        assert_eq!(helper.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(recording.meter().ended(), Some(crate::Ended::Full));
+        assert_eq!(recording.finish().unwrap().samples.len(), 6_000);
     }
 
     #[test]

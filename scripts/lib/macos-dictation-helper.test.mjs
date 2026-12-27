@@ -56,6 +56,11 @@ test("a checkout's helper is refused by its identifier and by the mark in its by
 	expect(() => verify()).toThrow("serves the unsigned app of a checkout");
 });
 
+test("an app that opens a checkout's helper is refused", () => {
+	program("Contents/MacOS/dure", 'identifier "io.hebbian.ade.dev.dictation"');
+	expect(() => verify()).toThrow("dure opens the helper of a checkout");
+});
+
 test("an app without the helper is refused", () => {
 	fs.rmSync(path.join(app, HELPER));
 	expect(() => verify()).toThrow("macos_dictation_helper_missing");

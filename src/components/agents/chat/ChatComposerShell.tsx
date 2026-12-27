@@ -111,7 +111,7 @@ export function ChatComposerShell({
 		},
 	});
 	const stopOnEscape = (event: KeyboardEvent<HTMLElement>) => {
-		if (event.key !== "Escape" || event.defaultPrevented || !dictation.open) return;
+		if (event.key !== "Escape" || event.defaultPrevented || !dictation.cancellable) return;
 		event.preventDefault();
 		dictation.cancel();
 	};

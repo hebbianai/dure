@@ -1,5 +1,4 @@
 use std::ffi::c_void;
-use std::path::Path;
 
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
@@ -43,17 +42,20 @@ impl Engine for WhisperEngine {
             && is_x86_feature_detected!("fma")
     }
 
-    fn load(&self, model: &Path) -> Result<Box<dyn Transcriber>, DictationError> {
+    /// Cargo.toml builds it for one on macOS only.
+    fn on_graphics_chip(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
+    fn load(&self, model: &[u8]) -> Result<Box<dyn Transcriber>, DictationError> {
         if !self.supported() {
             return Err(DictationError::EngineUnsupported);
         }
         // whisper.cpp otherwise writes its loading report to the app's stderr.
         whisper_rs::install_logging_hooks();
-        let path = model
-            .to_str()
-            .ok_or_else(|| DictationError::EngineFailed("model path is not UTF-8".into()))?;
-        let context = WhisperContext::new_with_params(path, WhisperContextParameters::default())
-            .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
+        let context =
+            WhisperContext::new_from_buffer_with_params(model, WhisperContextParameters::default())
+                .map_err(|error| DictationError::EngineFailed(error.to_string()))?;
         Ok(Box::new(WhisperTranscriber { context }))
     }
 }

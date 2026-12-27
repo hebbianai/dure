@@ -52,6 +52,8 @@ export function dictationFailure(
 			return { text: t("agents.chat.dictation.failure.unsupported") };
 		case "model_download_failed":
 			return { text: t("agents.chat.dictation.failure.download") };
+		case "model_missing":
+			return { text: t("agents.chat.dictation.failure.modelGone") };
 		case "model_corrupt":
 			return { text: t("agents.chat.dictation.failure.corrupt") };
 		default:

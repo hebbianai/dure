@@ -1,12 +1,15 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Captured, DictationError, Ended, Meter};
 
 /// Nobody dictates this long in one breath; a recording left on stops
 /// growing here instead of taking the machine's memory.
 const LONGEST_RECORDING: Duration = Duration::from_secs(10 * 60);
+/// Whoever shows the recording reads its level many times a second. When nobody
+/// has for this long, nobody shows it any more.
+const UNFOLLOWED: Duration = Duration::from_secs(10);
 /// Speech at an arm's length sits near a tenth of full scale: this puts it
 /// in the upper half of a meter.
 const LEVEL_GAIN: f32 = 6.0;
@@ -32,6 +35,9 @@ pub(crate) struct Heard {
     level: AtomicU32,
     ended: OnceLock<Ended>,
     failure: Mutex<Option<String>>,
+    /// When the level was last read.
+    followed: Mutex<Instant>,
+    unfollowed: Duration,
 }
 
 impl Heard {
@@ -42,6 +48,8 @@ impl Heard {
             level: AtomicU32::new(0),
             ended: OnceLock::new(),
             failure: Mutex::new(None),
+            followed: Mutex::new(Instant::now()),
+            unfollowed: UNFOLLOWED,
         }
     }
 
@@ -67,6 +75,7 @@ impl Heard {
 
 impl Meter for Heard {
     fn level(&self) -> f32 {
+        *self.followed.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         f32::from_bits(self.level.load(Ordering::Relaxed))
     }
 
@@ -77,7 +86,12 @@ impl Meter for Heard {
 
 impl Listener for Heard {
     fn hear(&self, data: &[f32]) {
-        if data.is_empty() {
+        if data.is_empty() || self.ended().is_some() {
+            return;
+        }
+        let followed = *self.followed.lock().unwrap_or_else(|e| e.into_inner());
+        if followed.elapsed() > self.unfollowed {
+            let _ = self.ended.set(Ended::Gone);
             return;
         }
         let most = LONGEST_RECORDING.as_secs() as usize
@@ -126,5 +140,27 @@ mod tests {
         full.hear(&[0.5; 5]);
         assert_eq!(full.ended(), Some(Ended::Full));
         assert_eq!(full.take().unwrap().samples.len(), 6_000);
+    }
+
+    #[test]
+    fn a_recording_nobody_follows_ends_and_keeps_what_was_heard() {
+        let format = Format {
+            channels: 1,
+            sample_rate: 16_000,
+        };
+        let heard = Heard {
+            unfollowed: Duration::from_millis(200),
+            ..Heard::new(format)
+        };
+        heard.hear(&[0.5; 4]);
+        std::thread::sleep(Duration::from_millis(120));
+        heard.level();
+        std::thread::sleep(Duration::from_millis(120));
+        heard.hear(&[0.5; 4]);
+        assert_eq!(heard.ended(), None);
+        std::thread::sleep(Duration::from_millis(250));
+        heard.hear(&[0.5; 4]);
+        assert_eq!(heard.ended(), Some(Ended::Gone));
+        assert_eq!(heard.take().unwrap().samples.len(), 8);
     }
 }

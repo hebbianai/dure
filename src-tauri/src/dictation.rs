@@ -160,6 +160,15 @@ impl Turns {
         }
         stopped.is_some()
     }
+
+    /// The person ends this turn, also while its words are read.
+    fn cancel(&mut self, id: u64) -> bool {
+        let cancelled = self.0.take_if(|turn| turn.id == id);
+        if let Some(turn) = &cancelled {
+            turn.stop.stop();
+        }
+        cancelled.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -290,9 +299,11 @@ pub(crate) struct DictationStatus {
     /// How long the model's file is, for the person who is asked to
     /// download it and for the progress of the download.
     model_bytes: u64,
+    /// Whether speech is read on a graphics chip, which is much faster.
+    on_graphics_chip: bool,
     received_bytes: u64,
     download_failure: Option<&'static str>,
-    /// The turn whose microphone is open.
+    /// The turn of the asking window whose microphone is open.
     recording: Option<u64>,
     /// How loud the microphone is now, 0 to 1.
     level: f32,
@@ -303,6 +314,7 @@ pub(crate) struct DictationStatus {
 #[tauri::command]
 pub(crate) async fn dictation_status<R: Runtime>(
     app: AppHandle<R>,
+    webview: tauri::Webview<R>,
 ) -> Result<DictationStatus, String> {
     let state = app.state::<DictationState>();
     let Shelf { engine, store } = state.shelf()?;
@@ -311,12 +323,14 @@ pub(crate) async fn dictation_status<R: Runtime>(
     }
     let downloading = *lock(&state.download.running);
     let download_failure = *lock(&state.download.failure);
+    // Reading the level keeps a recording going, so only its own window does.
     let open = match &lock(&state.turns).0 {
         Some(Turn {
             id,
+            window,
             now: Now::Listening(meter),
             ..
-        }) => Some((*id, Arc::clone(meter))),
+        }) if window == webview.label() => Some((*id, Arc::clone(meter))),
         _ => None,
     };
     Ok(DictationStatus {
@@ -326,6 +340,7 @@ pub(crate) async fn dictation_status<R: Runtime>(
             (false, false) => "missing",
         },
         model_bytes: engine.model().bytes,
+        on_graphics_chip: engine.on_graphics_chip(),
         received_bytes: state.download.received.load(Ordering::Relaxed),
         download_failure,
         recording: open.as_ref().map(|(id, _)| *id),
@@ -421,8 +436,8 @@ pub(crate) async fn dictation_cancel<R: Runtime>(
     app: AppHandle<R>,
     turn: u64,
 ) -> Result<(), String> {
-    let stopped = lock(&app.state::<DictationState>().turns).stop(|open| open.id == turn);
-    if stopped {
+    let cancelled = lock(&app.state::<DictationState>().turns).cancel(turn);
+    if cancelled {
         close(app).await?;
     }
     Ok(())
@@ -446,7 +461,7 @@ pub(crate) async fn dictation_finish<R: Runtime>(
         .ok_or_else(|| refused(DictationError::NotRecording))?;
     let read = aside(app.clone(), move |dictation| dictation.finish(&stop)).await;
     lock(&state.turns).end(turn);
-    let transcript = read?;
+    // Also after a reading that failed or was cancelled: the model is loaded.
     let _ = std::thread::Builder::new()
         .name("dictation-idle".into())
         .spawn(move || {
@@ -456,6 +471,7 @@ pub(crate) async fn dictation_finish<R: Runtime>(
                 Ok(())
             });
         });
+    let transcript = read?;
     Ok(DictationTranscript {
         text: transcript.text,
         language: transcript.language,
@@ -559,6 +575,19 @@ mod tests {
         assert!(!stop.stopped());
         assert!(turns.begin("main", 8).is_none());
         turns.end(7);
+        assert!(turns.begin("main", 8).is_some());
+    }
+
+    #[test]
+    fn the_person_can_end_a_turn_while_its_words_are_read() {
+        let mut turns = Turns::default();
+        let stop = turns.begin("main", 7).expect("the first turn");
+        assert!(turns.listen(7, Arc::new(Open)));
+        assert!(turns.read(7).is_some());
+        assert!(!turns.cancel(8));
+        assert!(!stop.stopped());
+        assert!(turns.cancel(7));
+        assert!(stop.stopped());
         assert!(turns.begin("main", 8).is_some());
     }
 
