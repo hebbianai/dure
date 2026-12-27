@@ -240,7 +240,7 @@ impl Claude {
     }
 
     /// What `agent_recovery.waits` serves.
-    async fn waits(&self) -> Value {
+    pub(super) async fn waits(&self) -> Value {
         crate::provider_recovery_api::invoke(
             self.state(),
             "agent_recovery.waits",

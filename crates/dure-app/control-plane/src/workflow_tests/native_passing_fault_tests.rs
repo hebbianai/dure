@@ -122,26 +122,18 @@ impl Claude {
         pool.close().await;
     }
 
-    async fn waits(&self) -> Value {
-        self.recovery("agent_recovery.waits", json!({"schemaVersion": 1}))
-            .await
-    }
-
     /// The person presses "Go on now" (`go_on`) or "Leave it stopped" on what
     /// `listed` shows; whether that still applied.
     async fn settle(&self, listed: &Value, go_on: bool) -> bool {
         let fault = &listed["faults"][0];
         let body = json!({"schemaVersion": 1, "agentId": fault["agentId"],
             "attemptId": fault["attemptId"], "goOn": go_on});
-        self.recovery("agent_recovery.fault.settle", body).await["settled"]
-            .as_bool()
-            .unwrap()
-    }
-
-    async fn recovery(&self, operation: &str, body: Value) -> Value {
-        crate::provider_recovery_api::invoke(self.state(), operation, &body)
-            .await
-            .unwrap()
+        let answer = crate::provider_recovery_api::invoke(
+            self.state(),
+            "agent_recovery.fault.settle",
+            &body,
+        );
+        answer.await.unwrap()["settled"].as_bool().unwrap()
     }
 
     /// Whether the agent that started this one hears nothing of its error,
