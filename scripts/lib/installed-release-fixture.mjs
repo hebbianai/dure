@@ -3,7 +3,7 @@
 // check of an installed release.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { artifactDigest } from "../../cli/lib/dure-cli-channel-launcher.mjs";
 
@@ -11,11 +11,12 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 /** Writes release `version` and returns its id, `<version>+<digest>`.
  * `hmuxBuild` is the build id compiled into its Hmux, which its sessions name,
- * and `controlPlane` what its control plane does, in shell. */
+ * `controlPlane` what its control plane does, in shell, and `cli` a folder with
+ * the real CLI, for a release whose `dure` runs. */
 export function writeInstalledRelease(
   installRoot,
   version,
-  { channel = "stable", hmuxBuild = `${version}+c0ffee000000`, controlPlane = "" } = {},
+  { channel = "stable", hmuxBuild = `${version}+c0ffee000000`, controlPlane = "", cli } = {},
 ) {
   const staging = join(installRoot, "versions", "staging");
   const bin = join(staging, "bin");
@@ -27,6 +28,7 @@ export function writeInstalledRelease(
     return sha256(contents);
   };
   for (const name of ["dure.mjs", "dure-control-plane", "node"]) program(name);
+  if (cli) cpSync(cli, bin, { recursive: true });
   symlinkSync("dure.mjs", join(bin, "dure"));
   for (const alias of ["hebbian-ade", "hebbian-ide"]) symlinkSync("dure", join(bin, alias));
   const bundle = {

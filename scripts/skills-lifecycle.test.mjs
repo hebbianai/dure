@@ -15,7 +15,7 @@
 // scripts/skill-install.test.mjs uses for the library layer underneath this.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -433,8 +433,8 @@ describe("dure skills refresh", () => {
 		writeFileSync(target, "older\n");
 		writeFileSync(receiptFile, JSON.stringify({ ...receipt, digest, cliVersion: "0.0.1" }));
 		// This CLI as the stable release 9.9.9, where an install puts it.
-		const bin = join(home, "cli", "versions", writeInstalledRelease(join(home, "cli"), "9.9.9"), "bin");
-		cpSync(join(repoRoot, "cli"), bin, { recursive: true });
+		const id = writeInstalledRelease(join(home, "cli"), "9.9.9", { cli: join(repoRoot, "cli") });
+		const bin = join(home, "cli", "versions", id, "bin");
 		const release = join(bin, "dure.mjs");
 
 		// A source checkout has no order to a release, so it leaves the skill.
