@@ -1,0 +1,176 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { PROOF_RECIPE, windowsReleaseInputs } from "./windows-release-inputs.mjs";
+
+const repository = "hebbianai/dure";
+const root = new URL("../", import.meta.url);
+const workflow = (file) => parse(readFileSync(new URL(`.github/workflows/${file}`, root), "utf8"));
+const WORKFLOW_SHA = "a".repeat(40);
+const RELEASE_SHA = "b".repeat(40);
+
+/** A GitHub with one release run (100) of v1.2.3 and the given nights, newest first. */
+function gitHub({ nights = [{ id: 7, recipe: "same" }], run = {}, supply = {}, tagType = "commit" } = {}) {
+  const linux = { id: 900, name: "linux-packages-v1.2.3-supply", expired: false, workflow_run: { id: 100 }, ...supply };
+  const recipes = new Map([[RELEASE_SHA, "same"], ...nights.map(({ id, recipe }) => [`night-${id}`, recipe])]);
+  const routes = {
+    "actions/runs/100": {
+      repository: { full_name: repository },
+      path: ".github/workflows/release.yml",
+      event: "workflow_dispatch",
+      head_branch: "main",
+      head_sha: "c".repeat(40),
+      ...run,
+    },
+    "actions/runs/100/artifacts?per_page=100": { artifacts: [{ id: 1, name: "linux-packages-v1.2.3-x86_64" }, linux] },
+    "actions/artifacts?name=linux-packages-v1.2.3-supply&per_page=100": { artifacts: [linux] },
+    [`compare/${"c".repeat(40)}...${WORKFLOW_SHA}`]: { status: "ahead" },
+    "git/ref/tags/v1.2.3": { object: { type: tagType, sha: RELEASE_SHA } },
+    "actions/workflows/windows-desktop.yml/runs?event=schedule&branch=main&per_page=10": {
+      workflow_runs: nights.map(({ id }) => ({ id, head_sha: `night-${id}` })),
+    },
+    ...Object.fromEntries(
+      nights.map(({ id, expired = false, name = `windows-desktop-supply-${id}` }) => [
+        `actions/runs/${id}/artifacts?per_page=100`,
+        { artifacts: [{ id: id * 10, name, expired }] },
+      ]),
+    ),
+  };
+  return (route) => {
+    const local = route.slice(`repos/${repository}/`.length);
+    const [, file, commit] = /^contents\/(.+)\?ref=(.+)$/.exec(local) ?? [];
+    if (file) return { sha: `${file} ${recipes.get(commit)}` };
+    if (!(local in routes)) throw new Error(`unexpected route ${route}`);
+    return routes[local];
+  };
+}
+const find = (github, asked = { releaseRun: "100" }) =>
+  windowsReleaseInputs({ api: gitHub(github), repository, workflowSha: WORKFLOW_SHA, ...asked });
+
+describe("the inputs of a release's Windows build", () => {
+  const found = {
+    tag: "v1.2.3",
+    sha: RELEASE_SHA,
+    "helpers-artifact": 900,
+    "helpers-run": 100,
+    "proof-artifact": 70,
+    "proof-run": 7,
+  };
+
+  it("are the same for the finished release run and for its tag", () => {
+    expect(find({})).toEqual(found);
+    expect(find({}, { tag: "v1.2.3" })).toEqual(found);
+  });
+
+  it("take the newest night that keeps a proof of the release's own recipe", () => {
+    const nights = [
+      { id: 9, recipe: "changed since" },
+      { id: 8, recipe: "same", expired: true },
+      { id: 6, recipe: "same", name: "windows-x64-installer-6" },
+      { id: 5, recipe: "same" },
+      { id: 4, recipe: "same" },
+    ];
+    expect(find({ nights })).toMatchObject({ "proof-artifact": 50, "proof-run": 5 });
+  });
+
+  it("say what to do when no night has a proof of the recipe yet", () => {
+    for (const nights of [[], [{ id: 9, recipe: "changed since" }]]) {
+      expect(() => find({ nights })).toThrow("gh workflow run windows-release.yml -f tag=v1.2.3");
+    }
+  });
+
+  it("refuse a supply that no release on main made", () => {
+    for (const run of [{ path: ".github/workflows/linux-desktop.yml" }, { head_branch: "topic" }, { event: "push" }]) {
+      expect(() => find({ run }), JSON.stringify(run)).toThrow("is not a release's");
+    }
+  });
+
+  it("refuse an expired supply, a tag that is no commit, and anything but a run ID or a release tag", () => {
+    expect(() => find({ supply: { expired: true } })).toThrow("keeps no Linux supply");
+    expect(() => find({ supply: { expired: true } }, { tag: "v1.2.3" })).toThrow("No release run keeps");
+    expect(() => find({ tagType: "tag" })).toThrow("not a tag on a commit");
+    for (const asked of [{}, { releaseRun: "" }, { releaseRun: "1/../2" }, { tag: "main" }, { tag: "v1.2.3&x=y" }]) {
+      expect(() => find({}, asked), JSON.stringify(asked)).toThrow("Name a release run");
+    }
+  });
+
+  it("compare the files that hold the pins of a proof's receipt", () => {
+    const [pins, receipt] = PROOF_RECIPE.map((file) => readFileSync(new URL(file, root), "utf8"));
+    expect(pins).toContain("MAC_ZIG_ARCHIVE_SHA256: &str");
+    expect(receipt).toContain("const V5_EXACT_FIELDS");
+    // Every pin that the check for Windows compares is one of these two files' own.
+    expect(receipt.match(/^use crate::(\w+)/gm)).toEqual(["use crate::exact_pin_build"]);
+  });
+});
+
+describe("the Windows build of a release", () => {
+  const release = workflow("windows-release.yml");
+  const build = workflow("windows-desktop-build.yml");
+  const evaluate = (source, context) =>
+    runInNewContext(
+      source.replace(/^\$\{\{\s*|\s*\}\}$/g, "").replaceAll("needs.*.result", "results").replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."),
+      { always: () => true, contains: (list, value) => list.includes(value), ...context },
+    );
+  const finished = (changes = {}) => ({
+    repository,
+    event_name: "workflow_run",
+    event: {
+      workflow_run: {
+        conclusion: "success",
+        head_branch: "main",
+        event: "workflow_dispatch",
+        path: ".github/workflows/release.yml",
+        head_repository: { full_name: repository },
+        ...changes,
+      },
+    },
+  });
+  const starts = (github) => evaluate(release.jobs.inputs.if, { github });
+
+  it("starts after a finished release and for a tag, and for nothing else", () => {
+    expect(Object.keys(release.on)).toEqual(["workflow_run", "workflow_dispatch"]);
+    expect(release.on.workflow_run).toEqual({ workflows: [workflow("release.yml").name], types: ["completed"] });
+    expect(starts(finished())).toBe(true);
+    expect(starts({ repository, event_name: "workflow_dispatch", event: {} })).toBe(true);
+    for (const changes of [{ conclusion: "failure" }, { head_branch: "topic" }, { event: "push" }, { path: "other.yml" }]) {
+      expect(starts(finished(changes)), JSON.stringify(changes)).toBe(false);
+    }
+    expect(starts({ ...finished(), repository: "someone/dure" })).toBe(false);
+  });
+
+  it("stays out of the release: its own group, no Mac, and nothing there waits for it", () => {
+    expect(release.concurrency).toEqual({ group: "windows-release", queue: "max", "cancel-in-progress": false });
+    expect(readFileSync(new URL(".github/workflows/release.yml", root), "utf8")).not.toContain("windows-");
+    const runners = [...Object.values(release.jobs), ...Object.values(build.jobs)].map((job) => job["runs-on"]).filter(Boolean);
+    expect(new Set(runners)).toEqual(new Set(["ubuntu-24.04", "windows-2025"]));
+  });
+
+  it("publishes nothing: it can read, holds no secret, and keeps its files for 3 days", () => {
+    for (const { permissions, jobs } of [release, build]) {
+      expect(permissions).toEqual({ contents: "read" });
+      for (const [name, job] of Object.entries(jobs)) {
+        const writes = Object.entries(job.permissions ?? {}).filter(([, level]) => level === "write");
+        // The report writes its issue.
+        expect(writes, name).toEqual(name === "report" ? [["issues", "write"]] : []);
+        expect(JSON.stringify(job), name).not.toMatch(/secrets\b/);
+      }
+    }
+    const upload = release.jobs.inputs.steps.at(-1);
+    expect(upload.with["retention-days"]).toBe(3);
+    expect(release.jobs.installer.with["retention-days"]).toBe(3);
+    const uploads = build.jobs.build.steps.filter(({ uses }) => uses?.startsWith("actions/upload-artifact@"));
+    expect(uploads.map((step) => step.with["retention-days"])).toEqual(["${{ inputs.retention-days }}"]);
+  });
+
+  it("opens an issue when a finished release's build fails, not for a skipped run or a test start", () => {
+    const { report } = release.jobs;
+    const reports = (github, results) => evaluate(report.if, { github, results });
+    for (const results of [["failure", "skipped"], ["success", "failure"], ["success", "cancelled"]]) {
+      expect(reports(finished(), results), results.join()).toBe(true);
+      expect(reports({ event_name: "workflow_dispatch" }, results)).toBe(false);
+    }
+    for (const results of [["success", "success"], ["skipped", "skipped"]]) expect(reports(finished(), results)).toBe(false);
+    expect(report.needs).toEqual(Object.keys(release.jobs).filter((name) => name !== "report"));
+  });
+});

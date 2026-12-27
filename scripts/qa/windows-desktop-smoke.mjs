@@ -82,7 +82,6 @@ async function eventually(expected, observe, seconds = 30) {
 async function start() {
   const child = spawn(appProgram, [], { detached: true, stdio: "ignore" });
   child.unref();
-  const exited = new Promise((resolve) => child.once("exit", resolve));
   await eventually("the app shows a window", () =>
     powershell(`(Get-Process -Id ${child.pid}).MainWindowHandle`) !== "0",
   );
@@ -116,8 +115,7 @@ async function start() {
         powershell(`(Get-Process -Id ${child.pid}).CloseMainWindow()`) === "True",
         "The app's window took no request to close",
       );
-      const ended = await Promise.race([exited.then(() => true), delay(20_000, false, { ref: false })]);
-      expect(ended, "The app still runs 20 seconds after its window was closed");
+      await eventually("the app ends after its window was closed", () => child.exitCode !== null, 20);
     },
     async describe() {
       console.error(`The window's errors:\n${errors.join("\n")}`);
