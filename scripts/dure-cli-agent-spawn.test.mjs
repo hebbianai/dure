@@ -547,7 +547,7 @@ describe("agent spawn query contract", () => {
       delete value.completed[1].evidence.startup_gate;
       value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
       const [where, task] = guidance(await stopped(value), headless);
-      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(where).toMatch(/^The agent was started, but was not working yet\. The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
       expect(task).toBe("The detail says what becomes of the task once they're past it.");
     });
 
