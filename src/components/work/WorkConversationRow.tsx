@@ -20,7 +20,7 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageUnanswered, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
@@ -69,6 +69,7 @@ function useAgentWords(
 	need: NeedsPerson | undefined,
 ): { words?: string; state?: string; ended?: true; resting?: true; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(
@@ -77,11 +78,12 @@ function useAgentWords(
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
-			messageWaits ? row.direct?.newest.atMs : undefined,
+			unanswered ? row.direct?.newest.atMs : undefined,
 		),
 		{
 			words: row.direct !== undefined,
 			messageWaits,
+			unanswered,
 			wordsWait,
 			asks: (row.direct?.asking ?? 0) > 0,
 			unreachable,

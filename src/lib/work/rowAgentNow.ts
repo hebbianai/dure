@@ -8,7 +8,7 @@ export interface RowAgentAway {
 	/** `exitedUnexpectedly`: its provider exited on its own, as its Host
 	 * recorded. */
 	kind: "notRunning" | "exitedUnexpectedly" | "unreached";
-	/** The person's message is the newest, and waits for it. */
+	/** The person's message is the newest, and it hasn't received it. */
 	messageWaits: boolean;
 	/** It takes the newest words' place; else only the row's accessible name
 	 * says it, beside its mark. */
@@ -28,7 +28,7 @@ export type RowAgentNow =
 /** What a Work row says of its agent, as the line under its conversation
  * reads it (`agentNow`). A working agent's line takes the newest words'
  * place (#3337). An ended agent's or an unreachable one's state does where
- * it changes what the person should expect: their message waits, or the
+ * it changes what the person should expect: their message has no answer, or the
  * computer can't be reached; and where the row has no words. Its own last
  * words stay otherwise, as the summary the person comes back for. An
  * unreachable agent is never called ended (#819), and an unknown state alone
@@ -42,13 +42,15 @@ export type RowAgentNow =
  * agent stopped, and the row's count still says they wait. Only a question of
  * the agent's stays, as its answer moves the agent on. One its backend
  * continues by itself says when, as a working one says that it works.
- * `words`: the row has newest words; `messageWaits`: the person's message
- * still waits; `asks`: a question of the agent's is open. */
+ * `words`: the row has newest words; `messageWaits`: the agent hasn't
+ * received the person's message; `unanswered`: it has no answer yet, received
+ * or not; `asks`: a question of the agent's is open. */
 export function rowAgentNow(
 	now: AgentNow | null | undefined,
 	{
 		words,
 		messageWaits,
+		unanswered = messageWaits,
 		wordsWait,
 		asks = false,
 		unreachable,
@@ -56,6 +58,7 @@ export function rowAgentNow(
 	}: {
 		words: boolean;
 		messageWaits: boolean;
+		unanswered?: boolean;
 		wordsWait: boolean;
 		asks?: boolean;
 		unreachable: boolean;
@@ -65,12 +68,12 @@ export function rowAgentNow(
 	const away = (kind: RowAgentAway["kind"]): RowAgentAway => ({
 		kind,
 		messageWaits,
-		inPlace: messageWaits || !words || (kind === "unreached" && !wordsWait),
+		inPlace: unanswered || !words || (kind === "unreached" && !wordsWait),
 	});
 	if (exitedAlone) return away("exitedUnexpectedly");
 	if (now?.kind === "away" && now.restingSinceMs !== undefined)
 		return { ...away("notRunning"), restingSinceMs: now.restingSinceMs };
-	if (now?.kind === "responding" || now?.kind === "continues") return wordsWait && !messageWaits ? undefined : now;
+	if (now?.kind === "responding" || now?.kind === "continues") return wordsWait && !unanswered ? undefined : now;
 	if (now?.kind === "waits" && now.display === "error") return asks ? undefined : { kind: "stopped", ...now.stop };
 	if (now?.kind !== "away") return undefined;
 	const kind = now.display === "exited" ? "notRunning" : unreachable ? "unreached" : undefined;

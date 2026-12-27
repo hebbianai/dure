@@ -131,11 +131,11 @@ at every look.
 
 ## Pull requests giving way
 
-Pull request runs plan in three lanes, one at a time in each, and give way while
-a job of `main`, its merge queue or a release waits for a hosted Linux or Windows
+Pull request runs and dispatches of the public checks on a branch plan one at a
+time, and give way while a job has waited a minute for a hosted Linux or Windows
 machine ([rule](ci.md#pull-requests-give-way-to-merges-and-releases)). While the
-repository variable `PULL_REQUESTS_GIVE_WAY` is `off`, pull request runs plan at
-once again and don't give way.
+repository variable `PULL_REQUESTS_GIVE_WAY` is `off`, these runs plan at once
+and don't give way.
 
 ```sh
 # off
@@ -145,8 +145,8 @@ gh variable delete PULL_REQUESTS_GIVE_WAY --repo hebbianai/dure
 ```
 
 A job reads it when GitHub creates it, so it counts for runs that start after the
-change. Runs already waiting in a lane keep their place; a run at the front of
-one goes on at the latest 15 minutes after it started.
+change. Runs already waiting in the line keep their place; the run at its front
+goes on after 15 minutes at the latest.
 
 ## Leaving macOS checks to the merge queue
 

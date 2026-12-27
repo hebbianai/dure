@@ -5,16 +5,17 @@ import type { FolderQuestion } from "@/lib/ipc/dureFolderQuestions";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useFailedStarts } from "@/lib/work/failedStartStore";
-import { useFolderQuestions } from "./folderQuestions";
+import { useAskingServers, useFolderQuestions } from "./folderQuestions";
 
 interface Watch {
 	profiles(): ReadonlySet<string>;
 	apply(profileId: string): void;
+	opened(profileId: string): void;
 	withdraw(profileId: string): void;
 }
 const feed = vi.hoisted(() => ({
 	read: vi.fn<(server?: string) => Promise<readonly unknown[]>>(async () => []),
-	watched: new Map<string, { changed(): void; lost(): void }>(),
+	watched: new Map<string, { opened(): void; changed(): void; lost(): void }>(),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
@@ -26,9 +27,13 @@ vi.mock("@/lib/ipc/dureFolderQuestions", async (original) => ({
 }));
 vi.mock("@/lib/agents/backendProfileFeedWatch", () => ({
 	backendFeedRetryDelayMs: () => 1,
-	installBackendProfileFeedWatch: ({ profiles, apply, withdraw }: Watch) => {
+	installBackendProfileFeedWatch: ({ profiles, apply, opened, withdraw }: Watch) => {
 		for (const id of profiles())
-			feed.watched.set(id, { changed: () => apply(id), lost: () => withdraw(id) });
+			feed.watched.set(id, {
+				opened: () => opened(id),
+				changed: () => apply(id),
+				lost: () => withdraw(id),
+			});
 		return () => {
 			for (const id of profiles()) {
 				feed.watched.delete(id);
@@ -82,4 +87,24 @@ it("asks about a server's folders too, oldest first, until the server is out of 
 	expect(result.current).toEqual([here]);
 	act(() => useBackendCompatibilityStore.setState({ profiles: [] }));
 	expect([...feed.watched.keys()]).toEqual(["local"]);
+});
+
+it("knows the servers that hear this app, from when the feed opens until it is lost (#4448)", async () => {
+	const profiles = [{ id: "build-box", kind: "ssh" }] as DureBackendProfileSummary[];
+	useBackendCompatibilityStore.setState({ profiles });
+	feed.read.mockResolvedValue([]);
+	const { unmount } = renderHook(() => useFolderQuestions(true));
+	await waitFor(() => expect(feed.watched.size).toBe(2));
+	const asking = () => [...useAskingServers.getState().servers];
+	expect(asking()).toEqual([]);
+	await act(async () => {
+		for (const { opened } of feed.watched.values()) opened();
+	});
+	// This computer is no server.
+	expect(asking()).toEqual(["build-box"]);
+	await act(async () => feed.watched.get("build-box")?.lost());
+	expect(asking()).toEqual([]);
+	await act(async () => feed.watched.get("build-box")?.opened());
+	unmount();
+	expect(asking()).toEqual([]);
 });
