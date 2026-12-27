@@ -161,9 +161,15 @@ impl Claude {
 
     /// The app read account A at `captured_ago_s` before now: each weekly
     /// window with the model it is for, if any, and its share used, all
-    /// resetting in an hour.
-    fn read_usage(&self, captured_ago_s: i64, windows: &[(Option<&str>, f64)]) {
+    /// resetting at `resets_in_s` from now.
+    fn read_usage_reset(
+        &self,
+        captured_ago_s: i64,
+        resets_in_s: i64,
+        windows: &[(Option<&str>, f64)],
+    ) -> i64 {
         let now_s = now_ms().unwrap() / 1_000;
+        let resets_s = now_s + resets_in_s;
         let windows = windows
             .iter()
             .map(|(model, used)| {
@@ -173,7 +179,7 @@ impl Claude {
                     "weekly"
                 };
                 json!({"id": format!("{kind}-{model:?}"), "kind": kind, "model": model,
-                    "usedPercent": used, "resetsAt": now_s + 3_600})
+                    "usedPercent": used, "resetsAt": resets_s})
             })
             .collect::<Vec<_>>();
         fs::write(
@@ -184,10 +190,25 @@ impl Claude {
             .to_string(),
         )
         .unwrap();
+        resets_s * 1_000
+    }
+
+    /// The app read account A at `captured_ago_s` before now: each weekly
+    /// window with the model it is for, if any, and its share used, all
+    /// resetting in an hour.
+    fn read_usage(&self, captured_ago_s: i64, windows: &[(Option<&str>, f64)]) -> i64 {
+        self.read_usage_reset(captured_ago_s, 3_600, windows)
     }
 
     /// Recovery for Claude over accounts A and B, from long before any limit.
     async fn recover(&self, enabled: bool, continue_after_reset: bool) {
+        let expected_revision = self
+            .state()
+            .store
+            .provider_recovery_policy(&ProviderIdV1::new(CLAUDE).unwrap())
+            .await
+            .unwrap()
+            .map_or(0, |policy| policy.revision);
         let account_b = ProviderCredentialProfileV1 {
             reference_id: "account-b".into(),
             credential_generation: "account-b-generation".into(),
@@ -199,8 +220,8 @@ impl Claude {
                 &ProviderRecoveryPolicyPutV1 {
                     schema_version: 1,
                     provider_id: ProviderIdV1::new(CLAUDE).unwrap(),
-                    expected_revision: 0,
-                    idempotency_key: "claude-policy".into(),
+                    expected_revision,
+                    idempotency_key: format!("claude-policy-{expected_revision}"),
                     enabled,
                     accounts: [self.login.clone(), account_b]
                         .into_iter()
@@ -216,6 +237,17 @@ impl Claude {
             )
             .await
             .unwrap();
+    }
+
+    /// What `agent_recovery.waits` serves.
+    async fn waits(&self) -> Value {
+        crate::provider_recovery_api::invoke(
+            self.state(),
+            "agent_recovery.waits",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .await
+        .unwrap()
     }
 
     /// The Agents one Host pass woke the owner for, with `sent` the
@@ -259,7 +291,7 @@ impl Claude {
 async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
     let mut claude = claude().await;
     claude.recover(true, true).await;
-    claude.read_usage(60, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+    let resets_at_ms = claude.read_usage(60, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
     claude.record(&[limit_message("Fable")]);
     claude.show(dialog("dialog-1"));
     let mut sent = BTreeSet::new();
@@ -281,6 +313,13 @@ async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
         "{hold:?}"
     );
     assert!(claude.prompts.requests().is_empty());
+    // Recovery left the Agent at its limit dialog, so `limitsReached` still
+    // reports the episode for Work until it ends.
+    assert_eq!(
+        claude.waits().await["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
+            "resetsAtMs": resets_at_ms}])
+    );
     let [stored] = stored_records(claude.state()).await.try_into().unwrap();
     let mut fields = stored["nativeFailure"]
         .as_object()
@@ -430,18 +469,108 @@ async fn a_limit_dialog_waits_for_a_reading_that_finds_its_model_used_up() {
     assert_eq!(attempt.native_failure.attention_id, "dialog-1");
 }
 
-/// With recovery off, nothing moves the Agent, so its dialog is not read.
+/// With recovery off (either no policy or disabled), Claude's limit dialog is
+/// still read and listed in `agent_recovery.waits`'s `limitsReached` until
+/// the episode ends or a newer reading clears it (#4592). Nothing moves the
+/// Agent or types into the dialog, and turning recovery on while it stands
+/// picks it up immediately.
 #[tokio::test]
-async fn with_recovery_off_a_limit_dialog_is_not_read() {
+async fn with_recovery_off_a_limit_dialog_is_listed_until_its_episode_ends() {
+    for disabled_policy in [false, true] {
+        let mut claude = claude().await;
+        if disabled_policy {
+            claude.recover(false, false).await;
+        }
+        let resets_at_ms = claude.read_usage(60, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+        claude.record(&[limit_message("Fable")]);
+        claude.show(dialog("dialog-1"));
+        let mut sent = BTreeSet::new();
+        assert_eq!(claude.scan(&mut sent).await, ["g"], "{disabled_policy}");
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert!(claude.attempts().await.is_empty());
+        assert!(claude.prompts.requests().is_empty());
+        let waits = claude.waits().await;
+        assert_eq!(
+            waits["limitsReached"],
+            json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
+                "resetsAtMs": resets_at_ms}]),
+            "{disabled_policy}"
+        );
+        assert_eq!(waits["waits"], json!([]));
+        // The same reading costs no Host look or store write.
+        claude.hosts.inspections();
+        assert_eq!(
+            without_writes(claude.state(), claude.advance()).await,
+            Ok(AgentRecoveryHoldV1::Released)
+        );
+        assert_eq!(claude.hosts.inspections(), 0);
+        // A newer reading updates the reset.
+        let later_ms =
+            claude.read_usage_reset(1, 7_200, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+        assert_eq!(claude.scan(&mut sent).await, ["g"]);
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert_eq!(
+            claude.waits().await["limitsReached"][0]["resetsAtMs"],
+            json!(later_ms)
+        );
+        // Once the episode ends, the fact ends too.
+        claude.show(resting(5));
+        assert_eq!(claude.scan(&mut sent).await, NOBODY);
+        assert_eq!(claude.waits().await["limitsReached"], json!([]));
+    }
+    // Turning recovery on while the dialog is still listed lets recovery pick
+    // up the open dialog without waiting for another usage reading.
     let mut claude = claude().await;
     claude.recover(false, false).await;
     claude.read_usage(60, &[(None, 100.0)]);
     claude.record(&[limit_message("weekly")]);
     claude.show(dialog("dialog-1"));
     let mut sent = BTreeSet::new();
-    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        claude.waits().await["limitsReached"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    claude.recover(true, false).await;
+    assert_eq!(
+        claude.advance().await,
+        Err("agent_recovery_accounts_exhausted")
+    );
+    assert_eq!(claude.attempts().await.len(), 1);
+}
+
+/// With recovery on for Claude, an agent pinned to its account is not moved,
+/// and its open limit dialog is still listed in `limitsReached` until the
+/// episode ends.
+#[tokio::test]
+async fn a_pinned_claude_agent_at_its_limit_dialog_is_listed_in_limits_reached() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude
+        .state()
+        .store
+        .put_agent_recovery_pin(&claude.agent_id, true, 100)
+        .await
+        .unwrap();
+    let resets_at_ms = claude.read_usage(60, &[(None, 100.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
     assert!(claude.attempts().await.is_empty());
+    assert_eq!(
+        claude.waits().await["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "dialog-1",
+            "resetsAtMs": resets_at_ms}])
+    );
+    claude.show(resting(5));
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert_eq!(claude.waits().await["limitsReached"], json!([]));
 }
 
 /// The person closed Claude's limit dialog, and the turn it stood over reads
