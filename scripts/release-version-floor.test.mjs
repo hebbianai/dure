@@ -358,6 +358,22 @@ describe("the newest release tag a release may follow (#1598)", () => {
       ]);
     });
 
+    test("steps past its own tag when that tag's commit names this run", () => {
+      const ownSha = "e".repeat(40);
+      const routes = {
+        ...rerun.routes,
+        [`repos/${repository}/git/ref/tags/v0.2.121`]: { object: { type: "commit", sha: ownSha } },
+        [`repos/${repository}/contents/package.json?ref=${ownSha}`]: manifest("0.2.121"),
+        [`repos/${repository}/commits/${ownSha}`]: {
+          commit: { committer: { date: tagDate }, message: versionCommitMessage("v0.2.121", "4300") },
+          parents: [{ sha: "b".repeat(40) }],
+        },
+      };
+      const { value, lines, reads } = floor({ ...rerun, routes }, { currentRunId: "4300" });
+      expect({ value, lines }).toEqual({ value: "0.2.120", lines: [] });
+      expect(reads).not.toContain(`repos/${repository}/actions/runs/4300`);
+    });
+
     test("judges the release before its own tag like any other", () => {
       const refused = floor(
         { ...rerun, routes: { ...rerun.routes, [route.workflow]: { status: "diverged" } } },
