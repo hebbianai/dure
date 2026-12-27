@@ -144,7 +144,10 @@ function NativeAgentToolbarControls({
 					toolbarControls.visible("account", { mustShow: account.mustShow }) &&
 					toolbarControls.slot(
 						"account",
-						<AgentCredentialSwitcher {...account.switcher} />,
+						<AgentCredentialSwitcher
+							{...account.switcher}
+							model={runtime.launchSelection?.presentation.loaded ? runtime.launchSelection.presentation.model : null}
+						/>,
 					)}
 				{backendManaged &&
 					runtime.launchSelection &&

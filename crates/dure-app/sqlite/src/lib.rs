@@ -96,6 +96,7 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 mod workflow;
@@ -159,7 +160,17 @@ impl SqliteDomainStore {
     /// are enabled, so a database requiring a newer host fails closed before
     /// any domain schema or record is changed.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, DomainStoreErrorV1> {
-        let (pool, path, schema_info) = schema::open_database(path.as_ref()).await?;
+        Self::open_boxed(path.as_ref().to_owned()).await
+    }
+
+    /// Boxed, so that this crate compiles the schema and its migrations once: a
+    /// program that awaits an `async fn` compiles its body again.
+    fn open_boxed(path: PathBuf) -> DomainStoreFuture<'static, Self> {
+        Box::pin(Self::open_at(path))
+    }
+
+    async fn open_at(path: PathBuf) -> Result<Self, DomainStoreErrorV1> {
+        let (pool, path, schema_info) = schema::open_database(&path).await?;
         let store = Self {
             pool,
             path,

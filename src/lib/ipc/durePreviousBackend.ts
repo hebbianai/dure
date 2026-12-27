@@ -23,6 +23,12 @@ const ENDS = [
 	"failed",
 ] as const;
 
+const STARTS = ["starting", "up", "failed"] as const;
+
+/** Whether this computer's backend can be asked (#4418): it starts, also while
+ * a failed attempt is repeated; it is up; or its start took longer than the
+ * app allows. Attempts go on after that, so `up` can follow `failed`. */
+export type BackendStart = (typeof STARTS)[number];
 export type PreviousBackendCheckName = (typeof CHECKS)[number];
 /** Where the end a person asked for stands, or how it went. */
 export type PreviousBackendEnd = (typeof ENDS)[number];
@@ -60,6 +66,8 @@ export interface ShownPreviousBackend {
 	readonly startingCurrent: boolean;
 	/** This computer's backend is still starting while its store schema upgrades. */
 	readonly updatingData: boolean;
+	/** Null where the native app doesn't say: nothing is made of it then. */
+	readonly start: BackendStart | null;
 }
 
 const text = (value: unknown) =>
@@ -113,6 +121,7 @@ export function parseShownPreviousBackend(
 		underWay: shown.underWay === true,
 		startingCurrent: shown.startingCurrent === true,
 		updatingData: shown.updatingData === true,
+		start: STARTS.find((known) => known === shown.start) ?? null,
 	};
 }
 

@@ -163,6 +163,7 @@ function formatPaneInfoValue(field: PaneInfoField): string {
 				recovering: () => t("workspace.health.recovering"),
 				stale: () => t("workspace.health.notResponding"),
 				error: () => t("workspace.health.connectionError"),
+				ended: () => t("common.exited"),
 			});
 		case "timestamp": {
 			const timestamp = Number(field.value);

@@ -2,10 +2,12 @@
 //! Unlike [`crate::is_this_accounts_folder`], a link is refused, and so is
 //! anything its group or others can reach.
 
-use std::fs::{self, Metadata};
+#[cfg(unix)]
+use std::fs::Metadata;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use crate::Entry;
 
 /// Why a folder or file is not taken as this account's alone.
 #[derive(Debug)]
@@ -35,40 +37,43 @@ impl From<io::Error> for NotOwnerOnly {
 
 /// Whether what `metadata` describes is this account's, with no access for
 /// its group or others.
+#[cfg(unix)]
 #[must_use]
 pub fn owner_only(metadata: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
     // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
     metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o077 == 0
 }
 
 /// # Errors
-/// When `path` is missing, a link, no folder, or not [`owner_only`].
+/// When `path` is missing, a link, no folder, or not [`Entry::owner_only`].
 pub fn assert_owner_directory(path: &Path) -> Result<(), NotOwnerOnly> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    let entry = Entry::at(path)?;
+    if !entry.metadata().is_dir() || entry.is_link() {
         return Err(NotOwnerOnly::Refused(
             "backend root must be a non-symlink directory",
         ));
     }
-    if !owner_only(&metadata) {
-        return Err(NotOwnerOnly::Refused("backend root must be owner-only"));
-    }
-    Ok(())
+    refuse_others(&entry, "backend root must be owner-only")
 }
 
 /// # Errors
-/// When `path` is missing, a link, no plain file, or not [`owner_only`].
+/// When `path` is missing, a link, no plain file, or not [`Entry::owner_only`].
 pub fn assert_owner_regular_file(path: &Path) -> Result<(), NotOwnerOnly> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    let entry = Entry::at(path)?;
+    if !entry.metadata().is_file() || entry.is_link() {
         return Err(NotOwnerOnly::Refused(
             "backend database must be a regular file",
         ));
     }
-    if !owner_only(&metadata) {
-        return Err(NotOwnerOnly::Refused("backend database must be owner-only"));
+    refuse_others(&entry, "backend database must be owner-only")
+}
+
+fn refuse_others(entry: &Entry, why: &'static str) -> Result<(), NotOwnerOnly> {
+    if entry.owner_only() {
+        return Ok(());
     }
-    Ok(())
+    Err(NotOwnerOnly::Refused(entry.way_out().unwrap_or(why)))
 }
 
 /// The canonical path of the folder `name` in `parent`, made private if it
@@ -87,10 +92,11 @@ pub fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, N
     Ok(path.canonicalize()?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt, symlink};
 
     #[test]
     fn makes_a_private_folder_and_takes_it_again() {

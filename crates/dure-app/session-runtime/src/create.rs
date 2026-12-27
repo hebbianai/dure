@@ -19,7 +19,7 @@ use hmux_client::{
     ManagedCreateRequest, ManagedSessionCreator,
 };
 
-use crate::{CheckoutSessionRuntime, SessionCheckoutError, managed_identity};
+use crate::{AbandonedCreation, CheckoutSessionRuntime, SessionCheckoutError, managed_identity};
 
 impl CheckoutSessionRuntime {
     /// Reserve first, retain the exact resource, then let the runtime create.
@@ -28,9 +28,13 @@ impl CheckoutSessionRuntime {
         &self,
         request: ManagedCreateRequest,
     ) -> Result<CreatedManagedSession, SessionCheckoutError> {
-        self.execute_create(request, None, false, |creator, request| {
-            creator.create(request)
-        })
+        self.execute_create(
+            request,
+            None,
+            false,
+            AbandonedCreation::Close,
+            |creator, request| creator.create(request),
+        )
         .await
     }
 
@@ -40,9 +44,13 @@ impl CheckoutSessionRuntime {
         &self,
         request: ManagedCreateRequest,
     ) -> Result<ManagedCreateAdvanceResolution, SessionCheckoutError> {
-        self.execute_create(request, None, true, |creator, request| {
-            creator.create_or_reconcile_and_advance(request)
-        })
+        self.execute_create(
+            request,
+            None,
+            true,
+            AbandonedCreation::Close,
+            |creator, request| creator.create_or_reconcile_and_advance(request),
+        )
         .await
     }
 
@@ -60,8 +68,10 @@ impl CheckoutSessionRuntime {
         F: FnOnce() -> Fut + Send + 'static,
         Fut: Future<Output = Result<T, E>> + Send,
     {
-        self.execute_retained(request, None, true, move |_| launch())
-            .await
+        self.execute_retained(request, None, true, AbandonedCreation::Close, move |_| {
+            launch()
+        })
+        .await
     }
 
     /// Keep the checkout on this root while Hmux allocates and reconciles its
@@ -72,9 +82,13 @@ impl CheckoutSessionRuntime {
         source_binding: Option<SessionCheckoutBindingV1>,
         request: ManagedCreateRequest,
     ) -> Result<ManagedCreateAdvanceResolution, SessionCheckoutError> {
-        self.execute_create(request, source_binding, false, |creator, request| {
-            creator.create_or_reconcile_and_advance(request)
-        })
+        self.execute_create(
+            request,
+            source_binding,
+            false,
+            AbandonedCreation::Close,
+            |creator, request| creator.create_or_reconcile_and_advance(request),
+        )
         .await
     }
 
@@ -83,6 +97,7 @@ impl CheckoutSessionRuntime {
         request: ManagedCreateRequest,
         source_binding: Option<SessionCheckoutBindingV1>,
         advance: bool,
+        abandoned: AbandonedCreation,
         launch: F,
     ) -> Result<T, SessionCheckoutError>
     where
@@ -96,6 +111,7 @@ impl CheckoutSessionRuntime {
             request,
             source_binding,
             advance,
+            abandoned,
             move |prepared| async move {
                 Ok(tokio::task::spawn_blocking(move || launch(creator, prepared)).await??)
             },
@@ -103,11 +119,12 @@ impl CheckoutSessionRuntime {
         .await
     }
 
-    async fn execute_retained<T, E, F, Fut>(
+    pub(super) async fn execute_retained<T, E, F, Fut>(
         &self,
         request: ManagedCreateRequest,
         source_binding: Option<SessionCheckoutBindingV1>,
         advance: bool,
+        abandoned: AbandonedCreation,
         launch: F,
     ) -> Result<T, E>
     where
@@ -138,17 +155,25 @@ impl CheckoutSessionRuntime {
                 reconcile.session_id(),
                 reconcile.workspace_id(),
             );
+            let replacement = matches!(abandoned, AbandonedCreation::CloseReplacementOf(_));
+            let mut launched = false;
             let created = async {
-                runtime
+                let binding = runtime
                     .prepare_checkout(identity, request.provider_cwd(), source_binding, || {
                         runtime.reserve_creation(request.clone(), advance)
                     })
                     .await?;
+                if replacement {
+                    refuse_uncovered_directory(&binding, request.provider_cwd()).await?;
+                }
+                launched = true;
                 launch(request).await
             }
             .await;
-            if created.is_err() {
-                runtime.reconcile_creation(reconcile).await?;
+            // A Refresh that never reached the runtime leaves its target to the
+            // next one: another Refresh may be launching the same target.
+            if created.is_err() && (launched || !replacement) {
+                runtime.reconcile_creation(reconcile, abandoned).await?;
             }
             created
         })
@@ -294,6 +319,54 @@ pub(super) async fn claim_admission(
     let binding = admission.binding().clone();
     admission.finish().await?;
     Ok(binding)
+}
+
+/// Whether the claim this binding names protects `cwd` from removal. A linked
+/// worktree inside the claimed one is a checkout of its own. `None` when the
+/// Git metadata of `cwd` cannot tell, for example because it was removed.
+pub(super) async fn covers_directory(
+    binding: &SessionCheckoutBindingV1,
+    cwd: &Path,
+) -> Result<Option<bool>, SessionCheckoutError> {
+    let (binding, cwd) = (binding.clone(), cwd.to_path_buf());
+    Ok(
+        tokio::task::spawn_blocking(move || match &binding.registration {
+            Some(registration) => capture_git_checkout_registration(&cwd)
+                .ok()
+                .flatten()
+                .map(|live| live.instance.canonical_path == registration.instance.canonical_path),
+            None => {
+                let claimed = Path::new(&binding.working_directory);
+                Some(
+                    claimed == cwd
+                        || std::fs::canonicalize(claimed)
+                            .ok()
+                            .zip(std::fs::canonicalize(&cwd).ok())
+                            .is_some_and(|(claimed, cwd)| claimed == cwd),
+                )
+            }
+        })
+        .await?,
+    )
+}
+
+/// `claim_registration` can answer with a claim on the folder of an earlier
+/// launch. A Refresh must not start an agent under it.
+async fn refuse_uncovered_directory(
+    binding: &SessionCheckoutBindingV1,
+    cwd: &Path,
+) -> Result<(), SessionCheckoutError> {
+    if covers_directory(binding, cwd)
+        .await?
+        .unwrap_or_else(|| Path::new(&binding.working_directory) == cwd)
+    {
+        return Ok(());
+    }
+    Err(GitCheckoutInstanceError {
+        code: "worktree_identity_changed",
+        message: "an earlier launch of this session still holds another working directory".into(),
+    }
+    .into())
 }
 
 /// A binding keeps the checkout registration captured at its first launch. A

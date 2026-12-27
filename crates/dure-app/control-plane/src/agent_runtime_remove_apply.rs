@@ -152,6 +152,7 @@ pub(super) async fn finish_locked(
     else {
         return Ok(());
     };
+    state.rehost_watches.forget(&close.intent.source.agent_id);
     if removal.completed_at_ms.is_some() {
         return Ok(());
     }

@@ -4,13 +4,49 @@ import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { type AgentDisplayState, presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { restingText } from "@/lib/agents/restingWords";
+import { useBackendStart } from "@/lib/platform/previousBackend";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
 import { useStore } from "@/store";
+
+/** Whether an ended session of one of this app's agents may only rest. This
+ * computer's backend ends the sessions of agents it puts to rest (#3928), and
+ * until it is up it can't say which those are (#4418). */
+function useExitUnsaid(id: string | undefined): boolean {
+	const unsaid = useAgentAttention((facts) => id !== undefined && facts.recoveryUnknown[id] === true);
+	return useAgentBackendStart(id) !== null && unsaid;
+}
+
+function useAgentBackendStart(id: string | undefined) {
+	return useBackendStart(
+		useStore((store) => {
+			const agent = id === undefined ? undefined : agentIndexOf(store.agents).get(id);
+			return agent && agentBackendProfileId(agent);
+		}),
+	);
+}
+
+/** The state a list marks one of this app's agents with: none while its
+ * backend, still to come up, hasn't said it (#4418). */
+export function useAgentMarkedState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentShownState(id);
+	const start = useAgentBackendStart(id);
+	const unsaid = useExitUnsaid(id);
+	const unread = unsaid || start === "starting" || start === "failed";
+	return unread && state === "unknown" ? undefined : state;
+}
+
+/** The state of one of this app's agents, as its row shows it. */
+export function useAgentShownState(id: string | undefined): AgentDisplayState | undefined {
+	const state = useAgentAttention((facts) => (id === undefined ? undefined : facts.displayStates[id]));
+	const unsaid = useExitUnsaid(id);
+	return unsaid && state === "exited" ? "unknown" : state;
+}
 
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
@@ -22,7 +58,7 @@ export function useAppAgentNow(
 		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
 	);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
-	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
+	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>
 		sessionId === undefined ? undefined : state.sessionAgentRuntimeState[sessionId],
 	);

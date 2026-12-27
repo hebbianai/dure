@@ -568,6 +568,63 @@ PROFILE being the computer's name for it. The computer passes it on only while
 its person allows relays from this backend to that one; otherwise it reports
 the message not delivered, or unsupported.
 
+## One session, one job
+
+As far as possible, a session does one job. When a new job comes that has
+nothing to do with yours, don't take it on: give it to another agent, or start
+one with `dure run`. A small question, or a step your own job needs, is not a
+new job. When your job is done, say so, so that you can be ended.
+
+### When you have too much to do
+
+An agent that already has too much should split it. Any agent can get there,
+not only one that leads others: you compact your conversation often, messages
+come faster than you finish them, or you run nearly every command yourself.
+Don't wait to be told; when you see it, decide yourself whether part of your
+work can go to another agent:
+
+- **Several kinds of work:** give one kind away, with the agents that report to
+  you about it. Choose one whole kind, not a random half.
+- **One large task:** give away a part that can go on without you, with its own
+  files and checks, and keep putting the results together yourself. If no part
+  can go on alone, carry on.
+- **The person or the project's instructions say not to hand work over:** then
+  don't.
+
+Hand over one part at a time, and see whether it helped before you hand over
+another:
+
+1. **Write the brief to a file:** the state of the work, what is open, where it
+   is (branch, worktree, issue), whom to report to, and the limits and safety
+   rules you were given that apply to it. Put no passwords, keys or tokens in
+   it, and keep the file out of what gets committed. Ask the new agent to
+   answer once it has read the brief and looked at the current state itself.
+2. **Pass on nothing you can't give.** The new agent has no permission you
+   don't have. An approval a person gave you is not passed on, and the new
+   agent asks again, unless the person said that the approval may go with the
+   work: then quote their words in the brief. Decisions that belong to the
+   person stay with the person.
+3. **Give it to one agent.** An idle agent that already knows that work is
+   best; `dure ls` shows who is idle. Send it the brief with
+   `dure send AGENT --file brief.md`. Otherwise start one with
+   `dure run --prompt-file brief.md`: it becomes your child, and its results
+   come back to you. Limits on accounts, usage and this computer's load apply
+   as for every start.
+4. **Wait for its answer.** Until the new agent says it has read the brief and
+   looked at the current state itself, the work is still yours. This matters
+   most for what must never run twice or be dropped: a deploy, a payment, an
+   order.
+5. **Then stop doing that work.** Don't do it in parallel.
+6. **Then tell each agent that reports to you about that work** whom to write
+   to from now on: `dure send REPORTER "From now on, send your reports on
+   <work> to <agent>."` Forward what still arrives about it to the new agent.
+7. **Say what you did, in one line of your answer:** `Handed <work> to
+   <agent>.` Tell the agent that manages you the same with `dure send`.
+
+If a limit stops the start, or no agent can take the work, tell the agent that
+manages you, or the person with `dure notify` if nobody manages you, and carry
+on.
+
 ## Choose a Run account
 
 Without `--account` a Run, headless or not, uses the provider account selected in
@@ -1717,8 +1774,8 @@ whose first word is `/name`, is sent without the header and cannot take
 (`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
 terminal agent) and a Chat of a provider other than Claude Code would hand it to
 the agent as a message, and such a provider's terminal may drop it during a turn;
-`dure wait` for the turn, then send it again. Claude Code runs one sent during a
-turn by itself.
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a turn by itself. A terminal takes a long command for pasted text and hands it to the agent as a message, so one over 800 characters (a tab counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex,
+is refused with nothing sent (`dure_send_command_too_long`), also with `--no-enter`. Claude Code takes fewer lines in a terminal of under 12 rows, which is not checked. Text after a Codex command that takes none, such as `/compact`, is refused as well. Shorten it, or send the details first as a message.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
