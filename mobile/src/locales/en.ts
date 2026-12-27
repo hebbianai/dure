@@ -1050,6 +1050,7 @@ export const en: Record<string, string> = {
   "agents.chat.turnFailure.connectionLost": "Turn failed: the connection to the provider was lost.",
   "agents.chat.turnFailure.runtimeOutdated": "Turn failed: this model needs a newer Claude runtime than this version of Dure includes.",
   "agents.chat.turnFailure.runtimeReplaced": "Turn failed: the session runtime was replaced.",
+  "agents.chat.turnFailure.thisModelLimit": "This account has reached its limit for this model.",
   "agentChat.permission.named": "The agent asks to use {tool}.",
   "agentChat.permission.unnamed": "The agent asks to use a tool.",
   "agentChat.permission.files": "The agent asks to change files.",
