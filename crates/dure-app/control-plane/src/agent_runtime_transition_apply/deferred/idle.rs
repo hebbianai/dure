@@ -15,6 +15,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use super::{HibernateBodyV1, ObservedIdleV1, hibernate_locked, idle_policy, session_has_inbox};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::left_work::{descendants, table_with};
 use crate::agent_runtime_transition_apply::source_background_work::work_records_readable;
 use crate::agent_runtime_transition_apply::{
     AgentRuntimeProjectionInspectObservationV1, RuntimeWorkspaceError,
@@ -784,13 +785,12 @@ const HELPERS_START_WITHIN_MS: u64 = 2 * 60 * 1_000;
 /// A process table that can't be read, or is incomplete, holds the Agent.
 async fn command_runs_under(process: u32) -> Result<bool, String> {
     tokio::task::spawn_blocking(move || {
-        let table = hebbian_process_sampler::SharedProcessSampler::host_default()?
-            .complete_process_snapshot_containing(process, Duration::from_millis(500))?;
+        let table = table_with(process, Duration::from_millis(500))?;
         let started = |pid| {
             hebbian_process_sampler::process_start_time(pid)
                 .and_then(hebbian_process_sampler::process_start_unix_ms)
         };
-        Ok::<_, std::io::Error>(command_under(&table.processes, process, started))
+        Ok::<_, std::io::Error>(command_under(&table, process, started))
     })
     .await
     .ok()
@@ -815,26 +815,13 @@ fn command_under(
             "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh"
         )
     };
-    let mut under = vec![root];
-    let mut at = 0;
-    while let Some(&parent) = under.get(at) {
-        at += 1;
-        for one in table {
-            if one.parent_pid != parent || under.contains(&one.pid) {
-                continue;
-            }
-            // One that ended since runs nothing any more.
-            if started(one.pid).is_some_and(|at| {
-                one.session_id != session
-                    || (is_shell(&one.command)
-                        && at > since.saturating_add(HELPERS_START_WITHIN_MS))
-            }) {
-                return Some(true);
-            }
-            under.push(one.pid);
-        }
-    }
-    Some(false)
+    Some(descendants(table, root).into_iter().any(|one| {
+        // One that ended since runs nothing any more.
+        started(one.pid).is_some_and(|at| {
+            one.session_id != session
+                || (is_shell(&one.command) && at > since.saturating_add(HELPERS_START_WITHIN_MS))
+        })
+    }))
 }
 
 /// [`look_at_terminal`] for an Agent that a schedule started, with what held

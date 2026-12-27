@@ -200,7 +200,7 @@ function AgentUpdateListRow({
 			</div>
 			{showingConfirm ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
-					<span className="text-xs text-destructive">
+					<span className="text-xs text-status-warn">
 						{t("agents.update.stopBackgroundConfirm")}
 					</span>
 					<div className="flex items-center gap-1.5">

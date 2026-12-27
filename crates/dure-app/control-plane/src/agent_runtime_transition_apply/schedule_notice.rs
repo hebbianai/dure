@@ -145,6 +145,8 @@ pub(crate) async fn retry(
     let intent = &transition.intent;
     let prompts = intent.pending_scheduled_prompts.as_deref().ok_or(CHANGED)?;
     let id = delivery_id(native::target_attempt_operation_id(&transition));
+    // What runs now, not what ran when the notice was first sent (#4681).
+    let left_work = left_work::look_again(state, &transition).await;
     let request = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id: authority.binding.runtime_kind_id.clone(),
         delivery_idempotency_key: format!("{}-{revision}", id.as_str()),
@@ -163,7 +165,7 @@ pub(crate) async fn retry(
             None,
             &[],
             0,
-        ),
+        ) + &left_work.text(),
         start_wait: None,
     };
     // Consume the revision before the write. A lost response, even across

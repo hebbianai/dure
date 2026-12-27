@@ -106,7 +106,9 @@ pub(super) async fn drive_prepared(
                     Err(kept) => Err(kept),
                 };
                 let stopped = match ready {
-                    Ok(()) => stop_source(state, &transition).await,
+                    // Boxed, as the notice below: a step's own state would make
+                    // every caller's future that much larger (#4681).
+                    Ok(()) => Box::pin(stop_source(state, &transition)).await,
                     Err(kept) => Err(kept),
                 };
                 prepared_profile = Some(prepared);
@@ -231,11 +233,11 @@ pub(super) async fn drive_prepared(
                                 },
                             );
                         }
-                        super::successor_prompt::tell_committed_target(
+                        Box::pin(super::successor_prompt::tell_committed_target(
                             state,
                             &committed,
                             launched_at_ms.unwrap_or(transition.updated_at_ms),
-                        )
+                        ))
                         .await;
                         committed
                     }
