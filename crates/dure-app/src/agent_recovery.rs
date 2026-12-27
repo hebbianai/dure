@@ -624,13 +624,16 @@ pub trait AgentRecoveryStore: Send + Sync {
     /// stop superseded leaves the list when its attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
 
-    /// The wait after a passing fault is over at `now_ms`, since a person asked
-    /// the Agent to go on. False when that attempt no longer waits.
-    fn end_passing_fault_wait<'a>(
+    /// What a person chose for the Agent that waits in `attempt_id` after a
+    /// passing fault: the wait is over at `now_ms`, or the attempt stops.
+    /// The failure it was for; none when that attempt no longer waits.
+    fn settle_passing_fault<'a>(
         &'a self,
+        agent_id: &'a AgentIdV1,
         attempt_id: &'a str,
+        go_on: bool,
         now_ms: i64,
-    ) -> DomainStoreFuture<'a, bool>;
+    ) -> DomainStoreFuture<'a, Option<AgentNativeTurnFailureV1>>;
 
     /// Every native terminal Agent whose expired sign-in recovery moves to
     /// another account, in Agent order: by the same preconditions the owner

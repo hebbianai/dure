@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentNativeTurnFailureV1,
-    AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStopV1, AgentRecoveryStore as _,
+    AgentPassingFaultCauseV1, AgentRecoveryAttemptV1, AgentRecoveryStore as _,
     AgentRuntimeSelectionV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, DomainStoreErrorV1,
 };
 use dure_provider_profile::transcript::{ApiError, writes_api_errors};
@@ -210,37 +210,25 @@ pub(crate) async fn settle(
     go_on: bool,
     now_ms: i64,
 ) -> Result<bool, DomainStoreErrorV1> {
-    let waits = state.store.agent_recovery_waits().await?;
-    if !waits.iter().any(|wait| {
-        wait.repairs_passing_fault && wait.agent_id == *agent_id && wait.attempt_id == attempt_id
-    }) {
-        return Ok(false);
-    }
-    if !go_on {
-        let left = state
-            .store
-            .stop_agent_recovery(attempt_id, &AgentRecoveryStopV1::Superseded)
-            .await?;
-        if let AgentRecoveryAttemptV1::Native(record) = &left {
-            let failure = &record.native_failure;
-            state.native_limits.decide(
-                agent_id,
-                &failure.terminal_epoch,
-                &failure.attention_id,
-                LimitDecisionV1::LeftStopped,
-                None,
-            );
-        }
-        return Ok(left.stopped().is_some());
-    }
-    let waited = state
+    let Some(failure) = state
         .store
-        .end_passing_fault_wait(attempt_id, now_ms)
-        .await?;
-    if waited {
+        .settle_passing_fault(agent_id, attempt_id, go_on, now_ms)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if go_on {
         state.goal_wakeup.notify_one();
+    } else {
+        state.native_limits.decide(
+            agent_id,
+            &failure.terminal_epoch,
+            &failure.attention_id,
+            LimitDecisionV1::LeftStopped,
+            None,
+        );
     }
-    Ok(waited)
+    Ok(true)
 }
 
 /// Whether the provider answers over the network this computer is on now. A

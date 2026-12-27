@@ -1607,40 +1607,44 @@ impl AgentRecoveryStore for SqliteDomainStore {
         })
     }
 
-    fn end_passing_fault_wait<'a>(
+    fn settle_passing_fault<'a>(
         &'a self,
+        agent_id: &'a AgentIdV1,
         attempt_id: &'a str,
+        go_on: bool,
         now_ms: i64,
-    ) -> DomainStoreFuture<'a, bool> {
+    ) -> DomainStoreFuture<'a, Option<AgentNativeTurnFailureV1>> {
         Box::pin(async move {
             let mut transaction = self
                 .pool
                 .begin_with("BEGIN IMMEDIATE")
                 .await
-                .map_err(|error| map_sqlx("end_passing_fault_wait", error))?;
-            let mut attempt = read_on(&mut transaction, attempt_id)
-                .await?
-                .ok_or_else(|| not_found(attempt_id))?;
-            let repairs = attempt.repairs_passing_fault();
-            let waits = match &mut attempt {
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            let Some(mut attempt) = read_on(&mut transaction, attempt_id).await? else {
+                return Ok(None);
+            };
+            let repairs = attempt.repairs_passing_fault() && attempt.agent_id() == agent_id;
+            let failure = match &mut attempt {
                 AgentRecoveryAttemptV1::Native(record)
                     if repairs
                         && record.stopped.is_none()
                         && record.continuation == AgentNativeRecoveryContinuationV1::NotStarted =>
                 {
-                    record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
-                    true
+                    if go_on {
+                        record.resume_at_ms = record.resume_at_ms.map(|at| at.min(now_ms));
+                    } else {
+                        record.stopped = Some(AgentRecoveryStopV1::Superseded);
+                    }
+                    record.native_failure.clone()
                 }
-                _ => false,
+                _ => return Ok(None),
             };
-            if waits {
-                save_on(&mut transaction, &attempt).await?;
-            }
+            save_on(&mut transaction, &attempt).await?;
             transaction
                 .commit()
                 .await
-                .map_err(|error| map_sqlx("end_passing_fault_wait", error))?;
-            Ok(waits)
+                .map_err(|error| map_sqlx("settle_passing_fault", error))?;
+            Ok(Some(failure))
         })
     }
 
