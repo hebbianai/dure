@@ -1175,7 +1175,7 @@ pub fn run_from_arguments(
 ) -> Result<RelayCompletion, RelayError> {
     let options = RelayOptions::parse(arguments)?;
     let capability = read_capability(&options.capability_file)?;
-    let (reader, writer) = accept_host(&options.endpoint)?;
+    let (reader, writer) = accept_host(&options.endpoint, &capability)?;
     let completion = run_session(
         reader,
         writer,

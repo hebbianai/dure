@@ -89,7 +89,6 @@ fn bundled_companion(current: &Path) -> Result<PathBuf, String> {
     Ok(current.join("bin").join("dure-control-plane"))
 }
 
-#[cfg(unix)]
 fn companion_in(directory: &Path) -> Result<PathBuf, String> {
     let expected = directory.join(format!("dure-control-plane{}", std::env::consts::EXE_SUFFIX));
     let command = canonicalize_optional(&expected, "managed provider runtime")?

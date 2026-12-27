@@ -11,7 +11,9 @@ use dure_backend_client::local_stream::{
     LocalListener, LocalReadHalf, LocalStream, LocalWriteHalf,
 };
 use hebbian_bounded_process::windows_job::WindowsJob;
+use hmac::{Hmac, Mac as _};
 use hmux_local_platform::transport::windows_named_pipe::unread_bytes;
+use sha2::Sha256;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::runtime::Runtime;
 use tokio::sync::watch;
@@ -41,12 +43,31 @@ pub(super) struct HostWriter {
     hangs_up: watch::Sender<bool>,
 }
 
-/// Waits for the host at `path`, which nobody else can reach afterwards.
-pub(super) fn accept_host(path: &Path) -> Result<(HostReader, HostWriter), RelayError> {
+/// What the relay sends before its first frame. The host can't see who made a
+/// pipe, and it is about to send the launch with Claude's whole environment.
+/// So the relay first shows that it has the launch's secret, for this endpoint
+/// only. `relayProof` in `process-relay-protocol.mjs` is the other half.
+fn relay_proof(capability: &str, endpoint: &Path) -> Result<String, RelayError> {
+    let endpoint = endpoint
+        .to_str()
+        .ok_or_else(|| RelayError::contract("endpoint_invalid"))?;
+    let mut proof = Hmac::<Sha256>::new_from_slice(capability.as_bytes())
+        .map_err(|_| RelayError::contract("capability_invalid"))?;
+    proof.update(format!("dure-claude-relay {endpoint}").as_bytes());
+    Ok(format!("{:x}", proof.finalize().into_bytes()))
+}
+
+/// Waits for the host at `path`, which nobody else can reach afterwards, and
+/// proves to it whose relay this is.
+pub(super) fn accept_host(
+    path: &Path,
+    capability: &str,
+) -> Result<(HostReader, HostWriter), RelayError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()?;
+    let proof = relay_proof(capability, path)?;
     let stream = runtime.block_on(async {
         let listener =
             LocalListener::bind(path).map_err(|_| RelayError::contract("endpoint_bind_failed"))?;
@@ -56,7 +77,10 @@ pub(super) fn accept_host(path: &Path) -> Result<(HostReader, HostWriter), Relay
                 .await
                 .map_err(|_| RelayError::contract("endpoint_accept_failed"))?;
             // Another account's program, or one that left, is not the host.
-            if let Ok(stream) = client.check().await {
+            let Ok(mut stream) = client.check().await else {
+                continue;
+            };
+            if stream.write_all(proof.as_bytes()).await.is_ok() {
                 return Ok::<LocalStream, RelayError>(stream);
             }
         }
@@ -245,5 +269,20 @@ impl ClaudeEnd {
             pipe.claude_left = Some(held(pipe.file.as_handle())?.unwrap_or(0));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The host's half has the same example in `relay-spawned-process.test.mjs`.
+    #[test]
+    fn the_host_expects_this_proof() {
+        let endpoint = Path::new(r"\\.\pipe\dure-00112233445566778899aabbccddeeff");
+        assert_eq!(
+            relay_proof("stand-in-capability-0123456789", endpoint).unwrap(),
+            "ca8459f36f23d0538e708739ba6f5d1728aed7588338be4c76a4073206498414"
+        );
     }
 }

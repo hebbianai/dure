@@ -18,8 +18,12 @@ use super::RelayError;
 pub(super) type HostReader = UnixStream;
 pub(super) type HostWriter = UnixStream;
 
-/// Waits for the host at `path`, which is then free again.
-pub(super) fn accept_host(path: &Path) -> Result<(HostReader, HostWriter), RelayError> {
+/// Waits for the host at `path`, which is then free again. The host sees by the
+/// socket's owner whose relay it is, so nothing has to be proven to it.
+pub(super) fn accept_host(
+    path: &Path,
+    _capability: &str,
+) -> Result<(HostReader, HostWriter), RelayError> {
     let listener = bind_endpoint(path)?;
     let result = listener
         .accept()
