@@ -999,24 +999,23 @@ jobs:
       - name: Lint app core
         run: pnpm app:verify:lints
 
-  app:
-    name: App core checks (${{ matrix.part }})
+  app-build:
+    name: App core checks (build ${{ matrix.set }})
     needs: plan
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
-    # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
-    # take most of the time, so they have parts of their own, cut by test program.
-    # control-plane has its library tests, the only ones that compile it unoptimized,
-    # and control-plane-programs every program but one, the size test's included.
-    # That one, default_checkpoint, starts and replaces whole backends, one test at
-    # a time: it has three parts, of which one skips the names the other two select.
+    # Compiles the tests of `pnpm app:verify` once for the app job's slices, and
+    # runs the doc tests; app-lints runs the rest. workspace is every package but
+    # the control plane. library has the control plane's library tests, the only ones
+    # that compile it unoptimized, and programs its other test programs, which start
+    # or measure a real backend.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, control-plane, control-plane-programs, backends, backend-replacement, backend-links]
-    # Only this part compiles the control plane's library test harness. It
-    # exceeds 6 GiB before linking, even with incremental compilation off.
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}
-    timeout-minutes: 60
+        set: [workspace, library, programs]
+    # Hosted in the merge queue too: the checkout's path is compiled into the
+    # programs, and each persistent runner has another one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1024,17 +1023,13 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # Persistent runners keep their caches; this action's post step removes
-        # existing cargo/bin files, including the runner's rustup executable.
-        if: runner.environment == 'github-hosted'
-        # All parts but the first build the same package, so they share its copy.
         with:
           workspaces: |
             crates/dure-app
           shared-key: app-core
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.set == 'library' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
@@ -1042,10 +1037,54 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Build the app core's tests
+        run: node scripts/app-core-tests.mjs build ${{ matrix.set }} --archive app-core-tests.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-core-tests-${{ matrix.set }}
+          path: app-core-tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          # A rerun of the job builds it again.
+          overwrite: true
+
+  app:
+    name: App core checks (${{ matrix.set }} ${{ matrix.slice }})
+    needs: [plan, app-build]
+    if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
+    # The slices of a set are together all of its tests (app-core-tests.mjs).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { set: workspace, slice: 1/2 }
+          - { set: workspace, slice: 2/2 }
+          - { set: library, slice: 1/2 }
+          - { set: library, slice: 2/2 }
+          - { set: programs, slice: 1/4 }
+          - { set: programs, slice: 2/4 }
+          - { set: programs, slice: 3/4 }
+          - { set: programs, slice: 4/4 }
+    # Hosted, as the job that builds the programs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        # A test of dure-team reads the manifests with cargo.
+        if: matrix.set == 'workspace'
+        run: rustup show active-toolchain
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
       - name: Provide the OpenSSH server the backend profile route tests start
-        if: runner.environment == 'github-hosted'
         # crates/dure-app/backend-client/tests/ssh_route.rs runs private sshds
         # on loopback, as hmux's route lab does on macOS.
         run: |
@@ -1053,11 +1092,11 @@ jobs:
             sh scripts/ci-apt-update.sh
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app-core-tests-${{ matrix.set }}
       - name: Test app core
-        env:
-          # Persistent runners skip the cache action that sets this on hosted runners.
-          CARGO_INCREMENTAL: "0"
-        run: pnpm app:verify:${{ matrix.part }}
+        run: node scripts/app-core-tests.mjs run ${{ matrix.set }} ${{ matrix.slice }} --archive app-core-tests.tar.zst
 
   desktop:
     name: Desktop checks
@@ -1241,6 +1280,7 @@ jobs:
       - hmux
       - hmux-linux
       - app-lints
+      - app-build
       - app
       - desktop
       - relay
@@ -1297,6 +1337,7 @@ jobs:
           HMUX_RESULT: ${{ needs.hmux.result }}
           HMUX_LINUX_RESULT: ${{ needs.hmux-linux.result }}
           APP_LINTS_RESULT: ${{ needs.app-lints.result }}
+          APP_BUILD_RESULT: ${{ needs.app-build.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}
           RELAY_RESULT: ${{ needs.relay.result }}

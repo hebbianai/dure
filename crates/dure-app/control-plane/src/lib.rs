@@ -281,8 +281,8 @@ pub use previous_backend::{
     PreviousBackendV1, end_previous_backend, previous_backend,
 };
 pub use service_lifecycle::{
-    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, activate_staged,
-    prepare_with_agent_conversation_runtimes, serve,
+    ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, ServiceFuture,
+    activate_staged, prepare_with_agent_conversation_runtimes, serve,
 };
 
 const BACKEND_ID: &str = "dure-local";
