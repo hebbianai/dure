@@ -23,6 +23,15 @@ pub(crate) struct Input {
     pub(crate) taken: bool,
 }
 
+/// What Claude answered to messages of a turn that then went on, because
+/// another message waited in it for its own answer.
+pub(crate) struct EarlierAnswer {
+    /// The client message IDs of the messages it answers.
+    pub(crate) to: Vec<String>,
+    /// Empty if Claude failed at them.
+    pub(crate) text: String,
+}
+
 pub(crate) struct Completed {
     /// Scoped to the agent's actual conversation, stable across reads.
     pub(crate) key: String,
@@ -32,6 +41,7 @@ pub(crate) struct Completed {
     /// A bounded read that did not reach the turn's start never proves all
     /// of its inputs came from one source.
     pub(crate) inputs_complete: bool,
+    pub(crate) earlier: Vec<EarlierAnswer>,
     pub(crate) response: Option<String>,
     pub(crate) chat_turn_id: Option<AgentTurnIdV1>,
     pub(crate) initial_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
@@ -173,6 +183,7 @@ impl Source {
                                     taken: true,
                                 })
                                 .collect(),
+                            earlier: Vec::new(),
                             response: turn.response,
                             chat_turn_id: None,
                         })
@@ -280,14 +291,27 @@ fn completes(item: &AgentTimelineItemDraftV1) -> bool {
     )
 }
 
-/// A result of Claude that didn't end the turn it came in: its driver goes on
-/// waiting for the turn's answer (`awaitLaterAnswer` in `agent-sdk-query.mjs`).
-fn is_result(item: &AgentTimelineItemDraftV1) -> bool {
-    matches!(
-        &item.body,
-        AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
-            if namespace == "provider.claude" && kind == "provider_event" && value["type"] == "result"
-    )
+/// The messages answered by a result of Claude that didn't end the turn it
+/// came in: its driver goes on waiting for the turn's answer
+/// (`awaitLaterAnswer` in `agent-sdk-query.mjs`), and whether it failed. A
+/// result names none if it ended work of Claude's own, or if an earlier driver
+/// wrote it. `None` for any other row.
+fn result_answers(item: &AgentTimelineItemDraftV1) -> Option<(Vec<String>, bool)> {
+    match &item.body {
+        AgentTimelineItemBodyV1::ProviderEvidence {
+            namespace,
+            kind,
+            value,
+        } if namespace == "provider.claude"
+            && kind == "provider_event"
+            && value["type"] == "result" =>
+        {
+            let answered = value["answered"].as_array().into_iter().flatten();
+            let answered = answered.filter_map(|id| Some(id.as_str()?.to_owned()));
+            Some((answered.collect(), value["failed"] == true))
+        }
+        _ => None,
+    }
 }
 
 /// Whether two completions end the same turn: by its ID, or by the message
@@ -332,15 +356,24 @@ async fn completed_turns(
             finished_at_ms: Some(rows[span.end - 1].created_at_ms),
             inputs: Vec::new(),
             inputs_complete: false,
+            earlier: Vec::new(),
             response: None,
             chat_turn_id: Some(id.clone()),
             initial_prompt_digest: None,
         };
         for index in span {
             let unexplained_end = row_turns[index].is_none() && ends(&rows[index]);
-            if unexplained_end || is_result(&rows[index]) {
-                // Something else ended here: the words so far are its own.
-                turn.response = None;
+            let result = result_answers(&rows[index]);
+            if unexplained_end || result.is_some() {
+                // Something else ended here: the words so far are its own,
+                // unless the result names the messages it answers.
+                let said = turn.response.take();
+                if let Some((to, failed)) = result
+                    && !to.is_empty()
+                {
+                    let text = said.filter(|_| !failed).unwrap_or_default();
+                    turn.earlier.push(EarlierAnswer { to, text });
+                }
             } else if row_turns[index].as_ref() == Some(id) {
                 read_row(state, binding, &rows[index], &mut turn).await?;
             }

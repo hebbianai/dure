@@ -2,8 +2,8 @@
 name = "dure-phone-hub"
 version = "0.1.0"
 edition = "2024"
-# As russh, the SSH client it reaches remote boxes with (`own_boxes.rs`).
-rust-version = "1.89"
+# As dure-agent-transcripts, whose follow registry links notify-types.
+rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
 description = "The hub a paired phone reaches a computer's agents through, for whichever process hosts it"

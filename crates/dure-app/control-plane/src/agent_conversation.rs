@@ -46,6 +46,8 @@ pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::A
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
     pub detail: String,
+    /// The provider surely has nothing of the message.
+    pub(crate) never_sent: bool,
 }
 
 impl AgentProviderCommandErrorV1 {
@@ -53,7 +55,13 @@ impl AgentProviderCommandErrorV1 {
         Self {
             code: bounded_provider_diagnostic(code.into(), 256),
             detail: bounded_provider_diagnostic(detail.into(), 8192),
+            never_sent: false,
         }
+    }
+
+    pub(crate) fn never_sent(mut self) -> Self {
+        self.never_sent = true;
+        self
     }
 
     fn receipt(&self) -> Value {

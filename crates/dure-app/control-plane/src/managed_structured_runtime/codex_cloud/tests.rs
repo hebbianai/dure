@@ -255,6 +255,62 @@ echo '{{"type":"turn.completed"}}'
     );
 }
 
+/// Only what proves that Codex has nothing of the first message lets its task
+/// go on elsewhere.
+#[tokio::test]
+async fn a_refusal_is_proven_only_when_codex_surely_has_nothing() {
+    let thread = format!(r#"echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'"#);
+    let limit = r#"echo '{"type":"error","message":"You hit your usage limit"}'"#;
+    let failed = r#"echo '{"type":"turn.failed","error":{"message":"Usage limit reached"}}'"#;
+    let environment = r#"echo '{"type":"error","message":"Environment not published"}'"#;
+    let unknown = r#"echo '{"type":"error","message":"Something broke"}'"#;
+    let started = r#"echo '{"type":"turn.started"}'"#;
+    for (script, code, proven) in [
+        (
+            "echo 'Not signed in' >&2; exit 1".into(),
+            "cloud_sign_in",
+            true,
+        ),
+        (
+            "echo 'Not signed in' >&2; exit 0".into(),
+            "cloud_sign_in",
+            false,
+        ),
+        ("exit 1".into(), "cloud_turn_failed", true),
+        ("exit 0".into(), "cloud_turn_failed", false),
+        ("kill -9 $$".into(), "cloud_turn_failed", false),
+        (environment.into(), "cloud_environment_unavailable", true),
+        (unknown.into(), "cloud_turn_failed", false),
+        (format!("{limit}\n{failed}"), "usage_limit", true),
+        (format!("{thread}\n{limit}\n{failed}"), "usage_limit", true),
+        (format!("{thread}\n{failed}"), "usage_limit", true),
+        // Codex went on after it said so, or may still.
+        (
+            format!("{thread}\n{limit}\n{started}"),
+            "usage_limit",
+            false,
+        ),
+        (format!("{limit}\nexec sleep 30"), "usage_limit", false),
+        // The message may already have been submitted.
+        (
+            format!("{thread}\n{environment}"),
+            "cloud_environment_unavailable",
+            false,
+        ),
+    ] {
+        let (_temp, provider, binding) = client(&script).await;
+        let error = provider
+            .start(&binding, &intent(&binding, "first"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (error.code.as_str(), error.never_sent),
+            (code, proven),
+            "{script}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_message_that_could_not_be_launched_begins_later() {
     let (temp, mut provider, binding) = client(&format!(
