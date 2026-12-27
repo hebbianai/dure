@@ -11,7 +11,7 @@ export function compactionDuration(seconds: number) {
 	const duration = workedDurationIn(lang, seconds * 1000);
 	return (
 		lang === "en" ? duration.replace(/ hrs?\b/, " h") : duration
-	).replaceAll(" ", "\u00a0");
+	).replace(/ /g, "\u00a0");
 }
 
 // Reuse the backend's runtime change feed, including its reconnect resync.
