@@ -3,6 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
+import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 /** Why a repository's pull requests are not observed now. */
@@ -76,15 +77,23 @@ export function pullRequestObservationLines(notices, nowMs) {
 }
 
 export const FOLLOW_CHECKS = "agent_runtime.follow_checks.v1";
+const NO_BRANCH = "agent_follow_checks_no_branch";
 
 export async function requestFollowChecks({ backend, requestBackend, agentId, choice }) {
   const error = backendCapabilityUnsupported(backend, FOLLOW_CHECKS, "tell an agent about failed checks");
   if (error) return { error };
-  const { result } = await requestBackend(backend.profile, {
-    requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
-    operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
-    body: { schemaVersion: 1, agentId, ...(choice ? { followChecks: choice === "on" } : {}) },
-  }, backend.transportOptions);
+  let result;
+  try {
+    ({ result } = await requestBackend(backend.profile, {
+      requestId: randomUUID(), requiredCapabilities: [FOLLOW_CHECKS],
+      operation: `agent_runtime.follow_checks.${choice ? "set" : "get"}`,
+      body: { schemaVersion: 1, agentId, ...(choice ? { followChecks: choice === "on" } : {}) },
+    }, backend.transportOptions));
+  } catch (refusal) {
+    if (backendRefusalCode(refusal) !== NO_BRANCH) throw refusal;
+    return { error: { code: NO_BRANCH, message: "This agent has no branch of its own to follow. " +
+      "It works on the default branch or in the project folder." } };
+  }
   if (result?.schemaVersion !== 1 || result.agentId !== agentId || typeof result.followChecks !== "boolean" ||
       (choice && result.followChecks !== (choice === "on"))) {
     return { error: { code: "runs_response_invalid", message: "The backend did not confirm the follow-checks setting." } };
