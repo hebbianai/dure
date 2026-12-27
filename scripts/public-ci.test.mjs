@@ -1242,9 +1242,10 @@ describe("public CI workflow wiring", () => {
     const { "app-build": build, app: run, "app-lints": lints } = workflow.jobs;
     expect([build.needs].flat()).toEqual(["plan"]);
     expect([run.needs].flat()).toEqual(["plan", "app-build"]);
+    // A failure in one part must not hide what the others find, nor a set that does not build.
+    expect(build.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
+    expect(run.if).toBe("${{ !cancelled() && needs.plan.outputs.run_app_tests == 'true' }}");
     for (const job of [build, run]) {
-      expect(job.if).toBe("${{ needs.plan.outputs.run_app_tests == 'true' }}");
-      // A failure in one part must not hide what the others find.
       expect(job.strategy["fail-fast"]).toBe(false);
       // The checkout's path is compiled into the programs, and only hosted machines share it.
       expect(job["runs-on"]).toBe("ubuntu-24.04");
@@ -1297,6 +1298,13 @@ describe("public CI workflow wiring", () => {
     const plane = `${cargoTest} -p dure-control-plane`;
     expect(packageScripts["app:verify:library"]).toBe(`${plane} --lib`);
     expect(packageScripts["app:verify:programs"]).toBe(`${plane} --profile dev --bins --test '*' && ${plane} --profile dev --doc`);
+    // A program without Cargo's test harness lists no test, so no slice would run it.
+    const manifests = execFileSync("git", ["-C", repositoryRoot, "ls-files", "crates/dure-app/Cargo.toml", "crates/dure-app/**/Cargo.toml"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+    }).trim().split("\n");
+    expect(manifests.length).toBeGreaterThan(10);
+    for (const path of manifests) expect(readFileSync(resolve(repositoryRoot, path), "utf8"), path).not.toMatch(/^\s*harness\s*=\s*false/m);
     const cache = build.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     // The sets share the control plane's copy.
     expect(cache.with).toEqual({

@@ -14,6 +14,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { builtPrograms, listedTests } from "./lib/cargo-tests.mjs";
 
 const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT_LIMIT = 1024 * 1024 * 1024;
@@ -40,25 +41,13 @@ export function buildSteps(args) {
   return args.some((arg) => ["--lib", "--bins", "--test"].includes(arg)) ? { programs } : { programs, docs: [...args, "--doc"] };
 }
 
-/** What Cargo's JSON messages say it built: the test programs, and the programs
- * that tests start by the path compiled into them. */
-export function builtPrograms(messages) {
-  const tests = new Map();
-  const started = new Set();
-  for (const line of messages.split("\n")) {
-    if (!line.startsWith("{")) continue;
-    const message = JSON.parse(line);
-    if (message.reason !== "compiler-artifact" || !message.executable) continue;
-    if (message.profile.test) tests.set(message.executable, dirname(message.manifest_path));
-    else started.add(message.executable);
-  }
-  // Sorted, because Cargo names them in the order it finished them.
-  return { tests: [...tests].sort().map(([path, directory]) => ({ path, directory })), started: [...started].sort() };
-}
-
-/** The names in `program --list --format terse`. */
-export function listedTests(output) {
-  return output.split("\n").filter((line) => line.endsWith(": test")).map((line) => line.slice(0, -": test".length));
+/** What these programs are for: `tests` to run, each in its package's directory,
+ * and `started` by tests, through the path compiled into them. Sorted, because
+ * Cargo names them in the order it finished them. */
+export function sortPrograms(programs) {
+  const paths = (test) => [...new Set(programs.filter(({ profile }) => profile.test === test).map(({ executable }) => executable))].sort();
+  const directories = new Map(programs.map((program) => [program.executable, dirname(program.manifest_path)]));
+  return { tests: paths(true).map((path) => ({ path, directory: directories.get(path) })), started: paths(false) };
 }
 
 /** Slice `index` (from 1) of `count`: every `count`th test over all programs. */
@@ -86,16 +75,12 @@ function cargo(args, options) {
 
 function build(set, archive) {
   const { scripts } = JSON.parse(readFileSync(join(REPOSITORY, "package.json"), "utf8"));
-  const tests = [];
-  const started = new Set();
+  const built = [];
   for (const { programs, docs } of testCommands(scripts, set).map(buildSteps)) {
-    if (programs) {
-      const built = builtPrograms(cargo(programs, { encoding: "utf8", maxBuffer: OUTPUT_LIMIT, stdio: ["ignore", "pipe", "inherit"] }));
-      tests.push(...built.tests);
-      for (const path of built.started) started.add(path);
-    }
+    if (programs) built.push(...builtPrograms(cargo(programs, { encoding: "utf8", maxBuffer: OUTPUT_LIMIT, stdio: ["ignore", "pipe", "inherit"] })));
     if (docs) cargo(docs, { stdio: "inherit" });
   }
+  const { tests, started } = sortPrograms(built);
   if (tests.length === 0) throw new Error(`cargo built no test program for ${set}`);
   const manifest = manifestPath(set);
   mkdirSync(dirname(manifest), { recursive: true });

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildSteps, builtPrograms, listedTests, sliceOf, testCommands } from "./app-core-tests.mjs";
+import { buildSteps, sliceOf, sortPrograms, testCommands } from "./app-core-tests.mjs";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -21,10 +21,6 @@ describe("app core test slices", () => {
       const sizes = slices.map((slice) => slice.flatMap(({ names }) => names).length);
       expect(Math.max(...sizes) - Math.min(...sizes), `in ${count}`).toBeLessThanOrEqual(1);
     }
-  });
-
-  it("read a program's tests, the ignored ones too, and no benchmark", () => {
-    expect(listedTests("module::a_test: test\nmodule::a_bench: bench\n\n2 tests, 1 benchmark\nlast: test\n")).toEqual(["module::a_test", "last"]);
   });
 });
 
@@ -52,19 +48,10 @@ describe("app core test programs", () => {
     expect(() => testCommands({}, "x")).toThrow("package.json has no app:verify:x");
   });
 
-  it("are the test programs and the programs those start, not Cargo's own", () => {
-    const artifact = (executable, test, manifest = "/r/a/Cargo.toml") =>
-      JSON.stringify({ reason: "compiler-artifact", executable, manifest_path: manifest, profile: { test } });
-    const messages = [
-      artifact("/t/deps/z-1", true),
-      artifact(null, false),
-      JSON.stringify({ reason: "build-script-executed", out_dir: "/t/out" }),
-      artifact("/t/backend", false),
-      artifact("/t/deps/b-2", true, "/r/b/Cargo.toml"),
-      JSON.stringify({ reason: "build-finished", success: true }),
-      "",
-    ].join("\n");
-    expect(builtPrograms(messages)).toEqual({
+  it("are run where their package is, and the ones they start only come along", () => {
+    const program = (executable, test, manifest_path = "/r/a/Cargo.toml") => ({ executable, manifest_path, profile: { test } });
+    const built = [program("/t/deps/z-1", true), program("/t/backend", false), program("/t/deps/b-2", true, "/r/b/Cargo.toml"), program("/t/backend", false)];
+    expect(sortPrograms(built)).toEqual({
       tests: [{ path: "/t/deps/b-2", directory: "/r/b" }, { path: "/t/deps/z-1", directory: "/r/a" }],
       started: ["/t/backend"],
     });

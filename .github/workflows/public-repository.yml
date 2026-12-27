@@ -1045,14 +1045,16 @@ jobs:
           path: app-core-tests.tar.zst
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          # For as long as somebody may rerun a failed slice alone.
+          retention-days: 3
           # A rerun of the job builds it again.
           overwrite: true
 
   app:
     name: App core checks (${{ matrix.set }} ${{ matrix.slice }})
     needs: [plan, app-build]
-    if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
+    # Also when one set did not build: the slices of the others still say what fails.
+    if: ${{ !cancelled() && needs.plan.outputs.run_app_tests == 'true' }}
     # The slices of a set are together all of its tests (app-core-tests.mjs).
     strategy:
       fail-fast: false
