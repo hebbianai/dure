@@ -3,13 +3,14 @@
 //! macOS naps an app whose windows are all covered: the app's process and the
 //! process of each page drop to the lowest priority, and on a busy Mac an answer
 //! then takes many seconds or never comes (#2736). The two rest separately, so a
-//! request wakes both, for as long as it waits and [`LINGER`] longer. With
-//! nothing to answer they may rest. Other systems nap neither.
+//! request that a page answers wakes both, for as long as it waits and
+//! [`LINGER`] longer. With nothing to answer they may rest. Other systems nap
+//! neither.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager, Wry};
 
 /// One command asks several things in a row, and waking takes a napping app a
 /// while: the next question finds it awake.
@@ -66,10 +67,40 @@ pub(super) struct AwakeForRequest(Arc<Awake>);
 
 impl Awake {
     pub(super) fn new(app: AppHandle) -> Arc<Self> {
-        Arc::new(Self {
+        let awake = Arc::new(Self {
             app,
             state: Mutex::default(),
-        })
+        });
+        // A request can open the window whose page answers it.
+        let opened = Arc::clone(&awake);
+        let told = awake.app.plugin(
+            tauri::plugin::Builder::<Wry>::new("dure-awake")
+                .on_webview_ready(move |webview| {
+                    let (awake, label) = (Arc::clone(&opened), webview.label().to_owned());
+                    // The main thread, which this is, never waits for the lock.
+                    tauri::async_runtime::spawn(async move { awake.page_opened(&label) });
+                })
+                .build(),
+        );
+        if let Err(error) = told {
+            eprintln!("a page opened while a request waits may nap: {error}");
+        }
+        awake
+    }
+
+    fn page_opened(&self, label: &str) {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.waiting.awake {
+            if let Some(window) = self.app.get_webview_window(label) {
+                system::let_page_nap(&window, false);
+            }
+        }
+    }
+
+    fn let_pages_nap(&self, nap: bool) {
+        for window in self.app.webview_windows().values() {
+            system::let_page_nap(window, nap);
+        }
     }
 
     pub(super) fn for_request(self: &Arc<Self>) -> AwakeForRequest {
@@ -77,7 +108,7 @@ impl Awake {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.waiting.arrive() {
             state.activity = Some(system::Activity::begin());
-            system::let_pages_nap(&self.app, false);
+            self.let_pages_nap(false);
         }
         AwakeForRequest(Arc::clone(self))
     }
@@ -85,7 +116,7 @@ impl Awake {
     fn rest(&self, quiet: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.waiting.rest(quiet) {
-            system::let_pages_nap(&self.app, true);
+            self.let_pages_nap(true);
             state.activity = None;
         }
     }
@@ -110,7 +141,7 @@ mod system {
     use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
     use objc2::{msg_send, sel};
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
-    use tauri::{AppHandle, Manager};
+    use tauri::WebviewWindow;
 
     /// Keeps the app's own process from napping. The Mac may still sleep.
     pub(super) struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
@@ -121,10 +152,12 @@ mod system {
 
     impl Activity {
         pub(super) fn begin() -> Self {
-            Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(
-                NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-                &NSString::from_str("Answering a request"),
-            ))
+            Self(
+                NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                    NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+                    &NSString::from_str("Answering a request"),
+                ),
+            )
         }
     }
 
@@ -137,28 +170,26 @@ mod system {
 
     /// Whether WebKit may nap the page of a window nobody sees. An activity of
     /// the app doesn't reach the page's process, and WebKit has no public switch.
-    pub(super) fn let_pages_nap(app: &AppHandle, nap: bool) {
-        for window in app.webview_windows().into_values() {
-            let told = window.with_webview(move |webview| {
-                let page = webview.inner().cast::<AnyObject>();
-                // SAFETY: Tauri runs this on the main thread with the window's
-                // live `WKWebView`. The switch isn't public, so it is asked for
-                // first; a WebKit without it keeps napping its pages.
-                unsafe {
-                    let configuration: Retained<AnyObject> = msg_send![page, configuration];
-                    let preferences: Retained<AnyObject> = msg_send![&*configuration, preferences];
-                    let switch = sel!(_setPageVisibilityBasedProcessSuppressionEnabled:);
-                    if msg_send![&*preferences, respondsToSelector: switch] {
-                        let () = msg_send![
-                            &*preferences,
-                            _setPageVisibilityBasedProcessSuppressionEnabled: nap
-                        ];
-                    }
+    pub(super) fn let_page_nap(window: &WebviewWindow, nap: bool) {
+        let told = window.with_webview(move |webview| {
+            let page = webview.inner().cast::<AnyObject>();
+            // SAFETY: Tauri runs this on the main thread with the window's live
+            // `WKWebView`. The switch isn't public, so it is asked for first; a
+            // WebKit without it keeps napping its pages.
+            unsafe {
+                let configuration: Retained<AnyObject> = msg_send![page, configuration];
+                let preferences: Retained<AnyObject> = msg_send![&*configuration, preferences];
+                let switch = sel!(_setPageVisibilityBasedProcessSuppressionEnabled:);
+                if msg_send![&*preferences, respondsToSelector: switch] {
+                    let () = msg_send![
+                        &*preferences,
+                        _setPageVisibilityBasedProcessSuppressionEnabled: nap
+                    ];
                 }
-            });
-            if let Err(error) = told {
-                eprintln!("could not tell a page whether it may nap: {error}");
             }
+        });
+        if let Err(error) = told {
+            eprintln!("could not tell a page whether it may nap: {error}");
         }
     }
 }
@@ -173,7 +204,7 @@ mod system {
         }
     }
 
-    pub(super) fn let_pages_nap(_: &tauri::AppHandle, _: bool) {}
+    pub(super) fn let_page_nap(_: &tauri::WebviewWindow, _: bool) {}
 }
 
 #[cfg(test)]

@@ -209,9 +209,16 @@ impl Registration {
 }
 
 impl Answer {
-    pub(super) fn respond(self, app: &AppHandle, request: tiny_http::Request) {
+    /// `held` is what the request holds until its answer is out.
+    pub(super) fn respond(
+        self,
+        app: &AppHandle,
+        request: tiny_http::Request,
+        held: impl Send + 'static,
+    ) {
         let send = move |result: Value| {
             let _ = request.respond(super::frontend_receipt::result_response(result));
+            drop(held);
         };
         match self {
             Self::Ready(value) => send(value),

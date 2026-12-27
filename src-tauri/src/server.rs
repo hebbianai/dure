@@ -649,6 +649,13 @@ fn frontend_route(method: &Method, url: &str) -> Option<&'static FrontendRoute> 
         .find(|route| route.method == *method && route.path == url)
 }
 
+/// Whether a page answers this request, or goes on with it. The other routes,
+/// one of which the CLI asks every second for as long as a person takes to
+/// answer, wake none.
+fn asks_a_page(method: &Method, url: &str) -> bool {
+    frontend_route(method, url).is_some() || (*method == Method::Post && url == "/spawn/v2")
+}
+
 fn frontend_window_label(params: &Value) -> Result<&str, ()> {
     match params.get("windowLabel") {
         None => Ok("main"),
@@ -872,7 +879,8 @@ pub fn start(
     // The accept loop below only authenticates, rate-limits and answers the
     // reporting routes, none of which waits on the WebView, so a liveness check
     // is never queued behind a pane request.
-    let (control_sender, control_requests) = mpsc::channel::<(tiny_http::Request, AwakeForRequest)>();
+    let (control_sender, control_requests) = 
+        mpsc::channel::<(tiny_http::Request, Option<AwakeForRequest>)>();
     let awake = Awake::new(app.clone());
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
@@ -1294,9 +1302,8 @@ pub fn start(
             }
 
             if scope == Some(RouteScope::Control) {
-                if let Err(mpsc::SendError((req, _awake))) =
-                    control_sender.send((req, awake.for_request()))
-                {
+                let awake = asks_a_page(&method, &url).then(|| awake.for_request());
+                if let Err(mpsc::SendError((req, _awake))) = control_sender.send((req, awake)) {
                     let _ = req.respond(json_response(
                         503,
                         serde_json::json!({
@@ -1334,7 +1341,7 @@ pub fn start(
             if let Some(route) = frontend_route(&method, &url) {
                 serve_frontend_route(
                     req,
-                    awake.for_request(),
+                    Some(awake.for_request()),
                     route,
                     &url,
                     &app,
@@ -1368,7 +1375,7 @@ pub fn start(
 /// store live, and answers with its receipt when the route waits for one.
 fn serve_frontend_route(
     mut req: tiny_http::Request,
-    awake: AwakeForRequest,
+    awake: Option<AwakeForRequest>,
     route: &'static FrontendRoute,
     url: &str,
     app: &AppHandle,
@@ -1439,7 +1446,7 @@ fn serve_frontend_route(
             .state::<launch_queries::Published>()
             .answer(action, &params)
         {
-            answer.respond(app, req);
+            answer.respond(app, req, awake);
             return;
         }
     }
@@ -2329,6 +2336,15 @@ mod tests {
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
         );
+    }
+
+    #[test]
+    fn only_requests_for_a_page_wake_the_pages() {
+        assert!(asks_a_page(&Method::Post, "/agent/launch-account"));
+        assert!(asks_a_page(&Method::Post, "/spawn/v2"));
+        assert!(!asks_a_page(&Method::Post, "/ssh/hosts/key/ask"));
+        assert!(!asks_a_page(&Method::Post, "/transcript"));
+        assert!(!asks_a_page(&Method::Get, "/ping"));
     }
 
     #[test]
