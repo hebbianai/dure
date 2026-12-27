@@ -36,8 +36,8 @@ pub(super) enum Notice {
         #[serde(skip_serializing_if = "Option::is_none")]
         alternative: Option<String>,
     },
-    /// Dure took this account first: how much of its limit is left for the
-    /// agent's model, and when its week ends, when that is known.
+    /// Dure took this account first: how much of its week is left for the
+    /// agent's model, and when that week ends, when that is known.
     #[serde(rename_all = "camelCase")]
     First {
         left_percent: u8,
@@ -52,7 +52,8 @@ pub(super) enum Notice {
 pub(crate) struct Launch<'a> {
     pub(crate) request: &'a AgentSpawnPreviewIntentV1,
     pub(crate) root: &'a std::path::Path,
-    /// Whether the account the request names may be the choice itself.
+    /// Whether the account the request names is weighed too. The choice is
+    /// then none when that one comes first or has no recent reading.
     pub(crate) may_stay: bool,
 }
 
@@ -129,8 +130,7 @@ pub(super) async fn choose(
 }
 
 /// The account to take first while the one the request names has room, when
-/// that is another one. Only a listed account is weighed against the others,
-/// and only by weeks: without them it stays as selected.
+/// that is another one. The agent stays as selected without a week to say why.
 async fn first(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
@@ -145,18 +145,14 @@ async fn first(
     let choice = chosen(state, request, model, now, root, true);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
-    if profile.reference_id() == source.reference_id() {
-        return None;
-    }
     let login = state
         .credential_profiles
         .observe_profile_login(&request.provider_id, &profile, now)
         .await?;
-    let weekly = login.usage.weekly?;
-    let used = login.launch_window(model)?.used_percent;
+    let (left_percent, resets_at_ms) = login.week_left(model, now)?;
     let notice = Notice::First {
-        left_percent: (100.0 - used).clamp(0.0, 100.0).floor() as u8,
-        resets_at_ms: weekly.resets_at_ms,
+        left_percent,
+        resets_at_ms,
     };
     Some((profile, notice))
 }
@@ -248,6 +244,13 @@ pub(crate) async fn candidate(
     // The store leaves out the login an agent comes from. One that may stay
     // comes from none.
     let leaves = if may_stay {
+        let known = pool.rooms.iter().any(|room| {
+            room.usage.profile.is_login(source)
+                && dure_app::ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now)
+        });
+        if !known {
+            return None;
+        }
         excluded.retain(|profile| !profile.is_login(source));
         &AgentExecutionProfileV1::ProviderDefault
     } else {
@@ -266,9 +269,8 @@ pub(crate) async fn candidate(
         .await
         .ok()?
     {
-        // The start itself checks the login it was asked for.
         if may_stay && account.profile.is_login(source) {
-            return Some(account);
+            return None;
         }
         let target = account.execution_profile();
         if let Some(root) = cloud_root {

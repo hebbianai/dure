@@ -606,7 +606,8 @@ pub(crate) async fn open_accounts_on(
             };
             // Match the usage UI's 30-minute observation window. Unknown and
             // stale accounts stay eligible after freshly observed candidates.
-            at.filter(|at| recent(*at, observed_at_ms)).and(used)
+            at.filter(|at| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
+                .and(used)
         });
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
@@ -614,10 +615,6 @@ pub(crate) async fn open_accounts_on(
         open.push((account.clone(), usage.unwrap_or(f64::INFINITY)));
     }
     Ok(OpenAccounts(open))
-}
-
-fn recent(at: i64, observed_at_ms: i64) -> bool {
-    at <= observed_at_ms && observed_at_ms - at <= 30 * 60 * 1000
 }
 
 impl crate::SqliteDomainStore {
@@ -662,7 +659,7 @@ impl crate::SqliteDomainStore {
             };
             entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
-            recent(room.usage.observed_at_ms, now) && entry.used < 100.0
+            ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now) && entry.used < 100.0
         });
         candidates
             .best_on(&mut connection, launch.map(Run::Launch), now)

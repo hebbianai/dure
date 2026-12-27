@@ -4146,11 +4146,13 @@ async fn launch_account_uses_the_most_room_within_recovery_and_replays_the_plan(
 #[tokio::test]
 async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first() {
     let now = now_ms().unwrap() / 1000;
-    let (_root, state, _, _) = recovery_pool_fixture(&["work", "home"], &[], |state, home| {
+    let accounts = ["work", "home", "unread"];
+    let (_root, state, _, _) = recovery_pool_fixture(&accounts, &[], |state, home| {
         logins_signed_in(state, home);
+        // The short window is the fuller one, and the line is about the week.
         let reading = |id: &str, weekly: f64, hours: i64| {
             json!({"credentialId":id, "capturedAt":now-60, "attemptedAt":now-60, "error":null,
-                "rateLimits":[{"limitId":"codex", "usedPercent":5.0, "resetsAt":now+600,
+                "rateLimits":[{"limitId":"codex", "usedPercent":60.0, "resetsAt":now+600,
                     "usedPercentWeekly":weekly, "weeklyResetsAt":now+hours*3600}]})
         };
         fs::write(
@@ -4214,11 +4216,14 @@ async fn a_new_agent_nobody_picked_an_account_for_takes_the_week_that_ends_first
         preview("unpicked", "work", "automatic").await,
         (login("home"), json!({"reason":"planned"}))
     );
-    // The selected account can be the first one itself.
-    assert_eq!(
-        preview("selected-first", "home", "automatic").await,
-        (login("home"), Value::Null)
-    );
+    // The selected account can be the first one itself, and one that nobody
+    // read lately can't be weighed: both stay.
+    for id in ["home", "unread"] {
+        assert_eq!(
+            preview(&format!("stays-{id}"), id, "automatic").await,
+            (login(id), Value::Null)
+        );
+    }
     // An account taken off the list is never used, nor left by itself.
     state
         .store
