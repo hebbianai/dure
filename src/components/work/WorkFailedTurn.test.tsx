@@ -5,7 +5,9 @@ import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
+import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
@@ -793,6 +795,27 @@ it.each(["failed", "pending"] as const)("tells the agent nothing while its model
 	expect(calls.tell).not.toHaveBeenCalled();
 	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelFailed")) !== null).toBe(outcome === "failed");
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
+});
+
+it("offers the same in the Chat beside the card, and a press in either answers both (#4621)", async () => {
+	const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+	calls.tell.mockResolvedValue({ taken: true });
+	const switched = groupLimit(2);
+	const fixture = chatComposerSessionFixture("claude");
+	const row = fixture.page?.rows[0];
+	if (!fixture.page || !row) throw new Error("the fixture has a row");
+	const latestFailure = { itemId: "failed-beside", createdAtMs: 14_010, reason: "usage_limit" as const, userInput: "Review the login" };
+	const stopped = { ...row, item: { ...row.item, itemId: "failed-beside", createdAtMs: 14_010, body: { type: "lifecycle" as const, state: "turn_failed" as const, detail: "usage_limit" } } };
+	failed("usage_limit", { page: { ...fixture.page, rows: [stopped], latestFailure } as never }, groupedChat, true);
+	render(<TooltipProvider><WorkConversation agent={groupedChat} /></TooltipProvider>);
+	await waitFor(() => expect(screen.getAllByRole("button", { name: withNeon })).toHaveLength(2));
+	expect(screen.queryByRole("button", { name: t("agents.chat.recovery.chooseModel") })).toBeNull();
+	const [, inChat] = screen.getAllByRole("button", { name: withNeon });
+	await act(async () => void fireEvent.click(inChat as HTMLElement));
+	expect(switched).toHaveBeenCalledOnce();
+	expect(calls.tell).toHaveBeenCalledOnce();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	height.mockRestore();
 });
 
 it("offers no model where the login's other group is used up too (#4621)", async () => {

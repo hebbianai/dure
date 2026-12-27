@@ -13,8 +13,7 @@ import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
-import { type GoOn, useGoOn } from "@/components/agents/chat/useGoOn";
-import { groupsWithRoom, useGoOnWithModel } from "@/components/agents/chat/useGoOnWithModel";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
 	NativeAgentRequestCards,
@@ -31,6 +30,7 @@ import { signsInOnItsHost } from "@/components/work/WorkAccount";
 import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwitch";
+import { useWorkGoOnWithModel } from "@/components/work/useWorkGoOnWithModel";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useTerminalGoOn, WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { currentLang, t } from "@/lib/i18n";
@@ -238,13 +238,6 @@ function ChatAgentFailedTurn({
 			)}
 		</FailedTurnCard>
 	);
-}
-
-/** That press with the launch settings Work's box reads, only where a group
- * has room. */
-function useWorkGoOnWithModel(agent: Agent, limit: ChatTurnFailureRecovery["limit"], goOn: GoOn | undefined) {
-	const settings = useWorkLaunchSelection(agent, groupsWithRoom(limit) !== undefined);
-	return useGoOnWithModel({ provider: agent.provider, limit, goOn, ...settings });
 }
 
 /** The limit a terminal agent stopped at, as its Host says, with the ways on
