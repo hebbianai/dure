@@ -873,14 +873,15 @@ fn a_working_child_holds_back_the_parents_sign_out_or_limit_until_it_settles() {
 /// is signed out mid-conversation and the Host holds prompts at the sign-in
 /// gate; stopped at the account's limit, the Host keeps the typed limit, so a
 /// move to another account goes at once (#3246). A status read after the turn
-/// says the same, and the next turn moves both off. Any other failure stays a
-/// plain ended turn.
+/// says the same, and the next turn moves both off. So does a fault that passes,
+/// which recovery goes on after. Any other failure stays a plain ended turn.
 #[test]
 fn a_failed_turn_tells_the_host_a_sign_out_or_the_accounts_limit() {
     use AgentRuntimeAttention::{Error, InputRequired, None as Resting};
     let login = Some(AgentStartupGate::Login);
     let usage = Some(AgentTurnFailure::UsageLimit);
     let rate = Some(AgentTurnFailure::RateLimit);
+    let fault = Some(AgentTurnFailure::ProviderError);
     for (info, attention, gate, failure) in [
         (json!("unauthorized"), InputRequired, login, None),
         (
@@ -905,7 +906,16 @@ fn a_failed_turn_tells_the_host_a_sign_out_or_the_accounts_limit() {
             rate,
         ),
         (json!("sessionBudgetExceeded"), Resting, None, None),
-        (json!("internalServerError"), Resting, None, None),
+        (json!("badRequest"), Resting, None, None),
+        // A fault that passes cut the turn off (#4529).
+        (json!("internalServerError"), Error, None, fault),
+        (json!("serverOverloaded"), Error, None, fault),
+        (
+            json!({"responseStreamDisconnected": {"httpStatusCode": null}}),
+            Error,
+            None,
+            fault,
+        ),
     ] {
         let mut projection = selected();
         projection

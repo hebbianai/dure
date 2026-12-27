@@ -1139,7 +1139,7 @@ async fn advance_attempt(
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
             if record.repairs_passing_fault() {
-                let answered = passing_fault::reaches_provider(record.provider_id()).await;
+                let answered = passing_fault::reaches_provider(state, &record).await;
                 let (epoch, episode) = match &record {
                     AgentRecoveryAttemptV1::Conversation(record) => (
                         record.source.timeline_epoch.as_str(),
@@ -1432,16 +1432,16 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|policy| policy.active_at(observed_at_ms));
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
-    // Claude shows its limit in a dialog no hook reports (#2662, #4592), and
-    // records passing API errors (#4529). Read it with recovery off too so
-    // `agent_recovery.waits` reports the limit while recovery does not
-    // continue it.
-    let writes_api_errors = writes_api_errors(selection.provider_id.as_str());
-    if policy.is_none() && !reads_quota_groups && !writes_api_errors {
+    // Claude shows its limit in a dialog no hook reports (#2662, #4592). Read
+    // it with recovery off too so `agent_recovery.waits` reports the limit
+    // while recovery does not continue it. A fault that passes needs no
+    // policy either (#4529).
+    let reads_limit_dialog = writes_api_errors(selection.provider_id.as_str());
+    let repairs_faults = dure_app::repairs_terminal_faults(selection.provider_id.as_str());
+    if policy.is_none() && !reads_quota_groups && !reads_limit_dialog && !repairs_faults {
         return Ok(NativeObservationV1::Nothing);
     }
     let policy_revision = policy.as_ref().map(|policy| policy.revision);
-    let reads_limit_dialog = writes_api_errors;
     let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
@@ -1497,7 +1497,7 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Nothing);
     };
     let (reason, reached, group, at_dialog) = match inspection.settled_turn_failure() {
-        Some(AgentTurnFailureReasonV1::ProviderError) if writes_api_errors => {
+        Some(AgentTurnFailureReasonV1::ProviderError) if repairs_faults => {
             return Ok(passing_fault::observe(
                 state,
                 &source,

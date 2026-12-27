@@ -76,16 +76,24 @@ enum Ending {
     /// sign-in gate.
     SignedOut,
     /// The turn stopped at the account's limit, so a move to another account
-    /// goes at once instead of waiting for the person (#3246).
-    Limit(AgentTurnFailure),
+    /// goes at once instead of waiting for the person (#3246), or a fault that
+    /// passes cut it off, so that recovery goes on with it (#4529).
+    Failed(AgentTurnFailure),
 }
 
 impl Ending {
     fn of(turn: &Value) -> Self {
         match crate::codex_timeline_bridge::turn_failure_reason(turn) {
             Some(AgentTurnFailureReasonV1::AuthenticationFailed) => Self::SignedOut,
-            Some(AgentTurnFailureReasonV1::UsageLimit) => Self::Limit(AgentTurnFailure::UsageLimit),
-            Some(AgentTurnFailureReasonV1::RateLimit) => Self::Limit(AgentTurnFailure::RateLimit),
+            Some(AgentTurnFailureReasonV1::UsageLimit) => {
+                Self::Failed(AgentTurnFailure::UsageLimit)
+            }
+            Some(AgentTurnFailureReasonV1::RateLimit) => Self::Failed(AgentTurnFailure::RateLimit),
+            Some(AgentTurnFailureReasonV1::ProviderError)
+                if crate::codex_timeline_bridge::passing_failure_cause(turn).is_some() =>
+            {
+                Self::Failed(AgentTurnFailure::ProviderError)
+            }
             _ => Self::Plain,
         }
     }
@@ -98,7 +106,7 @@ impl Ending {
                 startup_gate: Some(AgentStartupGate::Login),
                 ..waiting
             },
-            Self::Limit(failure) => AgentStateReport {
+            Self::Failed(failure) => AgentStateReport {
                 attention: AgentRuntimeAttention::Error,
                 turn_failure: Some(failure),
                 ..waiting

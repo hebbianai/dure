@@ -711,7 +711,7 @@ pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReason
 /// Why the turn failed, when that fault passes by itself, so that recovery can
 /// go on with the turn (#4529): Codex got no answer, or the provider answered
 /// with a server error or was overloaded.
-pub(super) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCauseV1> {
+pub(crate) fn passing_failure_cause(turn: &Value) -> Option<AgentTurnFailureCauseV1> {
     if turn.get("status").and_then(Value::as_str) != Some("failed") {
         return None;
     }

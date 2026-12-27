@@ -1801,11 +1801,8 @@ pub struct LimitMessage {
 /// usage limit among them, stopped a turn, as Claude does, which
 /// [`read_limit_message_roots`] and [`read_api_error_roots`] read.
 pub fn writes_api_errors(provider: &str) -> bool {
-    API_ERROR_WRITERS.contains(&provider)
+    provider == "claude"
 }
-
-/// The providers [`writes_api_errors`] says it of.
-pub const API_ERROR_WRITERS: &[&str] = &["claude"];
 
 /// Claude's message that an API error ended the conversation's turn: its own
 /// class for the error and the HTTP status of the request that failed, each

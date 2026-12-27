@@ -1,4 +1,4 @@
-//! A Claude terminal Agent whose turn a passing fault cut off goes on by
+//! A terminal Agent whose turn a passing fault cut off goes on by
 //! itself in the same terminal (#4529): after a short wait, only while the
 //! provider answers, a few times in a row, and never over a person.
 
@@ -620,4 +620,34 @@ async fn an_error_calls_nobody_until_recovery_said_what_it_does() {
     let lists = claude.waits().await;
     assert_eq!(lists["faults"].as_array().unwrap().len(), 1);
     assert_eq!(lists["faultsOver"], json!([]));
+}
+
+/// Codex's driver reports a provider error only for a fault that passes, so
+/// recovery needs no record to go on after it; a program whose error says
+/// nothing of that stays stopped.
+#[tokio::test]
+async fn a_codex_terminal_goes_on_too_and_other_programs_do_not() {
+    let mut claude = cut_off().await;
+    for name in ["codex", "qwen-code"] {
+        claude.hosts.add(name, name).await;
+        claude.hosts.inspect(name, name, &provider_error("cut-1"));
+        claude.hosts.show(name, provider_error("cut-1"));
+    }
+    let [codex, qwen] = ["codex", "qwen-code"].map(|name| AgentIdV1::new(name).unwrap());
+    let hold = crate::agent_recovery::advance(claude.state(), &codex).await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(_))),
+        "{hold:?}"
+    );
+    let hold = crate::agent_recovery::advance(claude.state(), &qwen).await;
+    assert_eq!(hold, Ok(AgentRecoveryHoldV1::Released));
+    claude.wait_is_over().await;
+    assert_eq!(
+        crate::agent_recovery::advance(claude.state(), &codex).await,
+        Ok(AgentRecoveryHoldV1::Owned)
+    );
+    let typed = claude.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.session_id, "codex-session");
+    assert_eq!(typed[0].handoff, dure_app::CONTINUE_AFTER_FAULT_V1);
 }

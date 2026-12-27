@@ -215,7 +215,7 @@ pub(super) async fn relaunched_at_ms(
 }
 
 /// The folder in which the provider keeps the state of this account.
-pub(super) async fn provider_home(
+pub(crate) async fn provider_home(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     execution_profile: &AgentExecutionProfileV1,
