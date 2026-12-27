@@ -758,6 +758,7 @@ export const en: Record<string, string> = {
   "work.row.restingMessageWaits": "Resting · your message waits",
   "work.row.unexpectedExitMessageWaits": "Exited unexpectedly · your message waits",
   "work.row.waitsForLead": "Waiting for its lead",
+  "work.row.turnFailed": "Turn failed",
   "work.row.unreachable": "Can't reach its computer",
   "work.row.unreachableMessageWaits": "Can't reach its computer · your message waits",
   "work.search": "Search",

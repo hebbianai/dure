@@ -1100,6 +1100,49 @@ describe("an agent that exited unexpectedly", () => {
   });
 });
 
+describe("a row whose agent stopped (#4550)", () => {
+  const words = (screen: HTMLElement, id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+  const failed = (id: string, more: Partial<HubProbeSession["presentation"]> = {}) => {
+    const row = agent(id, "error", 3);
+    return { ...row, presentation: { ...row.presentation, ...more } as HubProbeSession["presentation"] };
+  };
+  const draw = (sessions: HubProbeSession[], talks: Parameters<typeof inbox>[0], reachable = true) =>
+    renderHomeScreen(model({ ...onLaptop(sessions, reachable), said: inbox(talks) }), noActions);
+
+  it("says why in place of its newest message, also while that is unread", () => {
+    const screen = draw(
+      [failed("failed"), failed("unread"), failed("limited", { limitResetsAtMs: NOW + 60 * MINUTE }), failed("past", { limitResetsAtMs: NOW - MINUTE })],
+      ["failed", "unread", "limited", "past"].map((id) => said(id, "Halfway there.", 4, id === "unread" ? { unread: 2 } : {})),
+    );
+    for (const id of ["failed", "unread", "past"]) expect(words(screen, id)).toBe(t("work.row.turnFailed"));
+    expect(words(screen, "limited")).toMatch(/^Limit reached · resets at /);
+    expect(words(screen, "limited")).not.toContain("Halfway");
+    expect(rowOf(screen, "unread")?.querySelector(".work-row__unread")?.textContent).toBe("2");
+    for (const id of ["failed", "unread", "limited"]) expect(rowOf(screen, id)?.classList.contains("work-row--waits")).toBe(true);
+  });
+
+  it("keeps an open question of the agent's, whose answer moves it on", () => {
+    expect(words(draw([failed("asks")], [said("asks", "Which one?", 4, { asking: 1 })]), "asks")).toBe("Which one?");
+  });
+
+  it("says that it goes on by itself, waits on nobody, and gives way to unread words", () => {
+    const screen = draw(
+      [failed("retries", { continuesAtMs: NOW + 60 * MINUTE }), failed("new", { continuesAtMs: NOW + 60 * MINUTE })],
+      [said("retries", "Halfway there.", 4), said("new", "Read this.", 4, { unread: 1 })],
+    );
+    expect(words(screen, "retries")).toMatch(/^Continues at /);
+    expect(words(screen, "retries")).not.toContain("Halfway");
+    expect(rowOf(screen, "retries")?.classList.contains("work-row--waits")).toBe(false);
+    expect(words(screen, "new")).toContain("Read this.");
+  });
+
+  it("clears once the agent works again, and never calls one it can't reach failed", () => {
+    expect(words(draw([agent("back", "working", 1)], [said("back", "Halfway there.", 4)]), "back")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    const away = draw([failed("away")], [said("away", "Halfway there.", 4)], false);
+    expect(away.textContent).not.toContain(t("work.row.turnFailed"));
+  });
+});
+
 describe("a row whose agent isn't running (#3407)", () => {
   /** The person's own words: the list names everyone in a conversation but
    * its reader, so they are the words none of those it names wrote. */

@@ -417,6 +417,7 @@ export const ko: Record<string, string> = {
   "work.row.restingMessageWaits": "쉬는 중 · 메시지가 기다리는 중",
   "work.row.unexpectedExitMessageWaits": "예기치 않게 종료됨 · 메시지가 기다리는 중",
   "work.row.waitsForLead": "리드의 답을 기다리는 중",
+  "work.row.turnFailed": "응답 실패",
   "work.row.unreachable": "컴퓨터에 연결할 수 없음",
   "work.row.unreachableMessageWaits": "컴퓨터에 연결할 수 없음 · 메시지가 기다리는 중",
   "work.search": "검색",
