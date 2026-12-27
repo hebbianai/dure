@@ -167,32 +167,30 @@ impl HostReader for NativeFailures {
 }
 
 impl NativeFailures {
-    /// The episode of a dialog the Agent's Host waits on, or of the turn it
-    /// stood over, which the Host reads as working once it was closed
-    /// ([`after_dialog`]). Any other turn is no such episode.
+    /// The dialog the Agent's Host waits on, or the one it waited on over the
+    /// turn it reads as working once that dialog was closed: the episode
+    /// stays the dialog's. Any other turn is no such episode.
     fn dialog_or_after(&self, reading: &HostReading) -> Option<String> {
         let epoch = reading.terminal_epoch();
-        if let Some(turn) = reading.runtime.dialog_turn() {
-            self.limits.saw_dialog(&reading.agent_id, epoch, turn);
-            return reading.runtime.terminal_dialog().map(str::to_owned);
+        if let Some(attention_id) = reading.runtime.terminal_dialog() {
+            match reading.runtime.dialog_turn() {
+                Some(turn) => self
+                    .limits
+                    .saw_dialog(&reading.agent_id, epoch, turn, attention_id),
+                None => self.limits.dialog_turn_ended(&reading.agent_id),
+            }
+            return Some(attention_id.to_owned());
         }
-        let turn = reading
+        let after = reading
             .runtime
             .working_turn()
-            .filter(|turn| self.limits.after_dialog(&reading.agent_id, epoch, *turn));
-        if turn.is_none() && reading.runtime.attention_id().is_none() {
+            .and_then(|turn| self.limits.dialog_of(&reading.agent_id, epoch, turn));
+        if after.is_none() && reading.runtime.attention_id().is_none() {
             // That turn ended, or another terminal runs.
             self.limits.dialog_turn_ended(&reading.agent_id);
         }
-        turn.map(after_dialog)
+        after
     }
-}
-
-/// The episode of the turn after `turn` completed ones, which a dialog
-/// stood over, for as long as the Host reads it as working with no
-/// attention. Recovery keys its decisions by it, in memory only.
-pub(crate) fn after_dialog(turn: u64) -> String {
-    format!("after-dialog-{turn}")
 }
 
 /// One pass with recovery as its only reader.

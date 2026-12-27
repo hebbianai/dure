@@ -86,16 +86,25 @@ impl Decided {
     }
 }
 
+/// A dialog a pass saw, by the turn it stood over.
+#[derive(Debug)]
+struct DialogTurn {
+    terminal_epoch: String,
+    turn: u64,
+    attention_id: String,
+}
+
 /// The decisions of the episodes the Host pass sees open, one per Agent.
 /// Clones share them: the owner writes them, the pass forgets the ones that
 /// ended, and `agent_recovery.waits` reads them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LimitEpisodes {
     decided: Arc<Mutex<BTreeMap<AgentIdV1, Decided>>>,
-    /// The turn each Agent's Host last waited on a dialog over, by terminal
-    /// epoch: once the dialog is closed, a provider its limit stopped reads
-    /// as working on that same turn, with no attention (#2662).
-    dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, (String, u64)>>>,
+    /// The dialog each Agent's Host last waited on, with its terminal epoch
+    /// and the turns completed before it: once the dialog is closed, a
+    /// provider its limit stopped reads as working on that same turn, with
+    /// no attention, and the episode stays the dialog's (#2662).
+    dialog_turns: Arc<Mutex<BTreeMap<AgentIdV1, DialogTurn>>>,
 }
 
 impl LimitEpisodes {
@@ -103,29 +112,42 @@ impl LimitEpisodes {
         self.decided.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn dialog_turns(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, (String, u64)>> {
+    fn dialog_turns(&self) -> MutexGuard<'_, BTreeMap<AgentIdV1, DialogTurn>> {
         self.dialog_turns
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The pass saw the Agent's Host wait on a dialog over the turn after
-    /// `turn` completed ones, in `terminal_epoch`.
-    pub(crate) fn saw_dialog(&self, agent_id: &AgentIdV1, terminal_epoch: &str, turn: u64) {
-        self.dialog_turns()
-            .insert(agent_id.clone(), (terminal_epoch.to_owned(), turn));
-    }
-
-    /// Whether the Agent works on the turn the pass last saw a dialog over.
-    pub(crate) fn after_dialog(
+    /// The pass saw the Agent's Host wait on the dialog `attention_id`, over
+    /// the turn after `turn` completed ones, in `terminal_epoch`.
+    pub(crate) fn saw_dialog(
         &self,
         agent_id: &AgentIdV1,
         terminal_epoch: &str,
         turn: u64,
-    ) -> bool {
+        attention_id: &str,
+    ) {
+        self.dialog_turns().insert(
+            agent_id.clone(),
+            DialogTurn {
+                terminal_epoch: terminal_epoch.to_owned(),
+                turn,
+                attention_id: attention_id.to_owned(),
+            },
+        );
+    }
+
+    /// The dialog the pass last saw over the turn the Agent works on.
+    pub(crate) fn dialog_of(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        turn: u64,
+    ) -> Option<String> {
         self.dialog_turns()
             .get(agent_id)
-            .is_some_and(|(epoch, dialog_turn)| epoch == terminal_epoch && *dialog_turn == turn)
+            .filter(|dialog| dialog.terminal_epoch == terminal_epoch && dialog.turn == turn)
+            .map(|dialog| dialog.attention_id.clone())
     }
 
     /// The Agent's turn after its dialog ended, or its terminal did.

@@ -760,14 +760,16 @@ impl AgentRuntimeState {
     }
 
     /// The turns completed before the one the running provider works on,
-    /// with nothing open for a person: a turn its limit stopped, after a
-    /// dialog over it was closed, reads so too, as no hook ended it.
+    /// with nothing open for a person and not only prompts it scheduled: a
+    /// turn its limit stopped, after a dialog over it was closed, reads so
+    /// too, as no hook ended it.
     pub(crate) fn working_turn(&self) -> Option<u64> {
         (self.lifecycle == AgentRuntimeLifecycle::Running
             && self.activity == AgentRuntimeActivity::Working
-            && self.attention == AgentRuntimeAttention::None)
-            .then(|| canonical_u64(&self.turn_completed_count))
-            .flatten()
+            && self.attention == AgentRuntimeAttention::None
+            && !self.is_settled_with_scheduled_work())
+        .then(|| canonical_u64(&self.turn_completed_count))
+        .flatten()
     }
 
     /// The turns completed before the dialog the Host waits on, as

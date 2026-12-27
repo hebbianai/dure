@@ -448,8 +448,8 @@ async fn with_recovery_off_a_limit_dialog_is_not_read() {
 /// as working, with no attention: no hook ended it. While Claude's limit
 /// message is still the conversation's latest word, the turn is stopped at
 /// the limit, and once a reading finds its model used up the owner moves the
-/// Agent, never typing there. The attempt keeps the message's record ID,
-/// named as such, where a typed limit keeps the Host's attention.
+/// Agent, never typing there. The episode stays the dialog's: the attempt
+/// keeps its attention, in the shape a typed limit has.
 #[tokio::test]
 async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
     let mut claude = claude().await;
@@ -468,11 +468,7 @@ async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
     assert_eq!(claude.scan(&mut sent).await, ["g"]);
     let hold = claude.advance().await;
     let [attempt] = claude.attempts().await.try_into().unwrap();
-    assert_eq!(
-        attempt.native_failure.attention_id,
-        "limit-message:limit-Fable"
-    );
-    assert_eq!(attempt.native_failure.limit_message(), Some("limit-Fable"));
+    assert_eq!(attempt.native_failure.attention_id, "dialog-1");
     assert_eq!(attempt.native_failure.limit_resets_at_ms, None);
     assert_eq!(attempt.resume_at_ms, None, "{hold:?}");
     // It may start while the message stands: account B has no login on
@@ -484,10 +480,6 @@ async fn the_turn_a_closed_limit_dialog_stood_over_moves_the_agent() {
     );
     assert!(claude.prompts.requests().is_empty());
     let [stored] = stored_records(claude.state()).await.try_into().unwrap();
-    assert_eq!(
-        stored["nativeFailure"]["attentionId"],
-        "limit-message:limit-Fable"
-    );
     let mut fields = stored["nativeFailure"]
         .as_object()
         .unwrap()
@@ -534,4 +526,51 @@ async fn only_the_turn_a_dialog_stood_over_is_read_as_working_at_the_limit() {
     next["turn_completed_count"] = "2".into();
     claude.show(next);
     assert_eq!(claude.scan(&mut sent).await, NOBODY);
+}
+
+/// A limit stop with no account to move to is one attempt, which the person
+/// hears of once, whether its dialog is open or closed: the turn the dialog
+/// stood over is the dialog's episode.
+#[tokio::test]
+async fn a_limit_stop_with_nowhere_to_go_stays_one_attempt_once_its_dialog_closes() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 100.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    let exhausted = Err("agent_recovery_accounts_exhausted");
+    assert_eq!(claude.advance().await, exhausted);
+    let [first] = claude.attempts().await.try_into().unwrap();
+    assert_eq!(first.stopped, Some(AgentRecoveryStopV1::Exhausted));
+    // The same stop finds that attempt, which only answers how it ended.
+    claude.show(working());
+    claude.scan(&mut sent).await;
+    assert_eq!(claude.advance().await, exhausted);
+    assert_eq!(claude.attempts().await, [first]);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert!(claude.prompts.requests().is_empty());
+}
+
+/// A provider whose turn holds only prompts it scheduled for later rests,
+/// as an attempt reads it, so the turn a dialog stood over is no limit stop
+/// once only those are left.
+#[tokio::test]
+async fn only_scheduled_prompts_after_a_dialog_are_not_read_as_its_turn() {
+    let mut claude = claude().await;
+    claude.recover(true, false).await;
+    claude.read_usage(60, &[(None, 30.0)]);
+    claude.record(&[limit_message("weekly")]);
+    claude.show(dialog("dialog-1"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude.read_usage(1, &[(None, 100.0)]);
+    let mut scheduled = working();
+    scheduled["background_work"] = true.into();
+    scheduled["scheduled_only"] = true.into();
+    claude.show(scheduled);
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    assert!(claude.attempts().await.is_empty());
 }
