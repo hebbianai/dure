@@ -389,6 +389,35 @@ impl DureBackendTransportState {
             .await
     }
 
+    /// Waits while this computer's backend starts, unless `route` leads to a
+    /// server, which doesn't depend on it (#4418).
+    async fn join_start(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+    ) -> Result<(), DureBackendTransportError> {
+        if dure_backend_client::names_server(root, &self.config, route.profile_id()) {
+            return Ok(());
+        }
+        self.recovery
+            .wait_for_startup()
+            .await
+            .map_err(coordinator_error)
+    }
+
+    /// The exact backend `route` leads to now. A backend that still starts may
+    /// come up as another one, after an update for example, so what is asked
+    /// for during the start is answered with the one that started.
+    async fn assert_route(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+    ) -> Result<DureBackendRouteAuthorityV1, DureBackendTransportError> {
+        self.join_start(root, route).await?;
+        let selected = route_authority::select(root, &self.config, route)?;
+        Ok(route_authority::authority_for(&selected))
+    }
+
     async fn request_while(
         &self,
         root: &Path,
@@ -411,10 +440,7 @@ impl DureBackendTransportState {
                 "the backend request body is invalid",
             ));
         }
-        self.recovery
-            .wait_for_startup()
-            .await
-            .map_err(coordinator_error)?;
+        self.join_start(root, route).await?;
         let mut selected = route_authority::select(root, &self.config, route)?;
         // A single-use submission retains its identity across local recovery.
         let alone_id = served_alone(operation.name).then(request_id).transpose()?;
@@ -880,13 +906,11 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn dure_backend_route_assert(
+pub async fn dure_backend_route_assert(
     state: State<'_, DureBackendTransportState>,
     route: DureBackendRouteV1,
 ) -> Result<DureBackendRouteAuthorityV1, DureBackendTransportError> {
-    let root = app_root()?;
-    let selected = route_authority::select(&root, &state.config, &route)?;
-    Ok(route_authority::authority_for(&selected))
+    state.assert_route(&app_root()?, &route).await
 }
 
 #[cfg(test)]
@@ -1778,6 +1802,13 @@ mod tests {
             premature.is_err(),
             "the original status request must remain pending until startup publishes readiness"
         );
+        // The first attempt was not ready in the CLI's 15 s, and is repeated.
+        recovery.start_attempt_failed_for_test();
+        let refused = tokio::time::timeout(Duration::from_millis(50), &mut request).await;
+        assert!(
+            refused.is_err(),
+            "a request must not fail while the start is repeated"
+        );
 
         write_catalog(root, local_profile(&socket_path));
         let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
@@ -1809,6 +1840,61 @@ mod tests {
         assert_eq!(result.backend_id, "dure-local");
         server.await.unwrap();
         state.close().await;
+    }
+
+    /// An update replaces the backend, so a new agent sent while it starts must
+    /// go to the one that started, not to the one the catalog still names. A
+    /// server is asked at once.
+    #[tokio::test]
+    async fn a_route_read_during_the_start_names_the_backend_that_started() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-route-during-start-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut old = local_profile(&root.join("backend.sock"));
+        old["expected"]["generation"] = json!("local-v1-00000000000000000000000000000000");
+        write_catalog_profiles(root, vec![old, remote_profile("server", false)]);
+        let recovery =
+            crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::starting_for_test();
+        let state = DureBackendTransportState {
+            recovery: recovery.clone(),
+            ..DureBackendTransportState::default()
+        };
+        // Its key may be withdrawn or unread: it is a server all the same.
+        let server: BackendProfile =
+            serde_json::from_value(remote_profile("server", false)).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            state
+                .join_start(root, &selected_route("server"))
+                .await
+                .unwrap();
+            assert!(recovery.wait_before_request(&server).await.is_ok());
+        })
+        .await
+        .expect("a server doesn't wait for this computer's backend");
+
+        let route = selected_route("local");
+        let asserted = state.assert_route(root, &route);
+        tokio::pin!(asserted);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut asserted)
+                .await
+                .is_err(),
+            "the route is not known before the start is over"
+        );
+        replace_catalog(root, local_profile(&root.join("backend.sock")));
+        let selected = route_authority::select(root, &RuntimeConfig::default(), &route).unwrap();
+        recovery.complete_startup_for_test(selected.profile);
+        let authority = tokio::time::timeout(Duration::from_secs(1), &mut asserted)
+            .await
+            .expect("the route is read once the backend started")
+            .unwrap();
+        assert_eq!(
+            json!(authority)["backend"]["generation"],
+            "local-v1-11111111111111111111111111111111"
+        );
     }
 
     #[tokio::test]

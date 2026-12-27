@@ -1,4 +1,4 @@
-use super::{CommandError, Journal, digest, failure, github, now_ms};
+use super::{CommandError, Journal, destination, digest, failure, github, now_ms};
 use crate::provider_turn_boundary::TurnBoundary;
 use dure_app::*;
 use dure_source_control::forge::Forge;
@@ -67,11 +67,10 @@ impl Monitor {
         forge: Forge,
         binding: &AgentInteractionBindingV1,
     ) -> Self {
-        let suffix = digest(binding.interaction_session_id.as_str());
         Self {
             journal: Arc::new(journal),
             cwd,
-            branch: format!("claude/dure-{}", &suffix[..20]),
+            branch: destination::result_branch(binding),
             forge,
             gate: Arc::default(),
             interval: Duration::from_secs(15),
@@ -181,11 +180,15 @@ impl Monitor {
                     delay = interval;
                     continue;
                 }
+                let brought = destination::bring_result(&cwd, &branch, &result.sha).await;
+                // The agent pushed again since GitHub was read: read it again.
+                if brought.state == AgentCloudResultStateV1::Different {
+                    delay = interval;
+                    continue;
+                }
+                let link = result.link(&watch.repository, &branch);
                 let _sending = gate.lock().await;
-                if record(&journal, &turn, &result.link(&watch.repository, &branch))
-                    .await
-                    .is_ok()
-                {
+                if record(&journal, &turn, &link, brought).await.is_ok() {
                     return;
                 }
             }
@@ -197,6 +200,7 @@ async fn record(
     journal: &Journal,
     turn: &AgentTimelineActiveTurnV1,
     link: &str,
+    brought: AgentCloudResultV1,
 ) -> Result<(), CommandError> {
     if !journal.runs_turn(&turn.client_message_id).await? {
         return Ok(());
@@ -211,6 +215,7 @@ async fn record(
                     markdown: format!("<{link}>"),
                 },
             )?,
+            append(turn, "branch", brought.into_body())?,
             append(turn, "result", TurnBoundary::Completed.body())?,
         ])
         .await

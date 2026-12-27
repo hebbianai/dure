@@ -17,6 +17,9 @@ use tokio::sync::Semaphore;
 #[path = "agent_inbox_steer_tests.rs"]
 mod agent_inbox_steer;
 
+#[path = "agent_conversation_input_wait.rs"]
+mod agent_conversation_input_wait;
+
 #[path = "work_delivery_recovery_tests.rs"]
 mod work_delivery_recovery;
 
