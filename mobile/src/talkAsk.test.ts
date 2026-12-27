@@ -3,6 +3,7 @@ import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { PendingQuestion } from "@/lib/agents/questionRequest";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import type { AgentChatLastFailure } from "./agentChat";
 import type { HubSessions } from "./allSessions";
 import type { CensusModel } from "./censusView";
@@ -10,6 +11,7 @@ import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import type { FaultChoices, FaultChoiceState } from "./faultChoices";
+import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./settingsPreferences";
 import { askingTalk, renderTalkAsk, talkAsk, talkAskCard } from "./talkAsk";
 import { projectWork, type WorkList, workItems } from "./workList";
 import { needsYouKey, placeWaits, renderApprovalRow, type WaitActions } from "./workWaits";
@@ -132,7 +134,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 	beforeEach(() => vi.useFakeTimers({ now }));
 	afterEach(() => vi.useRealTimers());
 
-	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, others: readonly HubSessions[] = []) => {
+	const card = (displayState: string, presentation: object, faultChoices?: FaultChoices, listedAs?: (hub: HubSessions) => HubSessions[]) => {
 		const hub: HubSessions = {
 			hubId: "qa-hub",
 			hubLabel: "QA Mac",
@@ -142,7 +144,7 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: [talk("cut")] };
 		return talkAskCard(
 			{
-				listing: () => ({ census: [], hubs: [...others, hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
+				listing: () => ({ census: [], hubs: listedAs?.(hub) ?? [hub], layout: { desktop_order: [], placements: {} }, said: [said] }),
 				answers: () => ({}),
 				open: vi.fn(),
 				answer: vi.fn(),
@@ -202,16 +204,15 @@ describe("an agent that goes on by itself after a passing fault (#4529)", () => 
 		expect(buttons({ ...wait, attemptId: "attempt-2" }).line?.outerHTML).not.toBe(buttons(wait).line?.outerHTML);
 	});
 
-	it("never sends a choice to a computer that didn't name the wait", () => {
-		const choose = vi.fn(async () => {});
-		const listed = { ...agent("cut", "waiting"), presentation: undefined } as HubProbeSession;
-		const other: HubSessions = { hubId: "other-hub", hubLabel: "Other", reachable: true, sessions: [listed] };
+	it("offers no choice at a computer that didn't name the wait", () => {
 		const recoveryFault = { cause: "overloaded", attemptId: "attempt-1" };
-		const line = card("waiting", { recoveryFault }, { of: () => undefined, choose }, [other]);
-		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		// The computer that leads the row says nothing of the agent, another does.
+		const line = card("waiting", { recoveryFault }, { of: () => undefined, choose: vi.fn(async () => {}) }, (hub) => [
+			{ ...hub, sessions: hub.sessions.map((session) => ({ ...session, presentation: undefined })) },
+			{ ...hub, hubId: "other-hub", hubLabel: "Other" },
+		]);
 		expect(line?.textContent).toContain("The provider was overloaded.");
-		for (const button of line?.querySelectorAll("button") ?? []) button.click();
-		expect(choose).not.toHaveBeenCalledWith("other-hub", expect.anything(), expect.anything());
+		expect(line?.querySelector("button")).toBeNull();
 	});
 
 	it("leaves out a cause that it doesn't know, and any line once the agent works", () => {
@@ -483,6 +484,33 @@ describe("a failed turn in the conversation (#4290)", () => {
 		expect(open).not.toHaveBeenCalled();
 		// An older computer, or one that is away, offers no switch.
 		expect(labels(() => undefined).map((each) => each.textContent)).toEqual([t("talk.openChat")]);
+	});
+
+	it.each([
+		["en", "Resets "],
+		["ko", "에 초기화"],
+	] as const)("says when the limit resets, only while that is ahead (%s, #4588)", (language, words) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		try {
+			const limit: AgentChatLastFailure = { ...lost, copy: "agents.chat.turnFailure.usageLimit", detail: null, atLimit: true, recoveries: [] };
+			const lines = (resetsAtMs?: number, failure = limit) => {
+				const patch = resetsAtMs === undefined ? {} : { limitResetsAtMs: resetsAtMs };
+				const { node } = draw(chatAgent(patch), failure);
+				return [...(node?.querySelectorAll("[role=status] p") ?? [])].map((line) => line.textContent);
+			};
+			const says = t(limit.copy);
+			const resetsAtMs = Date.now() + 26 * 3_600_000;
+			const resets = lines(resetsAtMs);
+			expect(resets).toEqual([says, t("agents.chat.turnFailure.resets", { time: dayAndClockIn(language, resetsAtMs, Date.now()) })]);
+			expect(resets[1]).toContain(words);
+			// An older computer, no reading, or a time that passed.
+			expect(lines()).toEqual([says]);
+			expect(lines(Date.now() - 1)).toEqual([says]);
+			// Any other failure has no limit that resets.
+			expect(lines(resetsAtMs, lost)).toEqual([t(lost.copy)]);
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
 	});
 
 	it("adds Dure's own words on a cloud's failure", () => {

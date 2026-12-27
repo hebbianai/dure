@@ -1755,6 +1755,98 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
 }
 
+/// A chat agent that goes on by itself after a passing fault says so while it
+/// waits (#4529), and not beside another state.
+#[test]
+fn a_chat_agents_row_says_that_it_goes_on_after_a_passing_fault() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let fault = SessionRecoveryFault {
+        cause: Some("overloaded".into()),
+        attempt_id: Some("attempt-1".into()),
+    };
+    let recovery = Recovery {
+        fault_waits: [(
+            "chat-a".to_owned(),
+            FaultWait {
+                fault: fault.clone(),
+                continues_at_ms: Some(T0),
+            },
+        )]
+        .into(),
+        ..Recovery::default()
+    };
+    for (activity, attention, state, waits) in [
+        ("waiting", "none", "waiting", true),
+        ("working", "none", "working", false),
+        ("waiting", "error", "error", false),
+    ] {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+        let served = rows.chat_served("chat-a", true, &recovery).unwrap();
+        assert_eq!(served.display_state.as_deref(), Some(state));
+        assert_eq!(served.recovery_fault, waits.then(|| fault.clone()));
+        assert_eq!(served.continues_at_ms, waits.then_some(T0));
+    }
+}
+
+/// A chat agent its usage limit stopped says when that limit resets, only
+/// beside the failure (#4588): not once it goes on, nor what an earlier
+/// screen said. One that rests after it says so with no reading of it.
+#[test]
+fn a_chat_agents_row_says_when_the_limit_that_stopped_it_resets() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let resets = |at| Recovery {
+        limit_resets_at_ms: [("chat-a".to_owned(), at)].into(),
+        ..Recovery::default()
+    };
+    let says = |state: &str, at| Some((state.to_owned(), at));
+    let served = |presentation: Option<SessionPresentation>, recovery: &Recovery| {
+        let mut listed = vec![chat_session("chat-a")];
+        listed[0].presentation = presentation;
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows
+            .serve_chats(&mut listed, &screen, true, recovery, None);
+        let shown = listed.remove(0).presentation?;
+        Some((shown.display_state?, shown.limit_resets_at_ms))
+    };
+    let kept = || SessionPresentation {
+        limit_resets_at_ms: Some(1),
+        ..SessionPresentation::default()
+    };
+    let reads = |activity, attention| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+    };
+
+    reads("waiting", "error");
+    assert_eq!(served(None, &resets(T0)), says("error", Some(T0)));
+    assert_eq!(
+        served(Some(kept()), &Recovery::default()),
+        says("error", None)
+    );
+    reads("working", "none");
+    assert_eq!(served(Some(kept()), &resets(T0)), says("working", None));
+
+    rows.rows.chat_left("chat-a");
+    let rests = |state: &str| {
+        Some(SessionPresentation {
+            display_state: Some(state.into()),
+            resting_since_ms: Some(T0),
+            ..kept()
+        })
+    };
+    assert_eq!(served(rests("error"), &resets(T0)), says("error", Some(T0)));
+    assert_eq!(served(rests("exited"), &resets(T0)), says("exited", None));
+    rows.layout.publish(seating(&["chat-a"]));
+    assert_eq!(
+        served(rests("error"), &resets(T0)),
+        says("error", Some(1)),
+        "a row the screen holds is the screen's"
+    );
+}
+
 /// The backend's word on an unconfirmed cloud turn stands beside what the
 /// screen shows of a row, which it doesn't change, until the turn is settled
 /// (#4607). An agent of another backend is not this one's to speak of.

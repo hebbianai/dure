@@ -21,6 +21,7 @@ import { compactDuration, momentLabel } from "@/lib/ui/moment";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
 
 const resume = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: resume }));
@@ -262,6 +263,25 @@ describe("TeamAgentNow", () => {
 		useAgentAttention.setState({ recoveryLimits: {} });
 		shows();
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
+	});
+
+	it("says when a Chat goes on by itself after a passing fault, though its backend reports no error (#4529)", () => {
+		const waits = (interactionProfile?: Agent["interactionProfile"]) => {
+			runsHere("waiting");
+			useStore.setState({ agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper", ...(interactionProfile && { interactionProfile }) })] });
+			useAgentAttention.setState({
+				recoveryWaits: { "agent-helper": Date.now() + 60_000 },
+				recoveryFaults: { "agent-helper": { agentId: "agent-helper", attemptId: "attempt-1", cause: "overloaded" } },
+			});
+		};
+		waits({ schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" });
+		shows();
+		expect(line()).toContain(t("agents.recovery.fault.overloaded"));
+		cleanup();
+		// A terminal agent's list may be older than its Host's word.
+		waits();
+		shows();
+		expect(line()).toBeNull();
 	});
 
 	it("says that a message waits for a Chat only a person can start again, never that a turn failed (#4550)", () => {

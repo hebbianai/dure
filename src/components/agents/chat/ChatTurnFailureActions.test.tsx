@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
+import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
 import {
 	type ChatTurnFailureRecovery,
@@ -18,6 +19,7 @@ import { currentLang, t } from "@/lib/i18n";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
 import { chatComposerSessionFixture as session } from "@/test/chatComposerSessionFixture";
@@ -227,6 +229,39 @@ describe("a failed turn's actions", () => {
 			/>,
 		);
 		expect(button(t("agents.chat.recovery.manageAccounts"))).toBeNull();
+	});
+
+	it("give way to the wait and its two choices while the backend repairs the turn (#4529)", () => {
+		const rows = failedTurns({ reason: "provider_error", cause: { error: "server_error", status: null }, words: "API Error: Connection dropped" });
+		const atMs = Date.now() + 60_000;
+		const fault = { agentId: "agent-1", attemptId: "attempt-1", cause: "connection_lost" } as const;
+		useStore.setState({ agents: [agentFixture({ id: "agent-1" })] });
+		const surface = (repairs: ChatTurnFailureRecovery["repairs"], boxed = true) => (
+			boxed
+				? <AgentChatSurface session={failedSession(rows)} recovery={{ repairs }} />
+				: <AgentChatTranscript session={failedSession(rows)} typography={{ fontSize: 14, lineHeight: 1.5 }} recovery={{ repairs }} />
+		);
+		const view = render(surface({ atMs, fault }));
+		const said = t("agents.recovery.afterCause", {
+			cause: t("agents.recovery.fault.connectionLost"),
+			when: t("agents.recovery.goesOnAt", { time: clockTimeLabel(atMs, currentLang()) }),
+		});
+		expect(screen.getByText(said)).toBeTruthy();
+		expect(button(t("agents.recovery.goOnNow"))).toBeTruthy();
+		expect(button(t("agents.recovery.leaveStopped"))).toBeTruthy();
+		expect(document.querySelector("[data-agent-failed-turn]")).toBeNull();
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+		expect(document.querySelector(".text-destructive")).toBeNull();
+		// Before the backend set the wait, and where Work's own line says it.
+		for (const quiet of [surface({}), surface({ atMs, fault }, false)]) {
+			view.rerender(quiet);
+			expect(screen.queryByText(said)).toBeNull();
+			expect(screen.getByText(t("agents.chat.turnFailure.connectionLost")).className).not.toContain("text-destructive");
+			expect(button(t("common.retry"))).toBeNull();
+		}
+		// It gave up.
+		view.rerender(surface(undefined));
+		expect(document.querySelector("[data-agent-failed-turn]")).not.toBeNull();
 	});
 
 	it("say when the failed turn continues after its limit resets", () => {
