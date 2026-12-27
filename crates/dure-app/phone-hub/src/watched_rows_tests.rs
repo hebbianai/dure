@@ -1891,6 +1891,66 @@ fn a_chat_agents_row_says_when_the_limit_that_stopped_it_resets() {
     );
 }
 
+/// The row of a terminal agent that stands at its account's limit, as the
+/// wire carries it (#4708).
+fn at_limit(rows: &Rows, now_ms: u64, recovery: &Recovery) -> Value {
+    serde_json::to_value(rows.served_with("a", now_ms, recovery)).unwrap()
+}
+
+/// The backend's list of the agent `a` at the limit episode `attention_id` of
+/// the terminal `epoch`, which resets an hour after `T0`.
+fn limited(epoch: &str, attention_id: &str) -> Recovery {
+    let limit = row_state::LimitReached {
+        terminal_epoch: epoch.into(),
+        attention_id: attention_id.into(),
+        resets_at_ms: T0 + 3_600_000,
+    };
+    Recovery {
+        limits_reached: [(agent("a"), limit)].into(),
+        ..Recovery::default()
+    }
+}
+
+/// A terminal agent at Claude's own limit dialog travels as a turn that
+/// failed at the limit does, in the fields a phone already out reads: the
+/// error, its reset and no dialog. Any other episode or terminal, and a reset
+/// that passed, leave the dialog as an older computer sends it.
+#[test]
+fn a_terminal_agents_row_says_the_limit_its_backend_lists_it_at() {
+    let rows = Rows::new();
+    let mut dialog = reading(EPOCH, "waiting", "input_required", 0);
+    dialog.input_reason = Some(hmux_session_protocol::AgentInputReason::TerminalDialog);
+    rows.read("a", 1, dialog, T0);
+    let limit = limited(EPOCH, "attention-1");
+    let as_limit =
+        json!({"displayState": "error", "atLimit": true, "limitResetsAtMs": T0 + 3_600_000});
+    let as_dialog = json!({"displayState": "input", "terminalDialog": true});
+    assert_eq!(at_limit(&rows, T0, &limit), as_limit);
+    for none in [
+        Recovery::default(),
+        limited(EPOCH, "attention-2"),
+        limited("another-terminal", "attention-1"),
+    ] {
+        assert_eq!(at_limit(&rows, T0, &none), as_dialog, "{none:?}");
+    }
+    let passed = T0 + 3_600_000;
+    rows.rows.forget("a");
+    let mut dialog = reading(EPOCH, "waiting", "input_required", 0);
+    dialog.input_reason = Some(hmux_session_protocol::AgentInputReason::TerminalDialog);
+    rows.read("a", 2, dialog, passed);
+    assert_eq!(at_limit(&rows, passed, &limit), as_dialog);
+
+    // A turn that failed, with the reset the backend lists and without.
+    rows.read("a", 3, reading(EPOCH, "waiting", "error", 0), T0);
+    assert_eq!(at_limit(&rows, T0, &limit), as_limit);
+    let failed = json!({"displayState": "error"});
+    assert_eq!(at_limit(&rows, T0, &Recovery::default()), failed);
+    // The agent goes on, also before its backend's next look.
+    rows.read("a", 4, working(0), T0);
+    assert_eq!(at_limit(&rows, T0, &limit)["limitResetsAtMs"], Value::Null);
+    assert_eq!(at_limit(&rows, T0, &limit)["displayState"], "working");
+}
+
 /// The backend's word on an unconfirmed cloud turn stands beside what the
 /// screen shows of a row, which it doesn't change, until the turn is settled
 /// (#4607). An agent of another backend is not this one's to speak of.
