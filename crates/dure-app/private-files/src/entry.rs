@@ -50,7 +50,10 @@ impl Entry {
     /// becomes its owner here, where nothing but the owner is in the way: a
     /// plain file or folder with one name, that nobody else may open, in a
     /// folder nobody else may open. Anything else is answered as it is.
-    pub(crate) fn kept_at(path: &Path) -> io::Result<Self> {
+    ///
+    /// # Errors
+    /// As [`Self::at`].
+    pub fn kept_at(path: &Path) -> io::Result<Self> {
         let entry = Self::at(path)?;
         #[cfg(windows)]
         if entry.only_lacks_its_owner() && Self::holds_only_ours(path) {

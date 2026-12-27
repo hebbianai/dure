@@ -485,6 +485,8 @@ fn unreadable() -> DureBackendTransportError {
 }
 
 pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError> {
+    // Whatever is wrong with it is told by opening it.
+    let _ = Entry::kept_at(path);
     let mut file =
         open_without_following(path, OpenOptions::new().read(true)).map_err(|error| match error
             .kind()

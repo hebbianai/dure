@@ -227,7 +227,7 @@ fn material_with_hook(
     if !valid_path(&path) {
         return Err(unavailable());
     }
-    let path_before = KeptEntry::at(&path).map_err(|_| unavailable())?;
+    let path_before = KeptEntry::kept_at(&path).map_err(|_| unavailable())?;
     if !owner_only_regular(&path_before, MAX_MATERIAL_BYTES) {
         return Err(unavailable());
     }
@@ -457,7 +457,7 @@ pub(crate) fn read_catalog_with_hook(
     path: &Path,
     after_open: impl FnOnce(),
 ) -> Result<Option<Vec<u8>>, DureBackendTransportError> {
-    let path_before = match KeptEntry::at(path) {
+    let path_before = match KeptEntry::kept_at(path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unavailable()),

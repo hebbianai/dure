@@ -92,7 +92,7 @@ pub fn profile_removals(root: &Path) -> Result<Vec<ProfileRemoval>, DureBackendT
 /// was read, as when the backend takes out what it handled.
 fn read_once(root: &Path) -> Result<Option<Vec<ProfileRemoval>>, DureBackendTransportError> {
     let path = directory(root);
-    let entry = match Entry::at(&path) {
+    let entry = match Entry::kept_at(&path) {
         Ok(entry) => entry,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
         Err(_) => return Err(unreadable()),
