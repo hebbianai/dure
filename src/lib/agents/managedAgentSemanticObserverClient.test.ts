@@ -146,6 +146,63 @@ describe("hmuxManagedAgentSemanticObserverClient", () => {
 		expect(mocks.detachStructured).toHaveBeenCalledOnce();
 	});
 
+	it.each(["local", "ssh"] as const)(
+		"accepts a %s state-only attach without a viewport seed",
+		async (source) => {
+			const onRuntimeState = vi.fn();
+			const onConversationIdentity = vi.fn();
+			const onDisconnected = vi.fn();
+			mocks.attachStructured.mockResolvedValueOnce(
+				structuredAttachment({
+					includeSession: source === "local",
+					initialRecords: [],
+					selectedCapabilities: [
+						"agent_runtime_state_only_v1",
+						"agent_runtime_state_v1",
+						"provider_conversation_identity_v1",
+					],
+				}),
+			);
+			const local = managedBindingFixture({
+				sessionId: "session-a",
+				workspaceId: "workspace-a",
+				stopFence: fence,
+			});
+			const binding =
+				source === "local"
+					? local
+					: {
+							...local,
+							source,
+							hostId: "host-a",
+							createIdempotencyKey: "create-a",
+							commandBridgeNonce: "bridge-a",
+						};
+			const connection = await hmuxManagedAgentSemanticObserverClient.connect({
+				binding,
+				sshHosts: [],
+				onRuntimeState,
+				onConversationIdentity,
+				onDisconnected,
+			});
+			expect(mocks.attachStructured).toHaveBeenCalledWith(
+				expect.objectContaining({ access: "semantic", binding }),
+			);
+			await emitLiveRecord(
+				adapterRecord({ kind: "agent_runtime_state", state: working }),
+			);
+			await emitLiveRecord(
+				adapterRecord({
+					kind: "provider_conversation_identity",
+					identity: conversationIdentity,
+				}),
+			);
+			expect(onRuntimeState).toHaveBeenCalledWith(working);
+			expect(onConversationIdentity).toHaveBeenCalledWith(conversationIdentity);
+			await connection.close();
+		},
+	);
+
 	it("follows the structured stream with semantic access", async () => {
 		const onRuntimeState = vi.fn();
 		const onConversationIdentity = vi.fn();

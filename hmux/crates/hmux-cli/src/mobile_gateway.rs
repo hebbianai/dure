@@ -2844,6 +2844,18 @@ where
         Ok(selection) => selection,
         Err(refusal) => return Err(refuse(&sink, refusal)),
     };
+    if terminal_selection.runtime_state_only
+        && !descriptor
+            .lists_capability(hmux_host::local_protocol::AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+    {
+        return Err(refuse(
+            &sink,
+            GatewayRefusal::new(
+                ErrorCode::UnsupportedCapability,
+                "the Host does not offer runtime state delivery",
+            ),
+        ));
+    }
     let host_agent_prompt_posture = select_managed_agent_prompt_capability(
         AttachMode::Observer,
         descriptor.session_class == hmux_client::SessionClass::Managed,
@@ -2886,14 +2898,26 @@ where
     let relay_retirement = should_relay_retirement(role, attach_role, &hello);
     let connection = session
         .connect_with_options({
-            let optional_capabilities = gateway_local_optional_capabilities(
+            let mut optional_capabilities = gateway_local_optional_capabilities(
                 request_managed_authorization_grant,
                 relay_retirement,
                 terminal_selection.agent_identity,
                 terminal_selection.identity,
                 terminal_selection.agent_prompt,
             );
-            let options = ConnectionOptions::new(attach_role, authorization_proof)
+            let options = if terminal_selection.runtime_state_only {
+                for capability in [
+                    hmux_host::local_protocol::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY,
+                    hmux_host::local_protocol::WORKING_DIRECTORY_FRAME_CAPABILITY,
+                ] {
+                    if hello.requested_capabilities.iter().any(|c| c == capability) {
+                        optional_capabilities.push(capability);
+                    }
+                }
+                ConnectionOptions::runtime_state_only()
+            } else {
+                ConnectionOptions::new(attach_role, authorization_proof)
+            }
                 // A Host that advertises scoped grants distinguishes them from
                 // its legacy launch proof through this negotiated capability.
                 // Older Hosts omit it and authenticate the fallback manifest
@@ -3067,7 +3091,7 @@ fn relayed_attach_seed(
         // synthesizing an empty one would paint the phone a cleared terminal.
         // The deltas the Host replayed are queued inside the connection and
         // reach the peer through the downstream pump, ahead of anything live.
-        AttachReplay::Resumed { .. } => Ok(Vec::new()),
+        AttachReplay::RuntimeStateOnly | AttachReplay::Resumed { .. } => Ok(Vec::new()),
         AttachReplay::Snapshot => Ok(vec![ConnectionRecord::Control(Box::new(
             FrameBody::ScreenSnapshot(seed_snapshot(connection)?),
         ))]),
@@ -3329,6 +3353,7 @@ impl RelayedAgentPromptOffer {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct RelayedTerminalSelection {
+    runtime_state_only: bool,
     viewport: bool,
     wheel: bool,
     multipart: bool,
@@ -3354,6 +3379,12 @@ fn admit_relayed_terminal_capabilities(
     hello: &Hello,
     ceiling: GatewayRole,
 ) -> Result<RelayedTerminalSelection, GatewayRefusal> {
+    if !hello.valid_runtime_state_request() {
+        return Err(GatewayRefusal::new(
+            ErrorCode::AuthorizationDenied,
+            "runtime state delivery requires a read-only observer",
+        ));
+    }
     let requested = |capability: &str| {
         hello
             .requested_capabilities
@@ -3432,6 +3463,7 @@ fn admit_relayed_terminal_capabilities(
         .with_required_capability(TERMINAL_INPUT_INTENT_CAPABILITY));
     }
     Ok(RelayedTerminalSelection {
+        runtime_state_only: hello.requests_runtime_state_only(),
         viewport,
         wheel,
         multipart,
@@ -6985,6 +7017,7 @@ mod tests {
         assert_eq!(
             selection,
             RelayedTerminalSelection {
+                runtime_state_only: false,
                 viewport: true,
                 wheel: false,
                 multipart: false,
@@ -6996,6 +7029,27 @@ mod tests {
                 runtime_state: false,
                 identity: true,
             }
+        );
+    }
+
+    #[test]
+    fn runtime_state_only_relay_keeps_identity_and_refuses_control() {
+        let capabilities = [
+            "agent_runtime_state_only_v1",
+            AGENT_RUNTIME_STATE_CAPABILITY,
+            PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
+        ];
+        let request = hello(AttachMode::Observer, &capabilities);
+        let selection =
+            admit_relayed_terminal_capabilities(&request, GatewayRole::Observer).unwrap();
+        assert!(selection.runtime_state_only && selection.runtime_state && selection.identity);
+        assert!(!selection.viewport && !selection.input);
+        assert!(
+            admit_relayed_terminal_capabilities(
+                &hello(AttachMode::Controller, &capabilities),
+                GatewayRole::Controller,
+            )
+            .is_err()
         );
     }
 

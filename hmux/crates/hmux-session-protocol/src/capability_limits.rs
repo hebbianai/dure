@@ -224,6 +224,33 @@ mod tests {
     }
 
     #[test]
+    fn runtime_state_only_is_an_exclusive_read_only_request() {
+        let mut request = hello(0);
+        assert!(!request.requests_runtime_state_only());
+        request.requested_capabilities = vec![
+            "agent_runtime_state_only_v1".into(),
+            "agent_runtime_state_v1".into(),
+            "provider_conversation_identity_v1".into(),
+        ];
+        assert!(request.requests_runtime_state_only());
+        assert!(request.valid_runtime_state_request());
+        request.requested_mode = AttachMode::Controller;
+        assert!(!request.valid_runtime_state_request());
+        request.requested_mode = AttachMode::Observer;
+        for capability in [
+            "shared_terminal_input",
+            "terminal_input_intent_v1",
+            "terminal_viewport_projection_v1",
+            "screen_snapshot",
+            "live_output",
+        ] {
+            request.requested_capabilities.push(capability.into());
+            assert!(!request.valid_runtime_state_request());
+            request.requested_capabilities.pop();
+        }
+    }
+
+    #[test]
     fn a_hello_and_its_ack_past_the_old_limit_reach_this_reader() {
         let reader = FrameCodec::new(FrameLimits::default());
         for count in [
