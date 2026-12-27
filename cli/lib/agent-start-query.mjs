@@ -4,7 +4,9 @@ import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
-import { accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice } from "./contracts/launch-account.mjs";
+import {
+  UNPICKED_ACCOUNT_CHOICES, accountChoiceCapability, allowsLaunchAccountChange, validAccountNotice,
+} from "./contracts/launch-account.mjs";
 
 const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // Whether this build ships the writer at all: the start may go to a backend
@@ -59,9 +61,11 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   const remote = worktree.kind === "cloud" && providerId === "antigravity";
   if (remote) required.push(REMOTE_WRITER);
   if ((!remote || supportsRemote) && required.every((capability) => profile.expected?.capabilities?.includes(capability))) {
-    const capability = accountChoiceCapability(executionProfile, worktree);
-    if (choice && profile.expected.capabilities.includes(capability)) {
-      return { required: [...required, capability], accountChoice: choice };
+    for (const wanted of choice === "app_selected" ? UNPICKED_ACCOUNT_CHOICES : choice ? [choice] : []) {
+      const capability = accountChoiceCapability(executionProfile, worktree, wanted);
+      if (profile.expected.capabilities.includes(capability)) {
+        return { required: [...required, capability], accountChoice: wanted };
+      }
     }
     return { required };
   }

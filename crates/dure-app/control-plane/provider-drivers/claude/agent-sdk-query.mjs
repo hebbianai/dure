@@ -13,6 +13,7 @@ import {
 	attestClaudeRuntimeArtifact,
 	claudeRuntimeArtifactDescriptor,
 } from "./claude-runtime-artifact.mjs";
+import { isEndpoint } from "./program-launch.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
 import { fitsSharedClaudeSdkHostEvent } from "./shared-sdk-host.mjs";
 import { createTurnPrompts, PROMPT_WAITING_AFTER_MS } from "./turn-prompts.mjs";
@@ -474,9 +475,7 @@ function queryBinding(value) {
 	value = object(value, "binding_invalid");
 	const processBinding = object(value.process, "process_binding_required");
 	if (
-		typeof processBinding.relayEndpoint !== "string" ||
-		!processBinding.relayEndpoint.startsWith("/") ||
-		processBinding.relayEndpoint.includes("\0") ||
+		!isEndpoint(processBinding.relayEndpoint) ||
 		typeof processBinding.relayCapability !== "string" ||
 		processBinding.relayCapability.length < 16 ||
 		processBinding.relayCapability.length > 256 ||

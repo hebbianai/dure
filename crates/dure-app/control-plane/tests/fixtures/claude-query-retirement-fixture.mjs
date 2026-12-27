@@ -60,6 +60,7 @@ function queryFactory() {
 const options = sharedSdkHostProcessArguments(process.argv.slice(2));
 const server = await startSharedClaudeSdkHostServer({
 	capabilityFile: options.capabilityFile,
+	stateDirectory: options.stateDirectory,
 	createQuery: queryFactory(),
 	endpoint: options.endpoint,
 	hostGeneration: options.hostGeneration,

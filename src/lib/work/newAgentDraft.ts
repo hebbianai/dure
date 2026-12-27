@@ -68,7 +68,8 @@ export interface NewAgentChoices {
 	cloud?: CloudPlace;
 	provider: Provider;
 	accountId: string | null;
-	/** Only an initial app selection may move. An older saved pick stays fixed. */
+	/** Only the app's own selection may move: the one New opens with, and the one
+	 * another provider or computer brings. An older saved pick stays fixed. */
 	accountChoice?: AccountChoice;
 	model: string | null;
 	effort: string | null;
@@ -114,9 +115,11 @@ export function changeNewAgentChoices(
 				: {}),
 		...("folderPath" in patch ? { folderIsRepo: undefined } : {}),
 		...patch,
-		...(patch.accountId !== undefined || moved || providerChanged
-			? { accountChoice: "fixed" as const }
-			: {}),
+		...(moved || providerChanged
+			? { accountChoice: "app_selected" as const }
+			: patch.accountId !== undefined
+				? { accountChoice: "fixed" as const }
+				: {}),
 	};
 }
 
