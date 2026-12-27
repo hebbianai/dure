@@ -1,6 +1,6 @@
+import { endedWorkLines, WAITED, waitingLine } from "./account-switch-wait.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { formatDuration } from "./hub-run-records.mjs";
 import { formatLastTurnFailure } from "./last-turn-failure.mjs";
 import { switchAccountArgs } from "./run-account-target.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
@@ -105,33 +105,6 @@ const oldFolderLines = (report) => {
     ...report.sharesConversations.map(({ accountLabel, keptFolder }) => `  ${accountLabel}: ${keptFolder}`), ...behind] : [];
 };
 
-/** How a --when-idle wait ended, by `report.waited.outcome`; an Apply the
- * backend admitted at once waited for nothing. */
-const WAITED = {
-  answered: ({ waitedMs, reasonCode }) => reasonCode ? [`Waited ${formatDuration(waitedMs)} while the session was busy.`] : [],
-  timed_out: ({ waitedMs, backendUnanswered }) => [`Waited ${formatDuration(waitedMs)}, and ` +
-    `${backendUnanswered ? "Dure's backend did not answer" : "the session was still not idle"}.`],
-  interrupted: ({ waitedMs }) => [`Stopped waiting after ${formatDuration(waitedMs)}.`],
-};
-
-/** What waits for the session to be idle, or ended without being made, as a
- * preview's `atRest` holds it: the change its backend keeps (#3902). */
-const waitingLine = ({ choice, deadlineMs, cause }) => {
-  const parts = [choice.account && `account ${choice.account.id ?? "default"}`,
-    choice.model && `model ${choice.model.id ?? "default"}`, choice.effort && `effort ${choice.effort.id ?? "default"}`,
-    choice.interactionProfile === "structured_protocol" && "a move into Chat"].filter(Boolean).join(", ");
-  return cause === undefined
-    ? `Waiting until the session is idle, at most until ${new Date(deadlineMs).toISOString()}: ${parts}.`
-    : `Ended without being made (${cause}): ${parts}.`;
-};
-
-/** What --when-idle prints while it waits, for each reason it waits on.
- * `--json` prints the event itself. */
-export function formatAccountSwitchWaiting(event, reference) {
-  return [`${reference.name}: waiting to switch to account ${event.accountLabel ?? event.account} until the session is idle`,
-    `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`].join("\n");
-}
-
 export function formatRunAccountSwitch(report, reference) {
   if (report.error?.code === "account_switch_limit_reached") return report.error.message;
   const account = report.accountLabel ?? report.account;
@@ -173,7 +146,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(["preview", "completed"].includes(report.state) && report.recoveryListed === false
       ? [unlistedLine(reference, account)] : []),
     ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
-    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []), ...endedWorkLines(report.endedWork),
     ...(report.restMade ? ["What else waited for the Agent was made as the command stopped waiting, since its session was idle."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

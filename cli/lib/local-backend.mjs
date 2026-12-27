@@ -1,4 +1,5 @@
-import { programCandidates, spawnSync } from "./program-launch.mjs";
+import { ownerDirectory, realPath, regularProgram, retryWhileHeld, syncDirectory } from "./owner-file.mjs";
+import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -10,7 +11,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -19,7 +19,6 @@ import {
 import {
   basename,
   dirname,
-  isAbsolute,
   join,
   resolve,
 } from "node:path";
@@ -31,11 +30,12 @@ import {
   MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   appHome,
+  localEndpointSupported,
   loadBackendProfiles,
   parseBackendProfiles,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
-import { ensureAppRoot } from "./app-control-location.mjs";
+import { createPrivateFolder, ensureAppRoot } from "./app-control-location.mjs";
 import { requestPastAdmission } from "./backend-admission.mjs";
 import {
   BackendTransportError,
@@ -52,11 +52,12 @@ import {
   ControlPlaneContractError,
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
+import { hmuxCommand } from "./hmux-command.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { appThatStartedItIsGone, noteAppStart } from "./local-backend-app-start.mjs";
 import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
-import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
+import { identityPath, parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
   LOCAL_BACKEND_ID,
   LOCAL_PROFILE_ID,
@@ -84,6 +85,8 @@ import {
 } from "./local-backend-replacement.mjs";
 import { untilTakenOver, waitsForACli } from "./local-backend-take-over.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
+
+export { syncDirectory };
 
 const DESCRIPTOR_FILE = "control-plane.json";
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
@@ -117,12 +120,14 @@ function generationSocketPath(root, generation) {
   return join(backendRuntimeRoot(root), generationSocketName(generation));
 }
 
-function descriptorSocketPath(root, generation, schemaVersion) {
-  if (schemaVersion <= 2) return join(root, "backend", "control-plane.sock");
-  if (schemaVersion <= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION) {
-    return legacyGenerationSocketPath(root, generation);
+export function validDescriptorSocket(root, { generation, schemaVersion, socketPath }, platform = process.platform) {
+  if (platform === "win32") {
+    return schemaVersion === CURRENT_DESCRIPTOR_SCHEMA_VERSION &&
+      localEndpointSupported({ kind: "windows_named_pipe", name: socketPath }, platform);
   }
-  return generationSocketPath(root, generation);
+  if (schemaVersion <= 2) return socketPath === join(root, "backend", "control-plane.sock");
+  return socketPath === (schemaVersion <= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION
+    ? legacyGenerationSocketPath(root, generation) : generationSocketPath(root, generation));
 }
 
 export function descriptorDatabasePath(root) {
@@ -137,12 +142,13 @@ function candidateDescriptorPath(root, generation) {
   );
 }
 
-function managedLocalSocketPath(root, socketPath, generation) {
-  return [
+function managedLocalSocketPath(root, endpoint, generation) {
+  if (process.platform === "win32") return localEndpointSupported(endpoint);
+  return endpoint?.kind === "unix_socket" && [
     join(root, "backend", "control-plane.sock"),
     legacyGenerationSocketPath(root, generation),
     generationSocketPath(root, generation),
-  ].includes(socketPath);
+  ].includes(endpoint.path);
 }
 
 function fail(code, options) {
@@ -154,24 +160,16 @@ export function localBackendRoot(environment = process.env) {
   return join(appHome(environment), "backend");
 }
 
-function assertOwnerDirectory(path, failureCode = "local_backend_root_unsafe") {
-  const stat = lstatSync(path, { bigint: true });
-  if (
-    !stat.isDirectory() ||
-    stat.isSymbolicLink() ||
-    (stat.mode & 0o077n) !== 0n ||
-    (typeof process.getuid === "function" &&
-      stat.uid !== BigInt(process.getuid()))
-  ) {
-    fail(failureCode);
-  }
+function assertOwnerDirectory(path, failureCode = "local_backend_root_unsafe", required = true) {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: required });
+  if (stat && !ownerDirectory(stat)) fail(failureCode);
 }
 
 function ensureHome(environment) {
   const root = appHome(environment);
   try { ensureAppRoot(root); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
   assertOwnerDirectory(root); // the backend's own admission on top: no link, owner-only
-  return root;
+  return process.platform === "win32" ? realPath(root) : root;
 }
 
 function parseDescriptor(source, root) {
@@ -228,8 +226,7 @@ function parseDescriptor(source, root) {
       (![3, 4, CURRENT_DESCRIPTOR_SCHEMA_VERSION].includes(value.schemaVersion) ||
         !/^local-v1-[a-f0-9]{32}$/.test(value.activationSourceGeneration) ||
         value.activationSourceGeneration === value.generation)) ||
-    value.socketPath !==
-      descriptorSocketPath(root, value.generation, value.schemaVersion) ||
+    !validDescriptorSocket(root, value) ||
     value.databasePath !== descriptorDatabasePath(root) ||
     !Number.isSafeInteger(value.processId) ||
     value.processId < 1 ||
@@ -260,7 +257,7 @@ function parseDescriptor(source, root) {
     value.hmuxDiscoveryInode,
   ];
   const validExecutableIdentity = (entries) =>
-    isAbsolute(entries[0] ?? "") &&
+    identityPath(entries[0]) &&
     entries
       .slice(1)
       .every((entry) => typeof entry === "string" && entry.length > 0);
@@ -270,7 +267,7 @@ function parseDescriptor(source, root) {
     ...discoveryIdentityValues,
   ].every((entry) => entry === undefined);
   const discoveryIdentityValid =
-    isAbsolute(discoveryIdentityValues[0] ?? "") &&
+    identityPath(discoveryIdentityValues[0]) &&
     discoveryIdentityValues
       .slice(1)
       .every((entry) => typeof entry === "string" && entry.length > 0);
@@ -306,6 +303,7 @@ function parseDescriptor(source, root) {
 }
 
 function readDescriptorAt(path, root) {
+  if (process.platform === "win32") assertOwnerDirectory(dirname(path), undefined, false);
   const source = readOwnerFile(path, MAX_DESCRIPTOR_BYTES);
   return source === null ? null : parseDescriptor(source, root);
 }
@@ -324,18 +322,6 @@ function catalogSource(profile) {
     kind: BACKEND_PROFILES_KIND,
     profiles: [profile],
   }, null, 2)}\n`;
-}
-
-export function syncDirectory(path) {
-  const directory = openSync(
-    path,
-    fsConstants.O_RDONLY | (fsConstants.O_CLOEXEC ?? 0),
-  );
-  try {
-    fsyncSync(directory);
-  } finally {
-    closeSync(directory);
-  }
 }
 
 function writeMissingCatalog(root, profile) {
@@ -360,7 +346,7 @@ function writeMissingCatalog(root, profile) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      unlinkSync(temporary);
+      retryWhileHeld(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -379,28 +365,27 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    if (readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES) !== expectedSource) {
-      fail("local_backend_catalog_changed");
-    }
-    renameSync(temporary, path);
+    retryWhileHeld(() => {
+      if (readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES) !== expectedSource) {
+        fail("local_backend_catalog_changed");
+      }
+      renameSync(temporary, path);
+    });
     syncDirectory(root);
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      unlinkSync(temporary);
+      retryWhileHeld(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
 }
 
-export function resolveLocalBackendExecutable(cliScriptPath, environment = process.env) {
-  const override = environment.DURE_CONTROL_PLANE_BIN;
-  if (override) {
-    if (!isAbsolute(override)) fail("local_backend_executable_invalid");
-    return override;
-  }
-  return join(dirname(cliScriptPath), "dure-control-plane");
+export function resolveLocalBackendExecutable(cliScriptPath, environment = process.env, platform = process.platform) {
+  const program = controlPlaneProgram(environment, platform, cliScriptPath);
+  if (!program) fail("local_backend_executable_invalid");
+  return program;
 }
 
 function executableIdentity(
@@ -520,7 +505,8 @@ function validateControlPlanePreflight({
   validateControlPlaneIdentity(controlPlaneIdentity, environment);
 }
 
-function requestedHmuxExecutable(environment) {
+function requestedHmuxExecutable(environment, cliScriptPath) {
+  if (process.platform === "win32") return hmuxCommand(environment, process.platform, cliScriptPath);
   return (
     environment.DURE_HMUX_BIN ||
     (environment.HMUX_INSTALL_DIR
@@ -529,13 +515,13 @@ function requestedHmuxExecutable(environment) {
   );
 }
 
-function requestedHmuxRuntimeExecutable(environment, hmuxExecutablePath) {
+function requestedHmuxRuntimeExecutable(environment, hmuxExecutablePath, cliScriptPath) {
   return (
-    environment.DURE_HMUX_RUNTIME_BIN ||
-    environment.HMUX_RUNTIME ||
-    environment.HEBBIAN_HMUX_RUNTIME ||
+    environmentValue(environment, "DURE_HMUX_RUNTIME_BIN") ||
+    environmentValue(environment, "HMUX_RUNTIME") ||
+    environmentValue(environment, "HEBBIAN_HMUX_RUNTIME") ||
     join(
-      dirname(hmuxExecutablePath),
+      dirname(process.platform === "win32" && cliScriptPath ? cliScriptPath : hmuxExecutablePath),
       process.platform === "win32" ? "hmux-runtime.exe" : "hmux-runtime",
     )
   );
@@ -546,15 +532,18 @@ function resolveExecutablePath(
   environment,
   failureCode = "local_backend_hmux_executable_invalid",
 ) {
-  const candidates = requested.includes("/")
+  const explicit = isProgramPath(requested);
+  if (process.platform === "win32" && !explicit) fail(failureCode);
+  const candidates = explicit
     ? [requested]
     : programCandidates(requested, { env: environment });
   for (const candidate of candidates) {
     try {
-      accessSync(candidate, fsConstants.X_OK);
-      const path = realpathSync(candidate);
+      if (process.platform !== "win32") accessSync(candidate, fsConstants.X_OK);
+      else if (!regularProgram(lstatSync(candidate))) continue;
+      const path = realPath(candidate);
       const metadata = statSync(path, { bigint: true });
-      if (!metadata.isFile() || (metadata.mode & 0o111n) === 0n) continue;
+      if (!regularProgram(metadata)) continue;
       if (metadata.size < 1n || metadata.size > 256n * 1024n * 1024n) continue;
       return { path, metadata };
     } catch {
@@ -568,28 +557,34 @@ export function defaultHmuxDiscoveryRoot(environment) {
   return join(appHome(environment), "state", "hmux-hosts");
 }
 
-export function resolveHmuxToolchainIdentity(environment) {
+export function resolveHmuxToolchainIdentity(environment, cliScriptPath) {
   const executable = executableIdentity(
-    requestedHmuxExecutable(environment),
+    requestedHmuxExecutable(environment, cliScriptPath),
     environment,
   );
   const runtime = executableIdentity(
-    requestedHmuxRuntimeExecutable(environment, executable.executablePath),
+    requestedHmuxRuntimeExecutable(environment, executable.executablePath, cliScriptPath),
     environment,
     "local_backend_hmux_runtime_executable_invalid",
   );
-  const explicitRoot = environment.HMUX_DISCOVERY_ROOT;
+  const explicitRoot = environmentValue(environment, "HMUX_DISCOVERY_ROOT");
   if (explicitRoot !== undefined && explicitRoot === "") {
     fail("local_backend_hmux_discovery_root_invalid");
   }
   const requestedRoot = explicitRoot ?? defaultHmuxDiscoveryRoot(environment);
-  if (!isAbsolute(requestedRoot)) {
+  if (!absoluteProgramPath(requestedRoot)) {
     fail("local_backend_hmux_discovery_root_invalid");
   }
   if (explicitRoot === undefined) {
     try { ensureAppRoot(appHome(environment)); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
     try {
-      mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+      if (process.platform === "win32") {
+        assertOwnerDirectory(dirname(requestedRoot), "local_backend_hmux_discovery_root_invalid", false);
+        // Hmux refuses a folder that only inherits its access.
+        try { createPrivateFolder(requestedRoot); } catch (error) { if (error?.code !== "EEXIST") throw error; }
+      } else {
+        mkdirSync(requestedRoot, { recursive: true, mode: 0o700 });
+      }
       assertOwnerDirectory(requestedRoot, "local_backend_hmux_discovery_root_invalid");
     } catch (error) {
       if (error instanceof LocalBackendError) throw error;
@@ -599,7 +594,8 @@ export function resolveHmuxToolchainIdentity(environment) {
   let discoveryRoot;
   let discoveryMetadata;
   try {
-    discoveryRoot = realpathSync(resolve(requestedRoot));
+    if (explicitRoot && process.platform === "win32") assertOwnerDirectory(requestedRoot, "local_backend_hmux_discovery_root_invalid");
+    discoveryRoot = realPath(resolve(requestedRoot));
     discoveryMetadata = statSync(discoveryRoot, { bigint: true });
     if (!discoveryMetadata.isDirectory()) {
       fail("local_backend_hmux_discovery_root_invalid");
@@ -622,7 +618,7 @@ export function resolveHmuxToolchainIdentity(environment) {
   };
 }
 
-async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
+async function pingObservation(descriptor, environment, deadlineMs = SERVICE_ANSWER_MS) {
   try {
     const response = await performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
@@ -630,7 +626,7 @@ async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
         body: { schemaVersion: 1 },
         operation: "backend.ping",
       },
-      { deadlineMs },
+      { deadlineMs, environment },
     );
     return response.backend;
   } catch {
@@ -760,17 +756,17 @@ function startService({
 // The exact service that `read` describes (at `generation`, when given), once
 // it answers with a descriptor that did not change during its handshake.
 function waitForCurrentService(
-  started,
+  started, environment,
   read,
   generation,
   controlPlaneIdentity,
   hmuxIdentity,
   expectedBuildId = CONTROL_PLANE_BUILD_ID,
 ) {
-  return untilServiceReady(started, async () => {
+  return untilServiceReady(started, async (remainingMs) => {
     const descriptor = read();
     if (!descriptor || (generation && descriptor.generation !== generation)) return null;
-    const observation = await pingObservation(descriptor);
+    const observation = await pingObservation(descriptor, environment, process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined);
     const exact = observation &&
       currentService(descriptor, observation, controlPlaneIdentity, hmuxIdentity, expectedBuildId);
     return exact && isDeepStrictEqual(read(), descriptor) ? descriptor : null;
@@ -817,7 +813,7 @@ async function recoverRecordedService(descriptor, root, options) {
     const current = readDescriptor(root);
     if (current?.generation !== descriptor.generation) return null;
     // A slow owner that accepted a request gets the time that is left for it.
-    if (!(await pingObservation(current, runs ? remainingMs() : undefined))) return null;
+    if (!(await pingObservation(current, environment, runs ? remainingMs() : process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined))) return null;
     try {
       return await joinCompatibleService(current, root, environment, { deadlineMs: remainingMs() });
     } catch (error) {
@@ -859,7 +855,7 @@ async function activateStagedService(
   if (!isDeepStrictEqual(persisted, intent)) {
     fail("recovering");
   }
-  const readiness = await pingObservation(targetDescriptor);
+  const readiness = await pingObservation(targetDescriptor, environment);
   if (
     !readiness ||
     !currentService(
@@ -874,7 +870,7 @@ async function activateStagedService(
   }
   // The new service asks a source that answers to stop, once it is in its
   // place; one that does not answer must already be gone (activateStagedTarget).
-  const requireSourceStopped = !(await pingObservation(sourceDescriptor));
+  const requireSourceStopped = !(await pingObservation(sourceDescriptor, environment));
   const candidate = readCandidateDescriptor(root, targetDescriptor.generation);
   if (!isDeepStrictEqual(candidate, targetDescriptor)) {
     fail("recovering");
@@ -941,7 +937,7 @@ function observeRecordedInstallation(descriptor, environment) {
     DURE_HMUX_BIN: descriptor.hmuxExecutablePath,
     DURE_HMUX_RUNTIME_BIN: descriptor.hmuxRuntimeExecutablePath,
     HMUX_DISCOVERY_ROOT:
-      environment.HMUX_DISCOVERY_ROOT ?? defaultHmuxDiscoveryRoot(environment),
+      environmentValue(environment, "HMUX_DISCOVERY_ROOT") ?? defaultHmuxDiscoveryRoot(environment),
   });
   validateRecordedInstallation(descriptor, controlPlaneIdentity, hmuxIdentity, {
     running: false,
@@ -961,7 +957,7 @@ async function joinCompatibleService(descriptor, root, environment, { required =
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await requestPastAdmission(() => performBackendProfileRequest(
-    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }, { deadlineMs }));
+    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }, { deadlineMs, environment }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
@@ -1008,7 +1004,7 @@ async function ensureService(options) {
     existingDescriptor?.buildId === CONTROL_PLANE_BUILD_ID &&
     existingDescriptor.schemaVersion >= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION &&
     !options.activation &&
-    !(await waitsForACli(existingDescriptor, root));
+    !(await waitsForACli(existingDescriptor, root, options.environment));
   if (reuseCompatible) {
     try {
       return await joinCompatibleService(existingDescriptor, root, options.environment);
@@ -1033,7 +1029,7 @@ async function ensureService(options) {
     options.environment,
   );
   validateControlPlaneContract(controlPlaneIdentity, options.environment);
-  const hmuxIdentity = resolveHmuxToolchainIdentity(options.environment);
+  const hmuxIdentity = resolveHmuxToolchainIdentity(options.environment, options.cliScriptPath);
   validateControlPlanePreflight({
     claudeRuntime,
     controlPlaneIdentity,
@@ -1042,7 +1038,7 @@ async function ensureService(options) {
     root,
   });
   if (existingDescriptor) {
-    const observation = await pingObservation(existingDescriptor);
+    const observation = await pingObservation(existingDescriptor, options.environment);
     // An owner of this build that does not answer restarts where it is
     // installed; only an activation puts another installation in its place,
     // and only once that owner's process is gone (activateStagedService).
@@ -1092,7 +1088,7 @@ async function ensureService(options) {
       staged: true,
     });
     const staged = await waitForCurrentService(
-      started,
+      started, options.environment,
       () => readCandidateDescriptor(root, replacementIntent.target.generation),
       replacementIntent.target.generation,
       replacementIntent.target.controlPlaneIdentity,
@@ -1103,7 +1099,7 @@ async function ensureService(options) {
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
     options.onSwitch?.(profile);
-    await untilTakenOver(activated);
+    await untilTakenOver(activated, options.environment);
     return profile;
   }
   const started = startService({
@@ -1115,7 +1111,7 @@ async function ensureService(options) {
     root,
   });
   const descriptor = await waitForCurrentService(
-    started,
+    started, options.environment,
     () => readDescriptor(root),
     undefined,
     controlPlaneIdentity,
@@ -1130,10 +1126,9 @@ function isCanonicalManagedLocalProfile(profile, environment = process.env) {
   const root = appHome(environment);
   return (
     profile.transport?.kind === "local" &&
-    profile.transport.endpoint?.kind === "unix_socket" &&
     managedLocalSocketPath(
       root,
-      profile.transport.endpoint.path,
+      profile.transport.endpoint,
       profile.expected?.generation,
     ) &&
     profile.auth?.kind === "peer" &&
@@ -1220,7 +1215,8 @@ async function readBackendProfilesWithDefault({
 export async function selectBackendProfileForRequest({ takesChanges = false, ...options } = {}) {
   const selection = await readPastSwitch(selectProfile, options);
   if (takesChanges && selection.managedLocal) {
-    await untilTakenOver(readDescriptor(appHome(options.environment ?? process.env)));
+    const home = appHome(options.environment);
+    await untilTakenOver(readDescriptor(process.platform === "win32" ? realPath(home) : home), options.environment);
   }
   return selection;
 }
@@ -1231,7 +1227,8 @@ async function selectProfile({
   explicitId,
   activation = null,
 }) {
-  const requestedId = explicitId ?? environment.DURE_BACKEND_PROFILE?.trim();
+  const selected = environmentValue(environment, "DURE_BACKEND_PROFILE");
+  const requestedId = explicitId ?? selected?.trim();
   if (requestedId || activation) {
     let existingCatalog;
     try {
@@ -1253,7 +1250,7 @@ async function selectProfile({
     }
   }
   const catalog = await readBackendProfilesWithDefault({
-    bootstrapMissing: explicitId === undefined && !environment.DURE_BACKEND_PROFILE,
+    bootstrapMissing: explicitId === undefined && !selected,
     cliScriptPath,
     environment,
     activation,

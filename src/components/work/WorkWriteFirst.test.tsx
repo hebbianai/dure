@@ -2,8 +2,11 @@
 
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
+import { momentLabel } from "@/lib/ui/moment";
+import type { AgentNow } from "@/lib/work/agentNow";
 import type { WriteFirstOutcome } from "@/lib/work/writeFirst";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +22,7 @@ import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 const placeholder = () => t("team.composer.placeholder", { name: "Atlas" });
 
 const box = () => screen.getByPlaceholderText(placeholder()) as HTMLTextAreaElement;
+
 const show = () => render(<WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" />);
 
 async function write(words: string) {
@@ -38,6 +42,16 @@ afterEach(() => {
 });
 
 describe("the box of an agent that has not written to the person (#3111)", () => {
+	it("says over the box when the agent continues by itself, and when it stopped (#4550)", () => {
+		const at = Date.now();
+		const box = (now: AgentNow) => <WorkWriteFirst profile="server-1" agentId="agent-agy" name="Atlas" now={now} />;
+		const view = render(box({ kind: "continues", atMs: at }));
+		const line = () => document.querySelector("[data-slot=team-agent-now]")?.textContent;
+		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang()) }));
+		view.rerender(box({ kind: "waits", display: "error", stop: { sinceMs: at } }));
+		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(at, at)}`);
+	});
+
 	it("drops the server wait when it answers and keeps the first draft", () => {
 		const server = "Build";
 		mocks.state = { sources: [{ profile: "server-1", state: "busy", server }] };

@@ -18,6 +18,7 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { Textarea } from "@/components/ui/textarea";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
+	useWorkspaceDurableLayoutCommit,
 	useWorkspaceRuntimeActive,
 	useWorkspaceRuntimeDesktopId,
 } from "@/components/workspace/WorkspaceRuntimeContext";
@@ -76,6 +77,7 @@ export function MobileSimulatorPanel(
 ) {
 	const agents = usePaneAgentChoices();
 	const spaceId = useWorkspaceRuntimeDesktopId();
+	const commitLayout = useWorkspaceDurableLayoutCommit();
 	const reportControls = useRef<MobileReportControls>(null);
 	const [profiles, setProfiles] = useState(() =>
 		readMobileRunProfiles(props.params.profiles),
@@ -260,7 +262,7 @@ export function MobileSimulatorPanel(
 				action.kind === "rotate"
 			) {
 				setIosLandscape(action.landscape);
-				props.api.updateParameters({ iosLandscape: action.landscape });
+				saveParameters({ iosLandscape: action.landscape });
 			}
 			if (mounted.current) await refreshDevices();
 			return true;
@@ -304,6 +306,10 @@ export function MobileSimulatorPanel(
 			}
 		}
 	}
+	function saveParameters(next: Record<string, unknown>) {
+		props.api.updateParameters(next);
+		commitLayout?.();
+	}
 	function chooseTarget(next: MobileDeviceTarget | null) {
 		if (isOperating()) return;
 		setForegroundControl(false);
@@ -314,19 +320,19 @@ export function MobileSimulatorPanel(
 		const preserveAngle =
 			next && target && mobileDeviceKey(next) === mobileDeviceKey(target);
 		if (!preserveAngle) setIosLandscape(false);
-		props.api.updateParameters({
+		saveParameters({
 			device: next,
 			iosLandscape: Boolean(preserveAngle && iosLandscape),
 		});
 	}
 	function saveProfile(profile: MobileRunProfile) {
 		const next = saveMobileRunProfile(readProfiles(), profile);
-		props.api.updateParameters({ profiles: next });
+		saveParameters({ profiles: next });
 		setProfiles(next);
 	}
 	function removeProfile(profile: MobileRunProfileIdentity) {
 		const next = removeMobileRunProfile(readProfiles(), profile);
-		props.api.updateParameters({ profiles: next });
+		saveParameters({ profiles: next });
 		setProfiles(next);
 	}
 	function readProfiles() {

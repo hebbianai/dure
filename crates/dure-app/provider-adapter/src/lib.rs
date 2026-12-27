@@ -14,11 +14,12 @@ mod fixture_executable;
 mod launch_features;
 pub mod managed_environment;
 mod managed_input;
+pub mod program_files;
 mod recorded_resume;
 
 pub use managed_input::ManagedInput;
 pub use recorded_resume::{
-    native_provider_resume_command_names_model, native_provider_resume_command_with_selection,
+    native_provider_resume_command_selection, native_provider_resume_command_with_selection,
 };
 
 pub use codex_account::{codex_account_confirmed, codex_account_signed_out};

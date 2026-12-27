@@ -60,9 +60,10 @@ beforeEach(() => {
 	});
 	ipc.hubRemovals.mockResolvedValue([]);
 	ipc.onHubRemovals.mockResolvedValue(() => {});
-	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
-		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
-	);
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string) => {
+		listed = listed.filter((device) => device.device_id !== id || device.redeemed || device.connected);
+		return listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn";
+	});
 	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.hubConnectionOn.mockResolvedValue(true);
@@ -132,11 +133,17 @@ describe("a one-time pairing code", () => {
 		expect(qr()).not.toBeNull();
 		expect(screen.getByText(/0\.1\.10/)).toBeTruthy();
 		expect(screen.getByText(t("settings.mobile.pair.oneTime", { minutes: 5 }))).toBeTruthy();
-		expect(button("common.done")?.disabled).toBe(true);
+		expect(button("common.done")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(
+			t("settings.mobile.pair.waitingForPhone"),
+		);
 
 		await pass(10_000);
 		expect(qr()).not.toBeNull();
-		expect(button("common.done")?.disabled).toBe(true);
+		expect(button("common.done")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(
+			t("settings.mobile.pair.waitingForPhone"),
+		);
 	});
 
 	it("shows who redeemed it, and then that the phone connected", async () => {
@@ -146,6 +153,7 @@ describe("a one-time pairing code", () => {
 
 		const age = t("common.time.justNow");
 		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(screen.queryByText(t("settings.mobile.pair.waitingForPhone"))).toBeNull();
 		expect(screen.getByText(t("settings.mobile.pair.waiting", { age }))).toBeTruthy();
 		expect(qr()).toBeNull();
 		expect(button("common.back")).toBeNull();
@@ -233,6 +241,7 @@ describe("a one-time pairing code", () => {
 		await pass(LIFETIME_MS + 2000);
 		expect(qr()).toBeNull();
 		expect(screen.getByText(t("settings.mobile.pair.expired"))).toBeTruthy();
+		expect(screen.queryByText(t("settings.mobile.pair.waitingForPhone"))).toBeNull();
 
 		await press("settings.mobile.pair.regenerate");
 		expect(qr()).not.toBeNull();
@@ -396,6 +405,7 @@ describe("a one-time pairing code", () => {
 		await openPairing();
 		ipc.hubCodeWithdraw.mockRejectedValueOnce("The backend did not answer");
 		await press("settings.mobile.pair.regenerate");
+		await press("common.viewErrorDetails");
 		expect(screen.getByText("The backend did not answer")).toBeTruthy();
 		expect(qr()).toBeNull();
 
@@ -419,7 +429,7 @@ describe("a one-time pairing code", () => {
 		// Today's code registered its device when it was drawn, so taking it
 		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2", undefined, []);
+		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-2");
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
 	});
@@ -433,9 +443,10 @@ describe("a one-time pairing code", () => {
 		expect(button("settings.mobile.pair.useOneTime")).toBeNull();
 		expect(button("common.done")?.disabled).toBe(false);
 
-		// Its device is on the list, where the person can remove it.
+		// An unused legacy registration ends with the step too.
 		page.unmount();
-		expect(ipc.hubCodeWithdraw).not.toHaveBeenCalled();
+		expect(ipc.hubCodeWithdraw.mock.calls).toEqual([["phone-1"]]);
+		expect(listed).toEqual([]);
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 });

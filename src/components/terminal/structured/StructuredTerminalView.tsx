@@ -81,6 +81,7 @@ export function StructuredTerminalView({
 	binding,
 	runtimeWorkingDirectory,
 	inputDisabled = false,
+	plainClickLinks = false,
 	paneApi,
 	presentationRole = "ungated",
 	onSplit,
@@ -453,6 +454,7 @@ export function StructuredTerminalView({
 		terminalSurfaceRef,
 		paintedPresentationRef,
 		paneId: paneApi?.id,
+		plainClickLinks,
 	});
 	const afterPresentationPainted = useCallback(
 		(...args: Parameters<typeof reportAfterPresentationPainted>) => {

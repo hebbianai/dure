@@ -148,7 +148,13 @@ pub(crate) async fn prepare(
         }
     };
     // Read before the claim, which drops the mark of what a client sent.
-    let (person, client) = sender_on(&mut tx, &queued.intent).await?;
+    let (person, mut client) = sender_on(&mut tx, &queued.intent).await?;
+    // A copy after a cut carries no mark of who sent its original. Marking it
+    // while it waits would change its priority, so it is protected from here
+    // on, like a client's. A notice of Dure's own is told again instead.
+    if notice.is_none() {
+        client |= given_again_on(&mut tx, &queued.intent).await?;
+    }
     record_state_on(
         &mut tx,
         &binding,
@@ -171,9 +177,8 @@ pub(crate) async fn prepare(
     Ok(Some(AgentQueuedSteerV1 { effect, sent }))
 }
 
-/// Who sent `intent`'s input: whether the person did, and whether a
-/// client's request did, such as an agent's `dure send`. Both lookups use
-/// primary keys.
+/// The person's mark and whether to protect the input like a client send.
+/// v0.3.84 removed the client mark on claim and wrote no owner.
 async fn sender_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -182,7 +187,10 @@ async fn sender_on(
         "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
             WHERE interaction_session_id = ?1 AND client_message_id = ?2), \
          EXISTS(SELECT 1 FROM agent_sent_inputs \
-            WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
+         OR EXISTS(SELECT 1 FROM agent_turn_effects \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+              AND state = 'prepared' AND json_extract(provider_receipt_json, '$.owner') IS NULL)",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(intent.client_message_id.as_str())
@@ -191,17 +199,38 @@ async fn sender_on(
     .map_err(|error| map_sqlx("read_queued_input_sender", error))
 }
 
-/// Whether `intent` is a drain of input that someone sent. Its sender was
-/// answered when it was queued and does not wait for the steer's answer.
-pub(crate) async fn sent_drain_on(
+/// Whether `intent` is the copy of an input its provider took and a cut
+/// turn left unread ([`requeue_unread_on`]).
+async fn given_again_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    if drained_on(connection, intent).await?.is_none() {
+    let Some(original) = dure_app::refused_steer_original_id(intent.client_message_id.as_str())
+    else {
         return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_turn_effects \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'accepted')",
+    )
+    .bind(intent.interaction_session_id.as_str())
+    .bind(original)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| map_sqlx("read_input_given_again", error))
+}
+
+/// A drain keeps its sender marks until its outcome, even across a
+/// restart. Direct input and a queued start have no drain.
+pub(crate) async fn drain_sender_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<Option<bool>, DomainStoreErrorV1> {
+    if drained_on(connection, intent).await?.is_none() {
+        return Ok(None);
     }
     let (person, client) = sender_on(connection, intent).await?;
-    Ok(person || client)
+    Ok(Some(person || client))
 }
 
 pub(crate) struct Candidate {
@@ -413,17 +442,20 @@ async fn drained_on(
 /// cannot leave input dispatched but with nowhere to retry it.
 pub(crate) async fn requeue_refused_on(
     connection: &mut SqliteConnection,
+    background: bool,
     binding: &AgentInteractionBindingV1,
     effect: &AgentTurnEffectReceiptV1,
     at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let intent = &effect.intent;
-    let Some(queued) = drained_on(connection, intent).await? else {
-        return Ok(());
+    let requested_at_ms = match drained_on(connection, intent).await? {
+        Some(queued) => queued.intent.requested_at_ms,
+        None if background => intent.requested_at_ms,
+        None => return Ok(()),
     };
     // It has waited since it was first queued.
     let queued = AgentStartTurnIntentV1 {
-        requested_at_ms: queued.intent.requested_at_ms,
+        requested_at_ms,
         ..requeued(intent)?
     };
     if receipt_on(

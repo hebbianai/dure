@@ -68,6 +68,7 @@
 		"dispatch.stop.apply": "dispatch.stop.apply",
 		"dispatch.stop.preview": "dispatch.stop.preview",
 		"dispatch.stop.status": "dispatch.stop.status",
+		"folder_trust.untrusted_projects": "folder_trust.projects.v1",
 		"orchestration.invoke": "orchestration.invoke",
 		"projects.list": "projects.list",
 		"projects.register": "projects.register",

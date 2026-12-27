@@ -5,30 +5,42 @@
 //! The Host's periodic tick claims that Enter once it is due
 //! (`SessionHost::claim_resubmit`). This writer then types one Enter, never
 //! the text, through the same serialized PTY input as every other write
-//! (`apply_pty_input`). It is admitted only while the text still waits on that
+//! (`HostWriterRuntime::write_for_sender`), in both runtimes. It is admitted only while the text still waits on that
 //! Enter alone (`InputAdmission::Resubmit`), so a key, a report or a dialog
 //! that came after the claim keeps it out. It runs on a thread of its own,
 //! since a write may wait for the PTY to drain.
+//!
+//! The Windows Host cannot apply the program's readable output before it
+//! writes (`InputAdmission::settles_before_write`), so a dialog drawn in that
+//! moment could get the Enter. Claude Code drops a key that arrives so soon
+//! after it drew a dialog (`APPROVAL_ANSWER_DELAY`).
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use terminal_state_protocol::{InputIntent, KeyInputIntent, input_intent};
 
 use crate::controller_input_effect::ControllerInputEffect;
-use crate::input_transaction::InputTransactionOutcome;
-use crate::pty_input::{InputAdmission, PtyInput, apply_pty_input};
-
-use super::ServerState;
+use crate::held_fresh_prompt::HostWriterRuntime;
+use crate::input_transaction::{InputAdmission, InputTransactionOutcome};
 
 /// Starts the writer of the Enter the Host just claimed.
-pub(crate) fn start_writer(state: &Arc<ServerState>) {
-    let writer_state = Arc::clone(state);
+pub(crate) fn start_writer<R: HostWriterRuntime>(runtime: &Arc<R>) {
+    let runtime = Arc::clone(runtime);
     if let Err(error) = std::thread::Builder::new()
-        .name("hmux-brief-resubmit".into())
-        .spawn(move || write_enter(&writer_state))
+        .name("hmux-resubmit".into())
+        .spawn(move || write_enter(runtime.as_ref()))
     {
-        eprintln!("hmux-runtime: the Host's Enter for a sender was not written: {error}");
+        report(format_args!(
+            "the Host's Enter for a sender was not written: {error}"
+        ));
     }
+}
+
+/// Unlike `eprintln!`, never panics: on Windows nobody may read the Host's
+/// error pipe once it runs.
+fn report(what: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "hmux-runtime: {what}");
 }
 
 /// The Enter this writer types: one key, encoded for the terminal's modes
@@ -44,7 +56,7 @@ pub(crate) fn enter() -> InputIntent {
     }
 }
 
-fn write_enter(state: &ServerState) {
+fn write_enter(runtime: &impl HostWriterRuntime) {
     let enter = enter();
     let Some(effect) = enter
         .intent
@@ -53,24 +65,14 @@ fn write_enter(state: &ServerState) {
     else {
         return;
     };
-    match apply_pty_input(
-        state,
-        PtyInput::Structured(&enter),
-        effect,
-        InputAdmission::Resubmit,
-        None,
-        None,
-        None,
-    ) {
-        Ok(application) if application.outcome == InputTransactionOutcome::Written => {
-            eprintln!("hmux-runtime: wrote an Enter again that the program never read");
+    match runtime.write_for_sender(&enter, effect, &InputAdmission::Resubmit) {
+        Some(InputTransactionOutcome::Written) => {
+            report(format_args!(
+                "wrote an Enter again that the program never read"
+            ));
         }
-        Ok(application) => eprintln!(
-            "hmux-runtime: an Enter the program never read was not written again: {:?}",
-            application.outcome
-        ),
-        Err(error) => eprintln!(
-            "hmux-runtime: an Enter the program never read was not written again: {error}"
-        ),
+        outcome => report(format_args!(
+            "an Enter the program never read was not written again: {outcome:?}"
+        )),
     }
 }

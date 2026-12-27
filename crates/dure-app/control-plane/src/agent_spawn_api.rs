@@ -1136,6 +1136,15 @@ mod tests {
                 event(Closed, 13, subject.clone(), 120),
                 event(Reopened, 13, subject.clone(), 140),
                 event(Opened, 14, subject.clone(), 100),
+                dure_app::PullRequestEventV1::observed_checks(
+                    reference.clone(),
+                    other.clone(),
+                    dure_app::PullRequestChecksV1 {
+                        state: dure_app::PullRequestCheckStateV1::Failed,
+                        head_commit: "a".repeat(40),
+                    },
+                    160,
+                ),
                 event(Closed, 14, other, 120),
                 dure_app::PullRequestEventV1::observed(
                     dure_app::PullRequestEventKindV1::Opened,
@@ -1190,7 +1199,8 @@ mod tests {
                 "openedAtMs": 100,
                 "closedAtMs": 120,
                 "reopenedAtMs": 140,
-                "mergedAtMs": 200
+                "mergedAtMs": 200,
+                "checks": {"state":"failed", "headCommit":"a".repeat(40), "atMs":160}
             }, {
                 "number": 14,
                 "url": "https://github.com/example/app/pull/14",

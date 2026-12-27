@@ -3,6 +3,7 @@ export const search: Record<string, string> = {
 	"search.appCommand.keyboardOnly": "キーボードショートカットのみ",
 	"search.appCommand.label": "アプリコマンド",
 	"search.appCommand.newTerminal": "新しいターミナルを開く",
+	"search.appCommand.openSshTerminal": "SSH ターミナルを開く: {name}",
 	"search.appCommand.openTokenInspector": "トークンインスペクタを開く",
 	"search.appCommand.showView": "サイドバーに{name}を表示",
 	"search.appCommand.switchToSpace": "{name} に切り替え",

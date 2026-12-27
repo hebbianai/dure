@@ -2,10 +2,6 @@ import { LoadingStatus } from "@/components/common/PanelStatus";
 import type { IDockviewPanelProps } from "dockview-react";
 import { lazy, type ReactNode, Suspense } from "react";
 import type { FileViewerParams } from "@/components/files/FileViewerPanel";
-import type {
-	GitHubIssuePanelParams,
-	GitHubWorkspacePanelParams,
-} from "@/components/github/GitHubWorkspacePanel";
 import type { MockupPanelParams } from "@/components/panels/MockupPanel";
 import type { DiffReviewPanelParams } from "@/lib/scm/review/diffReviewTarget";
 
@@ -33,11 +29,6 @@ const FileViewerPanel = lazy(() =>
 const GitPanel = lazy(() =>
 	import("@/components/panels/GitPanel").then((module) => ({
 		default: module.GitPanel,
-	})),
-);
-const GitHubWorkspacePanel = lazy(() =>
-	import("@/components/github/GitHubWorkspacePanel").then((module) => ({
-		default: module.GitHubWorkspacePanel,
 	})),
 );
 const MockupPanel = lazy(() =>
@@ -96,32 +87,6 @@ export function LazyGitPanelLoader(props: IDockviewPanelProps) {
 	return (
 		<PanelLoader>
 			<GitPanel {...props} />
-		</PanelLoader>
-	);
-}
-
-const GitHubIssuePanel = lazy(() =>
-	import("@/components/github/GitHubWorkspacePanel").then((module) => ({
-		default: module.GitHubIssuePanel,
-	})),
-);
-
-export function LazyGitHubIssuePanelLoader(props: IDockviewPanelProps) {
-	return (
-		<PanelLoader>
-			<GitHubIssuePanel
-				{...(props as IDockviewPanelProps<GitHubIssuePanelParams>)}
-			/>
-		</PanelLoader>
-	);
-}
-
-export function LazyGitHubWorkspacePanelLoader(props: IDockviewPanelProps) {
-	return (
-		<PanelLoader>
-			<GitHubWorkspacePanel
-				{...(props as IDockviewPanelProps<GitHubWorkspacePanelParams>)}
-			/>
 		</PanelLoader>
 	);
 }

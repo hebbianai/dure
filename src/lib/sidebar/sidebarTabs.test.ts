@@ -10,10 +10,14 @@ describe("normalizeSidebarTab", () => {
   it("keeps supported tabs", () => {
     expect(normalizeSidebarTab("work")).toBe("work");
     expect(normalizeSidebarTab("files")).toBe("files");
-    expect(normalizeSidebarTab("recovery")).toBe("recovery");
     expect(normalizeSidebarTab("github")).toBe("github");
     expect(normalizeSidebarTab("plugin")).toBe("plugin");
     expect(normalizeSidebarTab("automations")).toBe("automations");
+  });
+
+  it("moves retired ssh and recovery tabs to spaces (#4620)", () => {
+    expect(normalizeSidebarTab("ssh")).toBe("spaces");
+    expect(normalizeSidebarTab("recovery")).toBe("spaces");
   });
 
   it("moves removed overview, agents, conversations, and search tabs to spaces", () => {
@@ -45,7 +49,7 @@ describe("mainViewOf", () => {
   it("shows Work for the Work tab, Channels for the Channels tab and the Spaces deck for every other tab", () => {
     expect(mainViewOf("work")).toBe("work");
     expect(mainViewOf("channels")).toBe("channels");
-    for (const tab of ["spaces", "files", "recovery", "plugin", "automations"] as const) {
+    for (const tab of ["spaces", "files", "github", "plugin", "automations"] as const) {
       expect(mainViewOf(tab)).toBe("spaces");
     }
   });
@@ -73,7 +77,7 @@ describe("showsSpaceTabs", () => {
   });
 
   it("shows them under every sidebar tab that keeps the deck in front", () => {
-    for (const tab of ["spaces", "files", "recovery", "plugin", "automations"] as const) {
+    for (const tab of ["spaces", "files", "github", "plugin", "automations"] as const) {
       expect(showsSpaceTabs(shownMainView(mainViewOf(tab), true))).toBe(true);
     }
     expect(showsSpaceTabs(shownMainView(mainViewOf("work"), true))).toBe(false);

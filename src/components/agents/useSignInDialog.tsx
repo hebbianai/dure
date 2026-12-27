@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useRef } from "react";
+import { BackendSignInDialog } from "@/components/agents/BackendSignInDialog";
 import {
 	Dialog,
 	DialogContent,
@@ -6,7 +7,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { useWorkSignIn, type WorkSignIn } from "@/components/work/useWorkSignIn";
-import { SignInTerminal } from "@/components/work/WorkSignInPanel";
+import { SignInTerminal, SignInTerminalFooter } from "@/components/work/WorkSignInPanel";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 
 /** Runs a provider's own sign-in, account removal or installer over the page
@@ -19,7 +20,15 @@ export function useSignInDialog(): {
 	readonly open: WorkSignIn["open"];
 	readonly dialog: ReactNode;
 } {
-	const { panel, open, exited, close } = useWorkSignIn(() => {}, { replaces: false });
+	const {
+		panel,
+		dialog: backendDialog,
+		open,
+		retry,
+		signedIn,
+		exited,
+		close,
+	} = useWorkSignIn(() => {}, { replaces: false });
 	const opener = useRef<HTMLElement | null>(null);
 	const terminal = useRef<HTMLDivElement>(null);
 	// Some sign-ins ask for a code the person pastes there.
@@ -28,32 +37,53 @@ export function useSignInDialog(): {
 			?.querySelector<HTMLElement>(`[${TERMINAL_INPUT_ATTRIBUTE}]:not([disabled])`)
 			?.focus({ preventScroll: true });
 	}, []);
+	const restoreFocus = useCallback((event: Event) => {
+		event.preventDefault();
+		returnFocus(opener.current);
+	}, []);
 	return {
 		open: (target, confirm) => {
-			if (!panel) opener.current = openerInFocus();
+			if (!panel && !backendDialog) opener.current = openerInFocus();
 			return open(target, confirm);
 		},
-		dialog: panel && (
-			<Dialog open onOpenChange={(next) => !next && close()}>
-				{/* Escape is the terminal's, and a click beside it would end the
-				    command. */}
-				<DialogContent
-					dismiss="none"
-					aria-describedby={undefined}
-					className="sm:max-w-2xl"
-					onCloseAutoFocus={(event) => {
-						event.preventDefault();
-						returnFocus(opener.current);
-					}}
-				>
-					<DialogHeader>
-						<DialogTitle className="pr-6 leading-snug">{panel.title}</DialogTitle>
-					</DialogHeader>
-					<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
-						<SignInTerminal shell={panel.shell} exited={exited} onFirstPaint={giveKeyboard} />
-					</div>
-				</DialogContent>
-			</Dialog>
+		dialog: backendDialog ? (
+			<BackendSignInDialog
+				target={backendDialog}
+				onSignedIn={signedIn}
+				onClose={close}
+				onCloseAutoFocus={restoreFocus}
+			/>
+		) : (
+			panel && (
+				<Dialog open onOpenChange={(next) => !next && close()}>
+					{/* Escape is the terminal's while running, and a click beside it would
+					    end the command; once the command exits with a failure, Escape closes. */}
+					<DialogContent
+						dismiss={panel.failed ? "escape-only" : "none"}
+						aria-describedby={undefined}
+						className="sm:max-w-2xl"
+						onCloseAutoFocus={restoreFocus}
+					>
+						<DialogHeader>
+							<DialogTitle className="pr-6 leading-snug">{panel.title}</DialogTitle>
+						</DialogHeader>
+						<div ref={terminal} className="flex h-[min(24rem,60vh)] flex-col overflow-hidden rounded-md">
+							<SignInTerminal
+								attemptId={panel.attemptId}
+								shell={panel.shell}
+								exited={exited}
+								onFirstPaint={giveKeyboard}
+							/>
+						</div>
+						<SignInTerminalFooter
+							failed={panel.failed}
+							onRetry={() => void retry()}
+							onClose={close}
+							variant="dialog"
+						/>
+					</DialogContent>
+				</Dialog>
+			)
 		),
 	};
 }

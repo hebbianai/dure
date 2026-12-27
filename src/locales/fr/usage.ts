@@ -71,6 +71,7 @@ export const usage: Record<string, string> = {
 	"usage.limit.tipNamedPct": "{model} — {pct} % de la limite",
 	"usage.meter.viewDetails": "Voir le détail de l'utilisation {provider}",
 	"usage.reset.atWeekdayTime": "Réinitialisation {weekday} à {time}",
+	"usage.reset.inlineWeekdayTime": "réinitialisation {weekday} à {time}",
 	"usage.reset.inlineDotted": "· réinitialisation dans {reset}",
 	"usage.reset.inlineShort": "réinitialisation dans {reset}",
 	"usage.reset.passed": "réinitialisé : {time}",

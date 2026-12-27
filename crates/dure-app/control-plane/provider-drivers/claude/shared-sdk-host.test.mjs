@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 
+import { fixtureEndpoint } from "../../tests/fixtures/claude-host-test.mjs";
 import { MAX_HOST_FRAME_BYTES, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost } from "./shared-sdk-host.mjs";
 
@@ -15,7 +17,7 @@ function identity(index, generation = 1) {
 function binding(index, generation = 1) {
 	return {
 		identity: identity(index, generation),
-		cwd: `/workspace/${index}`,
+		cwd: path.resolve(`/workspace/${index}`),
 		env: {
 			CLAUDE_CONFIG_DIR: `/credentials/${index}`,
 			DURE_QUERY_INDEX: String(index),
@@ -366,6 +368,27 @@ test("each query receives its own conversation instructions", async () => {
 	client.detach();
 });
 
+test("binding paths cannot depend on the current drive", async () => {
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-drive",
+		createQuery: fakeQueryFactory(),
+	});
+	const client = attach(host, "client-drive");
+	const relative = "\\folder";
+	await assert.rejects(client.bind({ ...binding(1), cwd: relative }), /cwd_invalid/u);
+	await assert.rejects(client.bind({ ...binding(1), autoMemoryDirectory: relative }), /memory_directory_invalid/u);
+	await assert.rejects(client.bind({
+		...binding(1),
+		process: {
+			command: relative,
+			args: [],
+			relayEndpoint: fixtureEndpoint(process.cwd(), "relay.sock"),
+			relayCapability: "relay-capability-0123456789",
+		},
+	}), /process_binding_invalid/u);
+	client.detach();
+});
+
 test("memory directory survives host binding and is fenced by the query identity", async () => {
 	const received = [];
 	const factory = fakeQueryFactory();
@@ -375,9 +398,13 @@ test("memory directory survives host binding and is fenced by the query identity
 		readHistory: async () => ({ items: [], status: "complete" }),
 	});
 	const client = attach(host, "client-memory-1");
-	await client.bind({ ...binding(1), autoMemoryDirectory: "/memory/account/project" });
-	assert.deepEqual(received, ["/memory/account/project"]);
-	await assert.rejects(client.bind({ ...binding(1), autoMemoryDirectory: "/memory/another/project" }), /runtime_generation_conflict/u);
+	const memory = path.resolve("/memory/account/project");
+	await client.bind({ ...binding(1), autoMemoryDirectory: memory });
+	assert.deepEqual(received, [memory]);
+	await assert.rejects(
+		client.bind({ ...binding(1), autoMemoryDirectory: path.resolve("/memory/another/project") }),
+		/runtime_generation_conflict/u,
+	);
 	for (const autoMemoryDirectory of ["relative", "~/relative", "bad\0path", 12]) {
 		await assert.rejects(client.bind({ ...binding(2), autoMemoryDirectory }), /memory_directory_invalid/u);
 	}
@@ -648,7 +675,7 @@ test("the maximum retained Query snapshot remains one bounded metadata frame", a
 				queryEpoch: paddedToken("q"),
 				runtimeGeneration: paddedToken("g"),
 			},
-			cwd: `/workspace/snapshot/${index}`,
+			cwd: path.resolve(`/workspace/snapshot/${index}`),
 			env: {},
 			providerSessionId: paddedToken("s"),
 		});
@@ -1711,6 +1738,44 @@ test("uncommitted turn receipts are bounded and released by canonical acknowledg
 	client.detach();
 });
 
+test("steers of a running turn are bounded and released by canonical acknowledgement", async () => {
+	const steered = [];
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-steer-receipts-1",
+		createQuery: async (options) => ({
+			...await fakeQueryFactory()(options),
+			startTurn: () => new Promise(() => {}),
+			steerTurn: ({ clientMessageId }) => { steered.push(clientMessageId); },
+		}),
+	});
+	const client = attach(host, "client-steer-receipts-1");
+	const prepared = binding(11);
+	const { identity } = prepared;
+	await client.bind(prepared);
+	client.startTurn(identity, { clientMessageId: "long-turn", input: "work" });
+	const steer = (index) =>
+		client.steerTurn(identity, { clientMessageId: `steer-${index}`, input: `message-${index}` });
+	// The running turn holds one of the 128 receipts.
+	const accepted = Array.from({ length: 127 }, (_, index) => steer(index));
+	assert.throws(() => steer(127), /dure_claude_sdk_host_turn_receipt_capacity_exceeded/u);
+	// Until its acceptance is acknowledged, a repeat is the same message.
+	client.ack(identity, accepted[125].acceptedEventSequence);
+	assert.deepEqual(steer(126), accepted[126]);
+	assert.equal(steered.length, 127);
+
+	client.ack(identity, accepted[126].acceptedEventSequence);
+	for (let index = 127; index < 400; index += 1) {
+		client.ack(identity, steer(index).acceptedEventSequence);
+	}
+	assert.equal(new Set(steered).size, 400);
+	// The turn's own receipt outlives the acknowledged steers.
+	assert.throws(
+		() => client.startTurn(identity, { clientMessageId: "long-turn", input: "other" }),
+		/dure_claude_sdk_host_message_id_conflict/u,
+	);
+	client.detach();
+});
+
 test("owner loss retains a running turn and uncommitted replay until its successor releases them", async () => {
 	let finishTurn;
 	const host = createSharedClaudeSdkHost({
@@ -2435,7 +2500,7 @@ test("a Query that started without a model or effort takes one, and one whose co
 	const host = createSharedClaudeSdkHost({
 		hostGeneration: "host-turn-settings-2",
 		createQuery: async (options) =>
-			options.binding.cwd === "/workspace/711"
+			options.binding.cwd === binding(711).cwd
 				? fakeQueryFactory()(options)
 				: pickingQueryFactory(taken)(options),
 	});

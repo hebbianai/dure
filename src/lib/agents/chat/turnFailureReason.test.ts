@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-	limitedToModel,
+	cloudTurnFailure,
 	parseTurnFailureReason,
 	presentTurnFailure,
+	stoppedByLimit,
 	type TurnFailureCause,
+	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
 
 describe("parseTurnFailureReason", () => {
@@ -34,6 +36,28 @@ describe("presentTurnFailure", () => {
 		]);
 		expect(recoveries("provider_error")).toEqual([]);
 		expect(recoveries("context_window_exceeded")).toEqual([]);
+	});
+
+	it("asks for the step a cloud waits for, and keeps its words for after Not now", () => {
+		const step = (code: string, reason: TurnFailureReason) =>
+			presentTurnFailure(reason, {
+				error: null,
+				status: null,
+				requiredRuntimeVersion: null,
+				words: cloudTurnFailure(code) ?? null,
+			});
+		expect(step("cloud_sign_in", "authentication_failed")).toMatchObject({
+			copy: "agents.chat.turnFailure.authenticationFailed",
+			detail: { key: "work.cloud.signIn" },
+			asks: "agents.chat.cloudStep.signIn",
+			recoveries: ["sign_in", "switch_account", "retry"],
+		});
+		expect(step("cloud_environment_unavailable", "provider_error")).toMatchObject({
+			detail: { key: "work.cloud.publish" },
+			asks: "agents.chat.cloudStep.environment",
+			recoveries: ["set_up_environment", "retry"],
+		});
+		expect(step("cloud_turn_failed", "provider_error").asks).toBeUndefined();
 	});
 
 	// A transient cause may pass by itself, so it offers to send the message
@@ -111,6 +135,7 @@ describe("presentTurnFailure", () => {
 			presentTurnFailure("usage_limit", cause("rate_limit", 429, words)),
 		).toEqual({
 			copy: "agents.chat.turnFailure.usageLimit",
+			atLimit: true,
 			detail: words,
 			recoveries: ["switch_account"],
 		});
@@ -138,16 +163,30 @@ describe("presentTurnFailure", () => {
 	});
 });
 
-describe("a limit of one model (#4493)", () => {
-	it("names the model and offers another one after the account", () => {
-		const words = "You've hit your Opus limit";
-		expect(
-			limitedToModel(presentTurnFailure("usage_limit", cause("rate_limit", 429, words)), "Opus"),
-		).toEqual({
+describe("a limit Dure knows (#4493)", () => {
+	const words = "You've hit your Opus limit · resets Dec 29 at 6pm";
+	const said = presentTurnFailure("rate_limit", cause("rate_limit", null, words));
+	const now = new Date(2026, 11, 27, 9).getTime();
+	const resetsAtMs = new Date(2026, 11, 29, 18).getTime();
+
+	it("names its model, and offers another one after the account", () => {
+		expect(stoppedByLimit(said, { model: "Opus" }, "en", now)).toEqual({
 			copy: "agents.chat.turnFailure.modelLimit",
 			vars: { model: "Opus" },
+			atLimit: true,
 			detail: words,
 			recoveries: ["switch_account", "choose_model"],
 		});
+	});
+
+	it("says when it resets in the reader's language, and keeps the provider's words", () => {
+		const read = stoppedByLimit(said, { resetsAtMs }, "ko", now);
+		expect(read).toMatchObject({ copy: "agents.chat.turnFailure.usageLimit", said: words, recoveries: ["switch_account"] });
+		expect(read.detail).toEqual({
+			key: "agents.chat.turnFailure.resets",
+			vars: { time: expect.stringMatching(/^12월 29일 .*6:00$/) },
+		});
+		const today = new Date(2026, 11, 27, 18).getTime();
+		expect(stoppedByLimit(said, { resetsAtMs: today }, "ko", now).detail).toMatchObject({ vars: { time: expect.stringMatching(/^\D*6:00$/) } });
 	});
 });

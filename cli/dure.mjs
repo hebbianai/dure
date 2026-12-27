@@ -28,7 +28,8 @@ import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, runNotifyPolicy } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appControlDirectory, appRootDependency, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { checkHome } from "./lib/home-check.mjs";
 import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend, requestWithin } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { loadSessionClientProjection } from "./lib/client-registry.mjs";
@@ -116,6 +117,7 @@ import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./
 import {
   installSkill,
   inspectSkills,
+  refreshSkills,
   providerTargets,
   removeSkill,
 } from "./lib/skill-install.mjs";
@@ -174,6 +176,7 @@ function prepareInvocation() {
   ) {
     fail("DURE_APP_CHANNEL may contain only lowercase letters, digits, and hyphens.");
   }
+  checkHome(invocationArguments, fail);
 }
 
 // Callers take a name's one match as the Agent: a registry read in part is none.
@@ -2792,56 +2795,26 @@ async function terminalLaunchIntegrationDependency() {
 }
 
 async function cmdEnvironmentDoctor(opts) {
-  // Every shipped skill (cli/skills/<name>) on every present provider, via
-  // the same inspectSkills() cmdSkills' `status` uses. dure-orchestration is
-  // deliberately excluded: inspectSkills reports it in `external`, but this
-  // report already carries it under the orchestration-integration dependency
-  // above, with richer per-provider evidence — reporting it twice here would
-  // give one fact two owners that can disagree.
-  const skillsInspection = inspectSkills({ home: homedir() });
-  const skillDetails = skillsInspection.skills.map((skill) => ({
-    provider: skill.provider,
-    name: skill.name,
-    state: skill.state,
-    target: skill.target,
-    // Task 5's settings-page parser (src/lib/agents/agentEnvironment.ts)
-    // compares these verbatim — `--global --provider <p>` in that exact
-    // order — and silently drops the whole dependency if a single detail's
-    // command does not match. Never reorder or reword these.
-    fixCommand: `dure skills install ${skill.name} --global --provider ${skill.provider}`,
-    updateCommand: `dure skills update ${skill.name} --global --provider ${skill.provider}`,
-  }));
-  const [{ backendReleaseDependency }, { appRootDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { environmentDoctorLines }] = await Promise.all([
-    import("./lib/backend-release.mjs"), import("./lib/app-control-location.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
-    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/environment-doctor-lines.mjs"),
+  const { reportEnvironment } = await import("./lib/environment-doctor-lines.mjs");
+  await reportEnvironment(environmentDependencies, opts);
+}
+
+async function environmentDependencies() {
+  const [{ backendReleaseDependency }, { orchestrationIntegrationDependency }, lifecycleExtensions, { skillsDependency }] = await Promise.all([
+    import("./lib/backend-release.mjs"), import("./lib/orchestration-integration-dependency.mjs"),
+    import("./lib/provider-lifecycle-extensions.mjs"), import("./lib/skills-dependency.mjs"),
   ]);
   const claudeChatRuntime = await import("./lib/claude-chat-runtime.mjs");
-  const report = {
-    schemaVersion: 1,
-    cli: { path: process.argv[1] ?? null },
-    dependencies: [
-      await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
-      await terminalLaunchIntegrationDependency(),
-      claudeChatRuntime.claudeChatRuntimeDependency(
-        await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
-      ),
-      {
-        id: "dure-skills",
-        label: "Dure skills",
-        ok: skillDetails.every((detail) => detail.state === "current"),
-        fixCommand: "dure skills install --global",
-        updateCommand: "dure skills update --all --global",
-        details: skillDetails,
-      },
-      await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
-      lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
-    ],
-  };
-  if (opts.json) {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    return;
-  }
-  for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
+  return [
+    await orchestrationIntegrationDependency({ cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL }),
+    await terminalLaunchIntegrationDependency(),
+    claudeChatRuntime.claudeChatRuntimeDependency(
+      await claudeChatRuntime.inspectClaudeChatRuntime({ cliScriptPath: CLI_SCRIPT_PATH }),
+    ),
+    skillsDependency({ home: homedir() }),
+    await backendReleaseDependency({ clientVersion: cliPackageVersion(CLI_SCRIPT_PATH) }), appRootDependency(),
+    lifecycleExtensions.providerLifecycleExtensionsDependency({ home: homedir() }),
+  ];
 }
 
 async function cmdIntegration(_sub, opts) {
@@ -2990,10 +2963,10 @@ function formatSkillsStatusLines(inspection) {
 }
 
 function cmdSkills(opts) {
-  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "refresh", "remove"]);
   if (!sub) return;
   const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
-  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
+  if (opts.rest.length > (["list", "path", "status", "refresh"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3128,8 +3101,12 @@ function cmdSkills(opts) {
       }
       for (const name of names) {
         try {
-          const { target } = installSkill({ name, provider, createProviderHome: resolved.explicit });
-          process.stdout.write(`\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`);
+          const { target, keptFrom } = installSkill({ name, provider, createProviderHome: resolved.explicit });
+          process.stdout.write(
+            keptFrom
+              ? `  ${provider}: kept '${name}' from the newer Dure ${keptFrom}\n`
+              : `\x1b[32m✓\x1b[0m Installed '${name}' for ${provider}: ${target}\n`,
+          );
         } catch (error) {
           failed = true;
           process.stderr.write(`  ${provider}: install '${name}' failed — ${skillErrorMessage(error)}\n`);
@@ -3209,6 +3186,18 @@ function cmdSkills(opts) {
       }
     }
     if (failed) process.exitCode = 1;
+    return;
+  }
+  if (sub === "refresh") {
+    if (!opts.global || opts.all || opts.provider) return skillUsageError(usage);
+    for (const { name, provider, state, reason } of refreshSkills()) {
+      if (state === "failed") {
+        process.exitCode = 1;
+        process.stderr.write(`${name} (${provider}): refresh failed — ${reason}\n`);
+      } else {
+        process.stdout.write(`\x1b[32m✓\x1b[0m ${name} (${provider}): refreshed\n`);
+      }
+    }
     return;
   }
   if (sub === "remove") {
@@ -3502,7 +3491,7 @@ error, panic, or ended without an exit record).
 The refusals section counts the starts, account moves and restarts of the last 30
 days that a check stopped here, by first reason, and whether the next try got
 through. It reads this computer's own records, sends nothing and names what the
-records don't hold.
+records don't hold. A start stopped before it left any other record is kept 30 days.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */

@@ -28,6 +28,7 @@ struct Agent {
     open: Vec<Value>,
     /// The driver's prompt receipts, by client message ID.
     receipts: BTreeMap<String, Value>,
+    skip_next_status: bool,
     /// Everything the bridge sent, in order.
     sent: Vec<Value>,
     /// The request ID of the prompt the agent runs.
@@ -68,6 +69,7 @@ impl Agent {
                 self.mode = message["params"]["modeId"].as_str().unwrap().into();
                 json!({})
             }
+            "_dure/prompt_status" if std::mem::take(&mut self.skip_next_status) => return vec![],
             "_dure/prompt_status" => {
                 let message = message["params"]["clientMessageId"].as_str().unwrap();
                 self.receipts
@@ -368,6 +370,156 @@ async fn answer(
         )
         .await
         .unwrap();
+}
+
+/// The message agy 1.6.4 ends a failed turn with, whole in one chunk.
+fn failure(message: &str, words: &str) -> Value {
+    reply(message, &format!("\n⚠ {words}\n"))
+}
+
+/// agy answers a failed turn's prompt as it answers a finished one's, and
+/// says only in a last message of its own that the turn failed (#1925).
+#[tokio::test]
+async fn a_turn_whose_last_message_is_the_agents_failure_ends_failed_with_its_words() {
+    const QUOTA: &str = "You have exhausted your quota on this model.";
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    let end_turn = || json!({"result": {"stopReason": "end_turn"}});
+
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("step-1", "I will start"));
+    acp.update(failure("step-2", QUOTA));
+    acp.update(reply("step-2", ""));
+    acp.update(unnamed(""));
+    acp.end_prompt(end_turn()).await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+    let failed = format!("Error provider_error: {QUOTA}");
+    assert_eq!(
+        said(&page),
+        ["User: Prompt 1", "Assistant: I will start", failed.as_str()]
+    );
+
+    // A warning the agent goes on after is its text, in its place, and so is
+    // one in a turn the person stopped.
+    send(&service, &binding, &attached, 2).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(failure("step-4", "Careful"));
+    acp.update(tool("t1", "Read notes", "completed"));
+    acp.update(reply("step-6", "Done"));
+    acp.end_prompt(end_turn()).await;
+    until(&service, &binding, |page| turn_ends(page).len() == 2).await;
+    send(&service, &binding, &attached, 3).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(failure("step-8", "Stopping"));
+    acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 3).await;
+    assert_eq!(
+        turn_ends(&page)[1..],
+        ["TurnCompleted".to_owned(), "TurnCanceled".to_owned()]
+    );
+    assert_eq!(
+        said(&page)[3..],
+        [
+            "User: Prompt 2",
+            "Assistant: \n⚠ Careful\n",
+            "Tool Read notes Completed",
+            "Assistant: Done",
+            "User: Prompt 3",
+            "Assistant: \n⚠ Stopping\n",
+        ]
+    );
+
+    // A turn that failed while no backend listened reads the same.
+    send(&service, &binding, &attached, 4).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    attached.handler.abort();
+    drop((attached, acp));
+    let current = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = Agent {
+        replay: vec![prompted("Prompt 4"), failure("step-10", QUOTA)],
+        receipts: BTreeMap::from([(
+            "client-4".into(),
+            json!({"status": "answered", "answer": end_turn()}),
+        )]),
+        ..Agent::in_mode("default")
+    };
+    let (_acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &current,
+        "again.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let _attached = attached.unwrap();
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 4).await;
+    assert_eq!(turn_ends(&page)[3], "TurnFailed provider_error");
+    assert_eq!(said(&page)[9..], ["User: Prompt 4", failed.as_str()]);
+}
+
+/// A warning the timeline holds as live text, replayed whole to a reattach,
+/// is shown once when the turn goes on after it.
+#[tokio::test]
+async fn a_replayed_warning_the_timeline_holds_is_shown_once() {
+    let (temporary, service, binding, acp, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(reply("step-1", "\n⚠ Care"));
+    acp.update(reply("step-1", "ful\n"));
+    until(&service, &binding, |page| {
+        page.live_text
+            .iter()
+            .any(|text| text.text == "\n⚠ Careful\n")
+    })
+    .await;
+    attached.handler.abort();
+    drop((attached, acp));
+    let current = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let agent = Agent {
+        replay: vec![prompted("Prompt 1"), failure("step-1", "Careful")],
+        receipts: BTreeMap::from([("client-1".into(), json!({"status": "pending"}))]),
+        ..Agent::in_mode("default")
+    };
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &current,
+        "again.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let _attached = attached.unwrap();
+    acp.update(reply("step-2", "Done"));
+    acp.agent().receipts.insert(
+        "client-1".into(),
+        json!({"status": "answered", "answer": {"result": {"stopReason": "end_turn"}}}),
+    );
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    assert_eq!(turn_ends(&page), ["TurnCompleted"]);
+    assert_eq!(
+        said(&page),
+        [
+            "User: Prompt 1",
+            "Assistant: \n⚠ Careful\n",
+            "Assistant: Done"
+        ]
+    );
 }
 
 /// A turn is one prompt, and the agent's answer to it ends the turn. What
@@ -1003,4 +1155,49 @@ async fn a_turn_runs_after_the_oldest_receipts_are_gone() {
     })
     .await;
     assert_eq!(said(&page), ["User: Prompt 1", "Assistant: Done"]);
+}
+
+#[tokio::test]
+async fn a_receipt_watcher_survives_a_timed_out_read() {
+    let (root, service, binding, first, attached) =
+        attach_fake(Agent::in_mode("default"), ProviderPermissionModeV1::Default).await;
+    send(&service, &binding, &attached.unwrap(), 1).await;
+    drop(first);
+    let mut agent = Agent::in_mode("default");
+    agent
+        .receipts
+        .insert("client-1".into(), json!({"status":"pending"}));
+    let (acp, attached) = attach_again(
+        &root,
+        &service,
+        &binding,
+        "again.sock",
+        agent,
+        settings(ProviderPermissionModeV1::Default),
+    )
+    .await;
+    let attached = attached.unwrap();
+    acp.agent().skip_next_status = true;
+    tokio::time::pause();
+    timeout(Duration::from_secs(5), async {
+        while acp.agent().skip_next_status {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!acp.agent().skip_next_status);
+    tokio::time::advance(Duration::from_secs(31)).await;
+    acp.agent().receipts.insert(
+        "client-1".into(),
+        json!({"status":"answered","answer":{"result":{"stopReason":"end_turn"}}}),
+    );
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::time::resume();
+    assert!(attached.connection.is_connected());
+    until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCompleted"]
+    })
+    .await;
 }

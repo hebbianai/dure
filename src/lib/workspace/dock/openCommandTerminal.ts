@@ -19,7 +19,7 @@ export interface OpenCommandTerminalOptions {
  * In memory only, and only while a pane shows the command: after a reload, or
  * when the pane is closed before the command ends, none runs. Callers keep
  * their surfaces right without it (installed CLIs are re-detected at startup
- * and whenever onboarding or Settings › Agent CLI opens). */
+ * and whenever onboarding or Settings › Agents opens). */
 const exitFollowUps = new Map<string, (receipt: HmuxSessionExitReceipt) => void>();
 
 /** A pane reports the exit receipt it already reads for `closeOnSuccess`.
