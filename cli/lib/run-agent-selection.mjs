@@ -10,6 +10,7 @@ import { agentRuntimeRestingSinceMs, agentRuntimeTerminalSession, agentRuntimeWa
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { listProjects } from "./project-selector.mjs";
 import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
 import { FOLLOW_CHECKS } from "./run-pull-requests.mjs";
@@ -42,6 +43,12 @@ export const calledNow = (entry) => entry.givenName ?? entry.name;
 
 /** Whether `word` is a Run's handle or the name of its Agent. */
 export const goesBy = (entry, word) => [entry.name, calledNow(entry)].some((name) => agentNameKey(name) === agentNameKey(word));
+
+/** Whether `selector` matched `run` by name (plain, handle or project/name)
+ * rather than by exact Agent ID, operation ID or ID beginning. */
+export const runMatchedByName = (run, selector) =>
+  Boolean(run && typeof selector === "string" && ![run.agentId, run.operationId].includes(selector) &&
+    (goesBy(run, selector) || Boolean(projectQualifiedName(selector))));
 
 /** One bounded page of the backend's durable Run records. A selector narrows
  * it to Runs whose Agent goes by it (goesBy), or whose Agent ID or operation
@@ -241,13 +248,18 @@ export function uncheckedName(agent, name, retry, backend) {
  * for project/name one in the same project. Only a word that can be a handle
  * is checked. Where the records can't be read the list decides, or with
  * `strict`, for what can't be taken back, nothing is chosen. */
-export async function checkedChoice({ selector, agent, retry, resolveBackend, strict = false,
-  requestBackend = performBackendProfileRequest }) {
+export async function checkedChoice({ selector, agent, registry, backend: scopedBackend, retry, resolveBackend,
+  strict = false, requestBackend = performBackendProfileRequest }) {
   if ([agent.id, agent.sessionId].includes(selector)) return { agent };
+  const name = listedWord(agent, selector);
+  if (!name) return { agent };
+  if (strict) {
+    const unconfirmed = unconfirmedNameBackend(registry, { agent, backend: scopedBackend });
+    if (unconfirmed) return { error: uncheckedName(agent, name, retry, unconfirmed.backend) };
+  }
+  if (!isDureDomainIdV1(name)) return { agent };
   const listed = { ...agent, agentId: agent.id, givenName: agentDisplayName(agent) };
   const byProject = !goesBy(listed, selector) && selector.startsWith(`${agent.project}/`);
-  const name = byProject ? selector.slice(agent.project.length + 1) : selector;
-  if (!goesBy(listed, name) || !isDureDomainIdV1(name)) return { agent };
   let backend;
   try {
     backend = await resolveBackend(agent);
@@ -554,6 +566,7 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
  * removal it is for is permanent, and text shows Agents by beginnings. */
 export async function wholeAgentId({ selector, retry, registry, backend, requestBackend }) {
   if (!shortForm(selector)) return {};
+  registry = await listedNow({ registry, selector, backend, requestBackend });
   const listedNamesakes = matchingAgents(registry, selector, { beginnings: false });
   const whole = ({ id, sessionId }) => id === selector || sessionId === selector;
   if (listedNamesakes.some(whole) || !backend?.profile || backend.error) return {};
@@ -602,10 +615,11 @@ function uniqueAgents(candidates) {
  * selected, because the backend manages no runtime for it, carries that
  * candidate as `unmanaged`, for runtimeToActOn. */
 export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, live, strict }) {
+  registry = await listedNow({ registry, selector, backend, requestBackend });
   let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   if (projected.length === 1) {
     const choice = await checkedChoice({ selector, agent: registry.agents.find(({ id }) => id === projected[0].agentId),
-      retry, requestBackend, resolveBackend: async () => backend, strict });
+      registry, backend, retry, requestBackend, resolveBackend: async () => backend, strict });
     if (choice.error) return { error: choice.error };
     if (!choice.agent) projected = [];
   }
@@ -625,7 +639,13 @@ export async function resolveRunAgent({ selector, retry, registry, backend, requ
       if (whole.run || whole.error?.candidates) selection = whole;
     }
     if (selection.error) return { error: selection.error };
-    if (selection.run) return { run: withSelector(registry, selection.run) };
+    if (selection.run) {
+      if (strict && projected.length === 0 && runMatchedByName(selection.run, selector)) {
+        const unconfirmed = unconfirmedNameBackend(registry, { backend });
+        if (unconfirmed) return { error: uncheckedName({ id: selection.run.agentId }, selector, retry, unconfirmed.backend) };
+      }
+      return { run: withSelector(registry, selection.run) };
+    }
     if (selection.listed) projected = [selection.listed];
   }
   const resolved = await resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });

@@ -1,0 +1,139 @@
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { currentLang, setLang } from "@/lib/i18n";
+import { loadSenderRows, loadSenders } from "@/lib/agents/agentLoad";
+import { assert, expect, it, vi } from "vitest";
+import { readAgentLoad } from "./dureAgentLoad";
+import { agentRuntimeBackendEnvelope } from "@/test/dureAgentRuntimeFixtures";
+
+it("an older backend without the load capability contributes nothing", async () => {
+	const invoke = vi.fn().mockRejectedValue({
+		code: "backend_transport_capability_missing",
+		message: "missing",
+		details: { capability: "agent_runtime.load.v1" },
+	});
+	expect(
+		await readAgentLoad("local", "child", undefined, invoke),
+	).toBeUndefined();
+});
+
+it("uses the running backend and the person's midnight on either side of a day change", async () => {
+	const envelope = agentRuntimeBackendEnvelope();
+	const invoke = vi
+		.fn()
+		.mockResolvedValue({ ...envelope, result: { schemaVersion: 1 } });
+	vi.useFakeTimers();
+	try {
+		for (const hour of [23, 24]) {
+			const now = new Date(2026, 11, 27, hour, 0);
+			vi.setSystemTime(now);
+			await readAgentLoad(
+				envelope.routeAuthority.profileId,
+				"child",
+				undefined,
+				invoke,
+			);
+			expect(invoke.mock.lastCall?.[1]).toMatchObject({
+				operation: "agent_runtime.load.v1",
+				body: {
+					schemaVersion: 1,
+					agentId: "child",
+					dayStartMs: now.setHours(0, 0, 0, 0),
+				},
+			});
+		}
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it.each([undefined, "future"])(
+	"keeps server load facts when the line is absent or unknown (%s)",
+	async (line) => {
+		const fact = {
+			heldUpSeconds: 2701,
+			todayHeldUpSeconds: 2701,
+			todayCompactionCount: 1,
+			episode: "one",
+			untilMs: 1800000000000,
+		};
+		const invoke = vi.fn().mockResolvedValue({
+			...agentRuntimeBackendEnvelope(),
+			routeAuthority: testDureBackendRouteAuthority(
+				"dure-local",
+				"backend-1",
+				"remote-a",
+			),
+			result: { schemaVersion: 1, load: { ...fact, line } },
+		});
+		expect(
+			await readAgentLoad("remote-a", "remote-child", "one", invoke),
+		).toEqual(fact);
+		expect(invoke.mock.lastCall?.[1]).toMatchObject({
+			route: { kind: "selected", profileId: "remote-a" },
+			body: { agentId: "remote-child", hideEpisode: "one" },
+		});
+	},
+);
+
+it("rejects a malformed sender from a newer backend", async () => {
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: {
+			schemaVersion: 1,
+			load: {
+				heldUpSeconds: 0,
+				episode: "episode",
+				todayCompactionCount: 0,
+				todayHeldUpSeconds: 0,
+				untilMs: 1800000000000,
+				line: "messages",
+				messageCount: 52,
+				senders: [{ kind: "agent", name: {}, count: 52 }],
+			},
+		},
+	});
+	expect(
+		await readAgentLoad("local", "agent", undefined, invoke),
+	).toBeUndefined();
+});
+
+it("keeps load facts without an episode and groups unknown sender kinds under others", async ({
+	onTestFinished,
+}) => {
+	const language = currentLang();
+	onTestFinished(() => setLang(language));
+	setLang("en");
+	const load = {
+		todayCompactionCount: 1,
+		todayHeldUpSeconds: 4,
+		heldUpSeconds: 0,
+		untilMs: 0,
+		messageCount: 15,
+		senders: [
+			{ kind: "future", name: "new source", count: 7 },
+			{ kind: "person", name: "ignored", count: 4 },
+			{ kind: "agent", name: "editor", count: 3 },
+			{ kind: "agent", count: 1 },
+		],
+	};
+	const invoke = vi.fn().mockResolvedValue({
+		...agentRuntimeBackendEnvelope(),
+		result: { schemaVersion: 1, load },
+	});
+	const facts = await readAgentLoad("local", "agent", undefined, invoke);
+	assert.isDefined(facts);
+	expect(facts.todayCompactionCount).toBe(1);
+	expect(facts).not.toHaveProperty("episode");
+	expect(loadSenderRows(facts)).toEqual([
+		{ label: "You", count: 4 },
+		{ label: "editor", count: 3 },
+		{ label: "Others", count: 8 },
+	]);
+	expect(
+		loadSenders(facts)
+			?.map((part) => part.text)
+			.join(""),
+	).toBe(
+		"In that time it got 15 messages: 4 from you, 3 from editor and 8 from others.",
+	);
+});

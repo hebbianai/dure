@@ -258,6 +258,7 @@ async fn check_views(
         conversation: dm.as_str().to_owned(),
         range: PersonalRange::Latest,
         limit: 10,
+        reads: Vec::new(),
     };
     let phone = tokio::task::spawn_blocking(move || answer_query(Ok(&phones), Ok(query)))
         .await

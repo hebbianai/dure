@@ -14,6 +14,7 @@ pub mod acp_connection_driver;
 mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
+mod agent_compaction;
 pub mod agent_conversation;
 mod agent_conversation_activity;
 pub mod agent_conversation_api;
@@ -923,6 +924,7 @@ struct ServiceState {
     native_limits: agent_recovery::LimitEpisodes,
     /// What each Agent's latest turn ran on, for the listings.
     turn_models: agent_turn_model::TurnModels,
+    compactions: agent_compaction::Compactions,
     limit_moves: phone_hub::LimitMoves,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     rehost_watches: managed_rehost_recovery::RehostWatches,
@@ -2809,6 +2811,9 @@ async fn apply_agent_spawn_once(
     }
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        if applied.plan.request.provider_id.as_str() == "claude" {
+            state.compactions.runtime_changed(&applied.plan.agent_id);
+        }
         // A child started before the update can still have a held note.
         if has_note {
             agent_start::finish_note(state, &applied).await?;
@@ -4861,6 +4866,7 @@ async fn dispatch_authorized(
         | "agent_runtime.hibernate"
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
+        | agent_compaction::OPERATION
         | agent_turn_model::OPERATION
         | pull_requests::follow::GET
         | pull_requests::follow::SET

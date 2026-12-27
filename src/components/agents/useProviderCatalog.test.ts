@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useProviderCatalog } from "./useProviderCatalog";
 import { codexModelCatalog } from "@/test/providerModelCatalogFixtures";
 
@@ -88,6 +89,53 @@ describe("useProviderCatalog", () => {
 		next.load.mockRejectedValueOnce(new Error("unavailable"));
 		act(() => result.current.onOpenChange(true));
 		await waitFor(() => expect(result.current.error).toBe(true));
+		expect(result.current.failure).toBe("failed");
 		expect(result.current.catalog).toBeUndefined();
+	});
+
+	it("exposes backend-named failure reasons and clears them on a successful retry", async () => {
+		const refused = (code: string) =>
+			new DureBackendRequestError(code, "refused", {
+				kind: "operation",
+				disposition: "terminal",
+			});
+		const source = {
+			key: "local:grok",
+			load: vi
+				.fn()
+				.mockRejectedValueOnce(refused("provider_catalog_version_unsupported"))
+				.mockRejectedValueOnce(refused("provider_catalog_not_signed_in"))
+				.mockResolvedValueOnce(catalog),
+		};
+		const { result } = renderHook(() => useProviderCatalog(source));
+
+		act(() => result.current.onOpenChange(true));
+		await waitFor(() =>
+			expect(result.current.failure).toBe("version_unsupported"),
+		);
+		expect(result.current.error).toBe(true);
+
+		// A refresh keeps the prior failure while loading so custom-model entry
+		// doesn't flicker away, while reporting loading instead of error.
+		let finishPending: () => void = () => {};
+		source.load.mockImplementationOnce(
+			() =>
+				new Promise((_, reject) => {
+					finishPending = () =>
+						reject(refused("provider_catalog_not_signed_in"));
+				}),
+		);
+		act(() => result.current.onOpenChange(true));
+		expect(result.current.loading).toBe(true);
+		expect(result.current.error).toBe(false);
+		expect(result.current.failure).toBe("version_unsupported");
+		await act(async () => finishPending());
+		await waitFor(() => expect(result.current.failure).toBe("not_signed_in"));
+		expect(result.current.error).toBe(true);
+
+		act(() => result.current.onOpenChange(true));
+		await waitFor(() => expect(result.current.catalog).toEqual(catalog));
+		expect(result.current.error).toBe(false);
+		expect(result.current.failure).toBeUndefined();
 	});
 });

@@ -358,6 +358,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::dispatch_deadlines::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::interaction_wake::retry_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_runtime_at_rest::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::agent_compaction::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::child_result_delivery::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
@@ -984,6 +985,7 @@ async fn prepare_control_plane(
         host_absences: Default::default(),
         native_limits: Default::default(),
         turn_models: Default::default(),
+        compactions: Default::default(),
         limit_moves: Default::default(),
         stable_runtime_requests: Default::default(),
         rehost_watches: Default::default(),
