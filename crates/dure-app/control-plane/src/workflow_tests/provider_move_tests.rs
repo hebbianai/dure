@@ -398,6 +398,16 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
     for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
         let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
         let state = &fixture.state;
+        let source_ref = state
+            .store
+            .agent_runtime_selection(&agent())
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile
+            .reference_id()
+            .unwrap_or("default")
+            .to_owned();
         if group_source {
             state
                 .store
@@ -406,13 +416,13 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
                         schema_version: 1,
                         provider_id: ProviderIdV1::new("claude").unwrap(),
                         expected_revision: 0,
-                        idempotency_key: "group-claude-default".into(),
+                        idempotency_key: "group-claude-source".into(),
                         enabled: true,
                         accounts: Vec::new(),
                         continue_after_reset: false,
                         groups: vec![ProviderRecoveryGroupV1 {
                             name: "Client X".into(),
-                            accounts: vec!["default".into(), "claude-backup".into()],
+                            accounts: vec![source_ref.clone(), "claude-backup".into()],
                         }],
                     },
                     10,
@@ -460,7 +470,7 @@ async fn a_move_to_another_providers_login_respects_recovery_groups() {
         let target_name = fixture.codex_login.reference_id().unwrap();
         assert_eq!(
             error.message,
-            format!("{target_name} isn't in a group with default."),
+            format!("{target_name} isn't in a group with {source_ref}."),
             "{case}"
         );
         assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");

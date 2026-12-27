@@ -4198,7 +4198,7 @@ async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_wa
         }),
     )
     .await;
-    assert_eq!(put["ok"], true, "{put}");
+    assert_eq!(put["kind"], "dure.backend.response", "{put}");
     let warnings = put["result"]["warnings"].as_array().expect("warnings");
     assert_eq!(warnings.len(), 1, "{put}");
     assert!(
