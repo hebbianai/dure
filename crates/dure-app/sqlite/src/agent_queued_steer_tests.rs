@@ -521,7 +521,9 @@ async fn a_person_turn_drains_the_person_then_sent_input_and_leaves_the_backends
         assert_eq!(taken.intent.client_message_id, input.client_message_id);
         assert_eq!(taken.intent.turn_id, start_turn().turn_id);
     }
-    assert_eq!(marks().await, 0, "a mark lasts while its input waits");
+    // A drain keeps the mark of what a client sent until its steer's outcome
+    // is recorded (#4301). It no longer waits, and holds no send back.
+    assert_eq!(marks().await, 2);
     // Only the backend's own delivery waits now, which holds no send back.
     store
         .record_agent_steer_intent_from(&late, None, None)
