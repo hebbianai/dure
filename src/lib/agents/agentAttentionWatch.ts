@@ -628,7 +628,9 @@ function collectSources(): AgentAttentionSource[] {
         ...(limitReached ? { limitReached } : {}),
         ...(faultOver !== undefined ? { faultOver } : {}),
       },
-      ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
+      ...(agent.interactionProfile?.kind !== "structured_protocol" && recoveryUnknown[agent.id]
+        ? { recoveryUnknown: true as const }
+        : {}),
       ...(lead ? { lead } : {}),
     };
   });

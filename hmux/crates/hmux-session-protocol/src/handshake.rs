@@ -64,6 +64,51 @@ pub struct Hello {
     pub initial_snapshot_profile: Option<ScreenSnapshotProfile>,
 }
 
+impl Hello {
+    /// Like viewport projection, the delivery option is a requested capability.
+    #[must_use]
+    pub fn requests_runtime_state_only(&self) -> bool {
+        self.requested_capabilities
+            .iter()
+            .any(|c| c == crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY)
+    }
+
+    /// Check before granting control or opening a local connection for a relay.
+    #[must_use]
+    pub fn valid_runtime_state_request(&self) -> bool {
+        !self.requests_runtime_state_only()
+            || (self.requested_mode == AttachMode::Observer
+                && self.reconnect_cursor.is_none()
+                && self.initial_snapshot_profile.is_none()
+                && self
+                    .requested_capabilities
+                    .iter()
+                    .any(|c| c == crate::AGENT_RUNTIME_STATE_CAPABILITY))
+    }
+
+    /// Ignore unserved names before making decisions about terminal access,
+    /// control, or connection priority on the Host or relay.
+    pub fn restrict_runtime_state_capabilities(&mut self) {
+        if self.requests_runtime_state_only() {
+            self.requested_capabilities
+                .retain(|c| Self::runtime_state_capability(c));
+        }
+    }
+
+    #[must_use]
+    pub fn runtime_state_capability(capability: &str) -> bool {
+        matches!(
+            capability,
+            crate::AGENT_RUNTIME_STATE_ONLY_CAPABILITY
+                | crate::AGENT_RUNTIME_STATE_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_IDENTITY_CAPABILITY
+                | crate::PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY
+                | crate::AGENT_IDENTITY_PROJECTION_CAPABILITY
+                | crate::WORKING_DIRECTORY_FRAME_CAPABILITY
+        )
+    }
+}
+
 impl fmt::Debug for Hello {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Why: WireFrame derives Debug and is likely to appear in transport

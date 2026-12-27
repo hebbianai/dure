@@ -280,6 +280,7 @@ describe("AgentRow", () => {
 		// It replaces the bare state a card would otherwise say, and its dot
 		// reads as waiting rather than error while recovery continues it.
 		expect(text).not.toContain(activityLabel("error"));
+		expect(text).not.toContain(t("agents.chat.lifecycle.turn_failed"));
 		const dot = agentRow().querySelector(".agent-status-dot");
 		expect(dot?.getAttribute("data-agent-tone")).toBe("rest");
 	});
@@ -312,6 +313,7 @@ describe("AgentRow", () => {
 				[t("agents.row.limitReached", { time }), "repo"].join(" · "),
 			);
 			expect(text).not.toContain(activityLabel("error"));
+			expect(text).not.toContain(t("agents.chat.lifecycle.turn_failed"));
 			cleanup();
 		}
 	});
@@ -375,7 +377,7 @@ describe("AgentRow", () => {
 		expect(text).not.toContain(t("agents.row.switchingAccount"));
 	});
 
-	it("shows the attention dot and limit label for a usage-limit stop (#4724)", () => {
+	it("shows the attention dot and limit label for a usage-limit stop, and Turn failed for a real failure (#4724)", () => {
 		const { container, rerender } = render(
 			<AgentRow
 				row={agentRowModel({
@@ -390,6 +392,57 @@ describe("AgentRow", () => {
 			container.querySelector(".agent-status-dot")?.getAttribute("data-agent-tone"),
 		).toBe("attention");
 		expect(agentRow().textContent).toContain(activityLabel("limit"));
+
+		rerender(
+			<AgentRow
+				row={agentRowModel({
+					agentId: "failed",
+					title: "Worker",
+					state: "error",
+					needsPerson: { reason: "error" },
+				})}
+			/>,
+		);
+		const failedDot = container.querySelector(".agent-status-dot");
+		expect(failedDot?.getAttribute("data-agent-tone")).toBe("danger");
+		expect(failedDot?.getAttribute("aria-hidden")).toBe("true");
+		expect(failedDot?.getAttribute("aria-label")).toBeNull();
+		expect(agentRow().textContent).toContain(
+			t("agents.chat.lifecycle.turn_failed"),
+		);
+
+		// A card without needsPerson still names the state in words, so its dot
+		// stays decorative instead of duplicating a different "Error" tooltip.
+		rerender(
+			<AgentRow
+				variant="card"
+				row={agentRowModel({
+					agentId: "failed",
+					title: "Worker",
+					state: "error",
+				})}
+			/>,
+		);
+		const cardDot = container.querySelector(".agent-status-dot");
+		expect(cardDot?.getAttribute("aria-hidden")).toBe("true");
+		expect(cardDot?.getAttribute("aria-label")).toBeNull();
+		expect(agentRow().textContent).toContain(
+			t("agents.chat.lifecycle.turn_failed"),
+		);
+
+		// A plain list row without status words still leaves the state on its dot.
+		rerender(
+			<AgentRow
+				row={agentRowModel({
+					agentId: "working",
+					title: "Worker",
+					state: "working",
+				})}
+			/>,
+		);
+		const workingDot = container.querySelector(".agent-status-dot");
+		expect(workingDot?.getAttribute("aria-hidden")).toBeNull();
+		expect(workingDot?.getAttribute("aria-label")).toBe(activityLabel("working"));
 
 		const resetsAtMs = Date.now() + 3_600_000;
 		rerender(

@@ -417,6 +417,18 @@ fn the_terminal_stays_reserved_from_a_reported_dialog_into_the_question() {
     replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
     assert!(!replay.terminal_dialog_open());
     assert!(replay.input_reserved_for_person(), "the Code Mode question");
+
+    // Down still chooses in the next question even after the first answer.
+    replay.record_controller_input();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.apply_agent_state_report(idle_report()).unwrap();
+    replay.ingest_output(IDLE).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh_agent_prompt_target()),
+        AgentPromptAdmission::Eligible
+    );
 }
 
 /// After an early start report, the person's Enter at the question is its

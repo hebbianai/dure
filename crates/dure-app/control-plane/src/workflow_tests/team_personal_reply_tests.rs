@@ -11,6 +11,9 @@ use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::Range;
 use dure_team::host::Query;
 
+#[path = "claude_chat_reply_tests.rs"]
+mod claude;
+
 async fn direct(mentioned: &Mentioned) -> ResourceId {
     let reply = command(
         &mentioned.state,

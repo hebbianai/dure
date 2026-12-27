@@ -1549,7 +1549,7 @@ mod native {
         native: AgentNativeFailureObservationV1<'_>,
     ) -> Option<AgentNativeRecoveryRecordV1> {
         match store
-            .prepare_agent_recovery(&agent(), 300, Some(native))
+            .prepare_agent_recovery(&agent(), 300, Some(native.into()))
             .await
             .unwrap()
         {
