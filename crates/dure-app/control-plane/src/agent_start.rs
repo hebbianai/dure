@@ -49,6 +49,13 @@ struct Start {
 }
 
 pub(crate) fn supported(body: &Value, capabilities: &[String]) -> bool {
+    if body["providerId"] == "auto"
+        && !capabilities
+            .iter()
+            .any(|cap| cap == "agent_spawn.provider_choice.v1")
+    {
+        return false;
+    }
     if body.get("accountChoice").is_some()
         && !capabilities
             .iter()
@@ -232,6 +239,11 @@ pub(crate) async fn start(
     if incoming.schema_version != 1
         || !crate::valid_token(&incoming.idempotency_key)
         || (!incoming.prepare_only && incoming.launch.contains_key("accountChoice"))
+        || (body["providerId"] == "auto"
+            && (!matches!(source, Source::DesktopOrCli)
+                || !incoming.prepare_only
+                || incoming.launch.contains_key("executionProfile")
+                || incoming.launch.contains_key("accountChoice")))
     {
         return Err(invalid());
     }

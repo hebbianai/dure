@@ -2127,6 +2127,20 @@ where
         self.launch_preparer.usage_check_stamp(provider_id)
     }
 
+    /// Check the launch environment without preparing or copying any profile.
+    pub(crate) async fn launch_sign_in(
+        &self,
+        provider: &ProviderIdV1,
+        profile: &AgentExecutionProfileV1,
+        now: i64,
+    ) -> Option<bool> {
+        let resolved = self.resolve(provider, profile).await.ok()?;
+        let environment = native_provider_state_environment(provider, resolved.as_ref()).ok()?;
+        self.launch_preparer
+            .login_signed_in(provider, &environment, now)
+            .await
+    }
+
     /// The host's latest record of the login one execution profile runs.
     pub(crate) async fn observe_profile_login(
         &self,

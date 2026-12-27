@@ -1,4 +1,5 @@
 mod parent_account;
+mod provider_choice;
 
 use super::*;
 use crate::agent_conversation::{

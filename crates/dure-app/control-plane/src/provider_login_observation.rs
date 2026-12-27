@@ -211,7 +211,7 @@ impl ProviderLoginObservationV1 {
             .max_by(|left, right| left.used_percent.total_cmp(&right.used_percent))
     }
 
-    fn launch_windows<'a>(
+    pub(crate) fn launch_windows<'a>(
         &'a self,
         model: Option<&'a str>,
     ) -> impl Iterator<Item = UsageWindowV1> + 'a {

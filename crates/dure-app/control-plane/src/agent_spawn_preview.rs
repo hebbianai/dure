@@ -1,4 +1,5 @@
 mod account;
+mod provider;
 #[cfg(test)]
 pub(crate) use account::alternative;
 pub(crate) use account::candidate;
@@ -255,6 +256,14 @@ pub(crate) async fn preview_agent_spawn_at(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
+    let provider_notice = if request.provider_id.as_str() == "auto" {
+        if resolved.is_none() {
+            return Err("agent_spawn_request_invalid".into());
+        }
+        Some(provider::choose(state, &mut request, existing.as_ref()).await?)
+    } else {
+        None
+    };
     let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
@@ -290,7 +299,7 @@ pub(crate) async fn preview_agent_spawn_at(
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
-    if !cloud && existing.is_none() {
+    if !cloud && existing.is_none() && provider_notice.is_none() {
         refuse_unusable_account(state, &request).await?;
     }
     let account_notice = match incoming.account_choice {
@@ -354,6 +363,9 @@ pub(crate) async fn preview_agent_spawn_at(
         );
     }
     let mut response = json!({ "schemaVersion": 1, "receipt": receipt });
+    if let Some(notice) = provider_notice {
+        response["providerNotice"] = notice;
+    }
     if let Some(notice) = account_notice {
         response["accountNotice"] = json!(notice);
     }
@@ -409,6 +421,9 @@ async fn refuse_unusable_account(
 pub(super) fn account_refusal(refusal: String) -> BackendDispatchError {
     let refused = BackendDispatchError::from(refusal);
     let message = match refused.code.as_str() {
+        "agent_spawn_no_provider_room" => {
+            Some("Dure can’t tell which has room now. Choose a provider.")
+        }
         "codex_app_server_credential_unavailable" => Some(
             "No one is signed in to Codex on this account, so nothing was started. Sign in to it or \
              choose another account, then try again.",

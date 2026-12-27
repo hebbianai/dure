@@ -125,6 +125,16 @@ pub struct ProviderAccountRoomV1 {
     pub week: Option<ProviderAccountWeekV1>,
 }
 
+/// A possible new launch, including the provider's own login when there is
+/// no selected account or switching list. The reading never enters the plan.
+#[derive(Clone, Debug)]
+pub struct ProviderLaunchRoomV1 {
+    pub provider_id: ProviderIdV1,
+    pub account: Option<ProviderRecoveryAccountV1>,
+    pub reading: Option<(f64, i64)>,
+    pub week: Option<ProviderAccountWeekV1>,
+}
+
 /// What makes an account's week worth using before another's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProviderAccountWeekV1 {
