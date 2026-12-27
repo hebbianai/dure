@@ -870,15 +870,44 @@ async fn authorize_wake_locked(
             .new_session_availability(&current.intent.source.provider_id)
             .map_err(crate::structured_provider_runtime_error)?;
     }
+    // Nothing has been sent to Hmux under this wake's key yet. If the
+    // subfolder frozen when the Agent went to sleep is gone (or no longer
+    // inside the same checkout), clear it in the wake authorization
+    // transaction so the Agent wakes at the checkout root and every retry of
+    // this wake keeps that decision (#2062).
+    let clear_start_folder = if current.is_dormant() {
+        match state
+            .store
+            .agent_runtime_transition_start_folder(&current.intent.operation_id)
+            .await
+            .map_err(store_error)?
+        {
+            Some(folder) => match runtime_workspace(state, &current.intent.source).await {
+                Ok((_, root)) => tokio::task::spawn_blocking(move || {
+                    dure_git_checkout::same_checkout_subfolder(&root, std::path::Path::new(&folder))
+                        .is_none()
+                })
+                .await
+                .unwrap_or(true),
+                Err(_) => true,
+            },
+            None => false,
+        }
+    } else {
+        false
+    };
     state
         .store
-        .authorize_agent_runtime_transition_wake(&AgentRuntimeTransitionWakeRequestV1 {
-            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-            operation_id: current.intent.operation_id.clone(),
-            expected_journal_revision,
-            wake_operation_id,
-            woken_at_ms: clock_at_least(current.updated_at_ms)?,
-        })
+        .authorize_agent_runtime_transition_wake_checking_start_folder(
+            &AgentRuntimeTransitionWakeRequestV1 {
+                schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                operation_id: current.intent.operation_id.clone(),
+                expected_journal_revision,
+                wake_operation_id,
+                woken_at_ms: clock_at_least(current.updated_at_ms)?,
+            },
+            clear_start_folder,
+        )
         .await
         .map_err(|error| store_error(error).into())
 }

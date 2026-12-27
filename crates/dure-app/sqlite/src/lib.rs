@@ -459,6 +459,18 @@ impl SqliteDomainStore {
         agent_runtime_transition::supersede(&self.pool, request, ends_at_rest, start_folder).await
     }
 
+    /// Authorizes waking a dormant transition, clearing its stored
+    /// `start_folder` in the same transaction when `clear_start_folder` is
+    /// true and the wake is newly authorized (never on a replay).
+    pub async fn authorize_agent_runtime_transition_wake_checking_start_folder(
+        &self,
+        request: &dure_app::AgentRuntimeTransitionWakeRequestV1,
+        clear_start_folder: bool,
+    ) -> Result<dure_app::AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
+        agent_runtime_transition::deferred::authorize_wake(&self.pool, request, clear_start_folder)
+            .await
+    }
+
     pub async fn expire_dispatch_deadlines(
         &self,
         now_ms: i64,

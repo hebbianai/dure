@@ -23,6 +23,7 @@ pub(crate) async fn ensure_target_activation_on(
 pub(super) async fn authorize_wake(
     pool: &SqlitePool,
     request: &AgentRuntimeTransitionWakeRequestV1,
+    clear_start_folder: bool,
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
     request.validate()?;
     let mut connection = pool
@@ -37,7 +38,7 @@ pub(super) async fn authorize_wake(
                 entity: "agent runtime transition",
                 id: request.operation_id.as_str().into(),
             })?;
-        authorize_wake_on(&mut connection, &current, request).await
+        authorize_wake_on(&mut connection, &current, request, clear_start_folder).await
     }
     .await;
     finish_transaction(&mut connection, "wake_agent_runtime_transition", result).await
@@ -49,6 +50,7 @@ pub(super) async fn authorize_wake_on(
     connection: &mut SqliteConnection,
     current: &AgentRuntimeTransitionRecordV1,
     request: &AgentRuntimeTransitionWakeRequestV1,
+    clear_start_folder: bool,
 ) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
     let outcome = authorize_agent_runtime_transition_wake_v1(current, request)?;
     if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
@@ -71,6 +73,15 @@ pub(super) async fn authorize_wake_on(
         )
         .await?;
         update_transition(connection, current, next).await?;
+        if clear_start_folder {
+            sqlx::query(
+                "UPDATE agent_runtime_transitions SET start_folder = NULL WHERE operation_id = ?1",
+            )
+            .bind(current.intent.operation_id.as_str())
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("wake_agent_runtime_transition", error))?;
+        }
     }
     Ok(outcome)
 }

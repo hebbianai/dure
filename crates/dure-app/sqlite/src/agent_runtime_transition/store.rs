@@ -111,7 +111,7 @@ impl AgentRuntimeTransitionStore for SqliteDomainStore {
         request: &'a dure_app::AgentRuntimeTransitionWakeRequestV1,
     ) -> DomainStoreFuture<'a, dure_app::AgentRuntimeTransitionEffectAuthorizationV1> {
         Box::pin(agent_runtime_transition::deferred::authorize_wake(
-            &self.pool, request,
+            &self.pool, request, false,
         ))
     }
 

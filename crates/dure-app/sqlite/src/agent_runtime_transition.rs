@@ -296,7 +296,7 @@ async fn grant_wake_after_stop(
     stopped: AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let granted = match stopped.wake_after_stop(stopped.updated_at_ms) {
-        Ok(request) => deferred::authorize_wake_on(connection, &stopped, &request).await,
+        Ok(request) => deferred::authorize_wake_on(connection, &stopped, &request, false).await,
         Err(error) => Err(error),
     };
     match granted {
