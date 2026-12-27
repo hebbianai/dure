@@ -299,9 +299,9 @@ if (cloudPush) {
 		row(8, { type: "lifecycle", state: "turn_completed", detail: null }, "qa-message"),
 	];
 }
-const cloudQuestion = scene.match(/^cloud_question_(private|internal|public|unknown|older|server)$/)?.[1];
+const cloudQuestion = scene.match(/^cloud_question_(private|internal|public|unknown|older|server|long)$/)?.[1];
 if (cloudQuestion) {
-	const repository = ["older", "server"].includes(cloudQuestion) ? "public" : cloudQuestion;
+	const repository = ["older", "server", "long"].includes(cloudQuestion) ? "public" : cloudQuestion;
 	SCENES[scene] = [
 		...unread.slice(0, 2),
 		row(6, { type: "message", role: "assistant", markdown: "The tests now run on Windows too: 212 pass.\n\nChanges not pushed." }, "qa-message"),
@@ -311,7 +311,7 @@ if (cloudQuestion) {
 				type: "provider_evidence",
 				namespace: "dure",
 				kind: "cloud_changes_waiting",
-				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository, name: "sample/repo" },
+				value: { branch: "codex/dure-3f9a1c07b2d84e6f5a10", repository, name: cloudQuestion === "long" ? "sample-company/another-repository-with-a-long-name" : "sample/repo" },
 			},
 			"qa-message",
 		),

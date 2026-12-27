@@ -71,20 +71,20 @@ pub fn cloud_push_grants(dure_home: &Path) -> Result<Vec<CloudPushGrant>, String
 }
 
 /// Whether the person said yes for `repository`, which `seen_by` can see now. A
-/// yes for a company's own says nothing once others may see it. What can't be
-/// read is no yes.
+/// yes for a private one or a company's own says nothing once others may see
+/// it. What can't be read is no yes.
 #[must_use]
 pub fn cloud_push_allowed(
     dure_home: &Path,
     repository: &str,
     seen_by: AgentCloudRepositoryV1,
 ) -> bool {
-    use AgentCloudRepositoryV1::Internal;
+    use AgentCloudRepositoryV1::{Internal, Private};
     cloud_push_grants(dure_home).is_ok_and(|grants| {
         // GitHub's names don't tell upper from lower case.
         grants.iter().any(|grant| {
             grant.repository.eq_ignore_ascii_case(repository)
-                && (grant.seen_by != Internal || seen_by == Internal)
+                && (!matches!(grant.seen_by, Private | Internal) || seen_by == grant.seen_by)
         })
     })
 }
@@ -130,7 +130,7 @@ fn change(path: &Path, change: impl FnOnce(&mut Vec<CloudPushGrant>)) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use AgentCloudRepositoryV1::{Internal, Public, Unknown};
+    use AgentCloudRepositoryV1::{Internal, Private, Public, Unknown};
 
     use super::*;
 
@@ -179,11 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn a_yes_for_a_companys_repository_ends_when_others_may_see_it() {
+    fn a_yes_ends_when_more_people_may_see_the_repository_than_then() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().canonicalize().unwrap().join(".dure");
         std::fs::create_dir(&home).unwrap();
         for (given, now, allowed) in [
+            (Private, Public, false),
+            (Private, Internal, false),
             (Internal, Internal, true),
             (Internal, Public, false),
             (Internal, Unknown, false),
