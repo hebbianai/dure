@@ -203,7 +203,7 @@ async fn connection_scoped_close_admission_rolls_back_with_its_outer_transaction
         .await
         .unwrap();
 
-    let admitted = agent_runtime_close::admit_on(&mut connection, &intent)
+    let admitted = agent_runtime_close::admit_on(&mut connection, &intent, None)
         .await
         .unwrap();
     assert_eq!(admitted.state, AgentRuntimeCloseStateV1::Admitted);
@@ -233,11 +233,11 @@ async fn connection_scoped_close_admission_replays_exactly_before_commit() {
         .await
         .unwrap();
 
-    let admitted = agent_runtime_close::admit_on(&mut connection, &intent)
+    let admitted = agent_runtime_close::admit_on(&mut connection, &intent, None)
         .await
         .unwrap();
     assert_eq!(
-        agent_runtime_close::admit_on(&mut connection, &intent)
+        agent_runtime_close::admit_on(&mut connection, &intent, None)
             .await
             .unwrap(),
         admitted
@@ -1253,26 +1253,40 @@ async fn stopped_by_migrates_from_108_and_records_first_requester_on_admission()
         ),
     ];
     for (agent_name, requester) in cases {
+        let agent_id = AgentIdV1::new(agent_name).unwrap();
+        migrated
+            .upsert_agent(&AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                provider_id: ProviderIdV1::new("codex").unwrap(),
+                display_name: "Codex".into(),
+                created_at_ms: 30,
+                updated_at_ms: 30,
+            })
+            .await
+            .unwrap();
+        let mut sel = selection();
+        sel.agent_id = agent_id.clone();
+        migrated
+            .initialize_agent_runtime_selection(&sel)
+            .await
+            .unwrap();
+        let mut interaction = binding();
+        interaction.interaction_session_id =
+            AgentInteractionSessionIdV1::new(format!("interaction-{agent_name}")).unwrap();
+        interaction.agent_id = agent_id.clone();
+        migrated
+            .create_agent_interaction(&interaction)
+            .await
+            .unwrap();
+
         let mut intent = close_intent();
         intent.operation_id = OperationIdV1::new(format!("op-{agent_name}")).unwrap();
         intent.idempotency_key = format!("key-{agent_name}");
-        intent.source.agent_id = AgentIdV1::new(agent_name).unwrap();
-        let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &mut intent.source_authority
-        else {
-            unreachable!();
+        intent.source = sel;
+        intent.source_authority = AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+            binding: interaction,
         };
-        authority.agent_id = intent.source.agent_id.clone();
-        authority.binding.session_id = format!("session-{agent_name}");
-        let mut selection = intent.source.clone();
-        selection.revision = 1;
-        migrated
-            .save_agent_runtime_selection(&selection)
-            .await
-            .unwrap();
-        migrated
-            .save_agent_checkpoint_binding_authority(authority)
-            .await
-            .unwrap();
 
         let created = migrated
             .admit_agent_runtime_close_by(&intent, Some(&requester))

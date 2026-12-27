@@ -940,23 +940,20 @@ async fn under_attention_a_resting_childs_stop_leaves_nothing_for_the_other_comp
 
 async fn stop_via_api(
     state: &ServiceState,
+    request_id: &str,
     operation: &str,
     body: Value,
 ) -> Result<Value, BackendDispatchError> {
-    crate::agent_runtime_api::dispatch(
-        state,
-        &BackendRequest {
-            request_id: format!(
-                "req-{operation}-{}",
-                body["agentId"].as_str().unwrap_or("x")
-            ),
-            operation: operation.into(),
-            required_capabilities: vec![operation.into()],
-            body,
-            input_origin: None,
-        },
-    )
-    .await
+    let mut wire = orchestration_backend_request(state, request_id, "", Value::Null);
+    wire.operation = operation.into();
+    wire.expected.required_capabilities = vec![operation.into()];
+    if body.get("caller").is_some() || body.get("callerClient").is_some() {
+        wire.expected
+            .required_capabilities
+            .push("agent_runtime.stop.caller.v1".into());
+    }
+    wire.body = body;
+    dispatch(state, &wire).await
 }
 
 /// Point 2 of #4626: the parent that ordered the stop of a resting child is
@@ -976,11 +973,12 @@ async fn a_parents_own_stop_of_a_resting_child_is_quiet_in_every_notify_mode() {
         // resting child through `agent_runtime.stop`.
         stop_via_api(
             &state,
+            &format!("stop-own-{mode}"),
             "agent_runtime.stop",
             json!({
                 "schemaVersion": 1,
                 "agentId": agent,
-                "caller": { "agentId": busy.parent.agent_id },
+                "caller": { "agentId": busy.coordinator.binding.agent_id },
             }),
         )
         .await
@@ -1018,7 +1016,10 @@ async fn a_parents_own_stop_of_a_resting_child_is_quiet_in_every_notify_mode() {
 /// heard the child's last turn.
 #[tokio::test]
 async fn someone_elses_stop_of_a_resting_child_still_reaches_the_parent_under_all() {
-    for caller in [None, Some(json!({ "agentId": "agent-sibling" }))] {
+    for (idx, caller) in [None, Some(json!({ "agentId": "agent-sibling" }))]
+        .into_iter()
+        .enumerate()
+    {
         let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
         let busy = BusyCoordinator::start(&state).await;
         set_policy(&state, &busy.child, "all").await;
@@ -1029,9 +1030,14 @@ async fn someone_elses_stop_of_a_resting_child_still_reaches_the_parent_under_al
         if let Some(caller) = &caller {
             body["caller"] = caller.clone();
         }
-        stop_via_api(&state, "agent_runtime.stop", body)
-            .await
-            .unwrap();
+        stop_via_api(
+            &state,
+            &format!("stop-other-{idx}"),
+            "agent_runtime.stop",
+            body,
+        )
+        .await
+        .unwrap();
 
         child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
             .await
@@ -1065,7 +1071,7 @@ async fn a_parents_own_stop_while_working_or_waiting_for_answer_still_reaches_pa
         ),
     ];
     for mode in ["all", "attention"] {
-        for (label, lifecycles, request_kind) in &cases {
+        for (idx, (label, lifecycles, request_kind)) in cases.iter().enumerate() {
             let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
             let busy = BusyCoordinator::start(&state).await;
             set_policy(&state, &busy.child, mode).await;
@@ -1082,11 +1088,12 @@ async fn a_parents_own_stop_while_working_or_waiting_for_answer_still_reaches_pa
 
             stop_via_api(
                 &state,
+                &format!("stop-busy-{mode}-{idx}"),
                 "agent_runtime.stop",
                 json!({
                     "schemaVersion": 1,
                     "agentId": agent,
-                    "caller": { "agentId": busy.parent.agent_id },
+                    "caller": { "agentId": busy.coordinator.binding.agent_id },
                 }),
             )
             .await
@@ -1129,6 +1136,7 @@ async fn a_terminal_parents_own_stop_via_session_claim_is_quiet_under_all() {
     // its own terminal session.
     stop_via_api(
         &state,
+        "stop-terminal-session",
         "agent_runtime.stop",
         json!({
             "schemaVersion": 1,
@@ -1164,11 +1172,12 @@ async fn a_parents_own_remove_and_dispatch_stop_are_quiet_under_all() {
         finish_chat_turn(&mut state, agent).await;
         stop_via_api(
             &state,
+            "remove-own",
             "agent_runtime.remove",
             json!({
                 "schemaVersion": 1,
                 "agentId": agent,
-                "caller": { "agentId": busy.parent.agent_id },
+                "caller": { "agentId": busy.coordinator.binding.agent_id },
             }),
         )
         .await
@@ -1186,29 +1195,30 @@ async fn a_parents_own_remove_and_dispatch_stop_are_quiet_under_all() {
         let agent = &busy.authority.binding.agent_id;
         finish_chat_turn(&mut state, agent).await;
 
-        let preview = crate::agent_dispatch_stop_apply::preview(
+        let preview = stop_via_api(
             &state,
-            "preview-1",
-            serde_json::from_value(json!({
+            "dispatch-preview-1",
+            "dispatch.stop.preview",
+            json!({
                 "schemaVersion": 1,
                 "spawnOperationId": busy.child.operation_id,
                 "workspaceDisposition": "preserve",
-            }))
-            .unwrap(),
+            }),
         )
         .await
         .unwrap();
         let receipt = &preview["receipt"];
-        crate::agent_dispatch_stop_apply::apply(
+        stop_via_api(
             &state,
-            serde_json::from_value(json!({
+            "dispatch-apply-1",
+            "dispatch.stop.apply",
+            json!({
                 "schemaVersion": 1,
                 "operationId": receipt["plan"]["operationId"],
                 "planToken": receipt["plan"]["planToken"],
                 "expectedJournalRevision": receipt["journalRevision"],
-                "caller": { "agentId": busy.parent.agent_id },
-            }))
-            .unwrap(),
+                "caller": { "agentId": busy.coordinator.binding.agent_id },
+            }),
         )
         .await
         .unwrap();
@@ -1239,6 +1249,7 @@ async fn a_remote_parents_own_stop_of_a_resting_child_is_quiet_under_all() {
 
     stop_via_api(
         &state,
+        "stop-remote-own",
         "agent_runtime.stop",
         json!({
             "schemaVersion": 1,
@@ -1278,10 +1289,15 @@ async fn invalid_stop_caller_is_refused() {
         }),
     ];
     for operation in ["agent_runtime.stop", "agent_runtime.remove"] {
-        for body in &bad_bodies {
-            let err = stop_via_api(&state, operation, body.clone())
-                .await
-                .unwrap_err();
+        for (idx, body) in bad_bodies.iter().enumerate() {
+            let err = stop_via_api(
+                &state,
+                &format!("bad-{operation}-{idx}"),
+                operation,
+                body.clone(),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.disposition, BackendFailureDispositionV1::Terminal);
         }
     }
@@ -1300,17 +1316,19 @@ async fn stop_then_remove_keeps_the_first_stop_requester() {
         finish_chat_turn(&mut state, agent).await;
         stop_via_api(
             &state,
+            "stop-first-own",
             "agent_runtime.stop",
             json!({
                 "schemaVersion": 1,
                 "agentId": agent,
-                "caller": { "agentId": busy.parent.agent_id },
+                "caller": { "agentId": busy.coordinator.binding.agent_id },
             }),
         )
         .await
         .unwrap();
         stop_via_api(
             &state,
+            "remove-second-person",
             "agent_runtime.remove",
             json!({ "schemaVersion": 1, "agentId": agent }),
         )
@@ -1330,6 +1348,7 @@ async fn stop_then_remove_keeps_the_first_stop_requester() {
         finish_chat_turn(&mut state, agent).await;
         stop_via_api(
             &state,
+            "stop-first-person",
             "agent_runtime.stop",
             json!({ "schemaVersion": 1, "agentId": agent }),
         )
@@ -1337,11 +1356,12 @@ async fn stop_then_remove_keeps_the_first_stop_requester() {
         .unwrap();
         stop_via_api(
             &state,
+            "remove-second-own",
             "agent_runtime.remove",
             json!({
                 "schemaVersion": 1,
                 "agentId": agent,
-                "caller": { "agentId": busy.parent.agent_id },
+                "caller": { "agentId": busy.coordinator.binding.agent_id },
             }),
         )
         .await
@@ -1388,7 +1408,7 @@ async fn a_parent_that_moved_from_terminal_session_to_chat_still_silences_its_ow
         "1",
     );
     let agent = &child.plan.agent_id;
-    let attempt_id = format!("req-agent_runtime.stop-{agent}");
+    let attempt_id = format!("req-moved-stop-{agent}");
     let intent =
         agent_runtime_close_apply::prepare_close_intent(&state, &attempt_id, &stop_body(agent))
             .await
@@ -1399,6 +1419,7 @@ async fn a_parent_that_moved_from_terminal_session_to_chat_still_silences_its_ow
 
     stop_via_api(
         &state,
+        &attempt_id,
         "agent_runtime.stop",
         json!({
             "schemaVersion": 1,
