@@ -440,6 +440,8 @@ export function StructuredAgentPanel({
 	);
 	const accountName = useAgentAccountName(agent);
 	const heldDetailText = formatRecoveryHeldDetail(recoveryRead?.heldDetail, {
+		refusedReason: (target, source) =>
+			t("agents.recovery.notInGroupWith", { target, source }),
 		groupAccountsPrefix: (list) =>
 			t("agents.recovery.groupAccounts", { accounts: list }),
 		needs: {

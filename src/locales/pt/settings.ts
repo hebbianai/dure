@@ -63,6 +63,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "Nenhuma conta permitida está disponível. Escolha uma conta para continuar.",
 	"agents.recovery.heldOutsideGroup": "As outras contas permitidas não estão em um grupo de recuperação com {account}, então esta conversa continua em {account}. Escolha uma conta para continuar.",
 	"agents.recovery.chooseAccountToContinue": "Escolha uma conta para continuar.",
+	"agents.recovery.notInGroupWith": "{target} não está em um grupo com {source}.",
 	"agents.recovery.groupAccounts": "Contas no seu grupo: {accounts}.",
 	"agents.recovery.groupNeedNotListed": "não está na lista de recuperação",
 	"agents.recovery.groupNeedSignedOut": "desconectada",

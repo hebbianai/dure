@@ -66,6 +66,7 @@ export const settingsEnglishTranslations = {
 	"agents.recovery.exhausted": "No allowed account is available. Choose an account to continue.",
 	"agents.recovery.heldOutsideGroup": "Other allowed accounts aren't in a recovery group with {account}, so this conversation stays on {account}. Choose an account to continue.",
 	"agents.recovery.chooseAccountToContinue": "Choose an account to continue.",
+	"agents.recovery.notInGroupWith": "{target} isn't in a group with {source}.",
 	"agents.recovery.groupAccounts": "Accounts in its group: {accounts}.",
 	"agents.recovery.groupNeedNotListed": "not on the recovery list",
 	"agents.recovery.groupNeedSignedOut": "signed out",

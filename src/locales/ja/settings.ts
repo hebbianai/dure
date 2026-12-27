@@ -63,6 +63,7 @@ export const settings: Record<string, string> = {
 	"agents.recovery.exhausted": "利用できる許可済みアカウントがありません。アカウントを選択して続行してください。",
 	"agents.recovery.heldOutsideGroup": "他の許可済みアカウントは {account} と同じ復旧グループにないため、この会話は {account} に残ります。アカウントを選択して続行してください。",
 	"agents.recovery.chooseAccountToContinue": "アカウントを選択して続行してください。",
+	"agents.recovery.notInGroupWith": "{target} は {source} と同じグループにありません。",
 	"agents.recovery.groupAccounts": "同じグループのアカウント: {accounts}。",
 	"agents.recovery.groupNeedNotListed": "復旧リストにありません",
 	"agents.recovery.groupNeedSignedOut": "サインアウト済み",

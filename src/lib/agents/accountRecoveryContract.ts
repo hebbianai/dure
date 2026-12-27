@@ -410,12 +410,17 @@ export function parseRecoveryHeldDetail(
 export function formatRecoveryHeldDetail(
 	detail: RecoveryHeldDetail | null | undefined,
 	labels: {
+		readonly refusedReason?: (target: string, source: string) => string;
 		readonly groupAccountsPrefix: (accounts: string) => string;
 		readonly needs: Readonly<Record<RecoveryGroupAccountNeed, string>>;
 	},
 ): string | undefined {
 	if (!detail) return undefined;
-	const parts: string[] = detail.refused.map((entry) => entry.reason);
+	const parts: string[] = detail.refused.map((entry) =>
+		labels.refusedReason
+			? labels.refusedReason(entry.account, detail.account)
+			: entry.reason,
+	);
 	if (detail.groupAccounts.length > 0) {
 		const formatted = detail.groupAccounts
 			.map((entry) => `${entry.account} (${labels.needs[entry.needs]})`)
