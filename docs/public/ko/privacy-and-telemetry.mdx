@@ -66,6 +66,12 @@ iPhone과 Android용 Dure 앱은 사용 데이터를 보내지 않습니다. 분
 - 지정한 서비스는 공식 서비스가 받을 것과 같은 정보를 받습니다. 이 컴퓨터와 페어링한 모든 폰의 Apple 푸시 토큰, 위에서 설명한 이벤트, 이 컴퓨터의 인증서입니다.
 - Apple은 앱에 서명한 팀의 키로 보낸 알림만 전달하므로, 직접 운영하는 서비스에는 직접 빌드한 iPhone용 Dure와 자체 APNs 키, 앱 식별자도 필요합니다. 서비스의 소스는 저장소의 `mobile/push-service`에 있습니다.
 
+## 클라우드 에이전트
+
+**Codex Cloud**나 **Claude 클라우드**에서 에이전트를 시작하면 그 저장소의 코드는 이 컴퓨터가 아니라 해당 제공사의 클라우드에서 실행됩니다. 이는 사용자가 직접 클라우드 실행을 고르거나 에이전트에게 맡겼을 때만 일어나며, 로컬이나 SSH 에이전트가 저절로 클라우드로 옮겨 가지 않습니다.
+
+Claude 클라우드 세션의 경우 [claude.ai/customize/connectors](https://claude.ai/customize/connectors)에서 GitHub 연결을 끊으면 클라우드 세션이 쓰는 GitHub 자격 증명이 삭제되어, 다시 연결하기 전까지 클라우드 세션의 GitHub 접근이 중단됩니다([Claude Code 클라우드 안내](https://code.claude.com/docs/en/web-quickstart#remove-the-web-setup-token)).
+
 ## 문서 사이트
 
 `docs.dureai.dev`는 어떤 페이지가 도움이 되는지 보려고 같은 PostHog 프로젝트로 페이지 조회를 보냅니다. Mintlify의 표준 분석 연동이며, 프로젝트는 요청의 IP 주소를 버리고, 문서 사이트의 어떤 것도 앱의 설치 ID와 연결되지 않습니다.

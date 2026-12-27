@@ -385,7 +385,9 @@ export function installAgentRuntimeProjectionReconciliationRuntime(
 				source.backendProfileId,
 				observation,
 			);
-			return "unchanged";
+			// Only a known restart replaces the retired Host's usual bounded
+			// checks with the backend announcement on publication or expiry.
+			return observation.pendingNativeRehost?.state === "applying" ? "settled" : "unchanged";
 		}
 		dependencies.project(source.agentId, observation);
 		return "settled";

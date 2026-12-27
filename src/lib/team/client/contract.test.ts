@@ -44,7 +44,8 @@ it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }
 			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "My question", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
 			more: false, ...(receipts ? { receipts } : {}),
 		} }, () => "local");
-		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question", ...(receipts ? { receipt: "sent" } : {}) }] });
+		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question" }] });
+		expect(result).not.toHaveProperty("messages.0.receipt");
 	});
 
 it("reads optional quiet interim progress on a personal message page and ignores malformed fields", () => {
