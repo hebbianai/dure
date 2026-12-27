@@ -99,8 +99,8 @@ ACTIVITY shows code_mode_question, and runtime.agentRuntimeState.startupGate say
 code_mode, when Claude asks a new agent whether to turn on Code Mode, at each start
 until the account says yes. Only a person answers it, in the agent's terminal. An
 agent that another agent (also dure run --parent), a schedule or a workflow starts is
-not asked, nor is one that goes on after a move, a resume or an update: where the account has not said
-yes, it works without Code Mode.
+not asked, nor is one that goes on after a move, a resume or an update: where the
+account has not said yes, it works without Code Mode.
 runtime.agentRuntimeState.inputReason says why the Host itself reports
 input_required when the provider did not ask: terminal_dialog, first_run_prompt,
 held_prompts or start_held. start_held is an agent that has reported nothing for 30
