@@ -49,7 +49,7 @@ vi.mock("@/components/settings/MobileConnectivityPage", () => ({
           read: { kind: "read", phones: { state: "needs_update" } },
           removing: undefined, unconfirmed: undefined,
         }],
-        loaded: true, devices: vi.fn(), read: vi.fn(), expectChange: vi.fn(), retry: vi.fn(), remove: vi.fn(),
+        sshHosts: [], loaded: true, devices: vi.fn(), read: vi.fn(), expectChange: vi.fn(), retry: vi.fn(), remove: vi.fn(),
       }} />
     </>
   ),

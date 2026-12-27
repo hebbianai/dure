@@ -19,10 +19,20 @@ export interface WaitingSchedule {
 	readonly sinceMs: number;
 }
 
+type AnsweredStart = Pick<FailedStart, "authority" | "operationId" | "lastSequence" | "login">;
+
+/** A later attempt, even with the same account, can fail again. */
+export function startLoginAnswered(start: FailedStart, answered?: AnsweredStart): boolean {
+	return !!start.login && !!answered && start.operationId === answered.operationId &&
+		start.lastSequence === answered.lastSequence && start.login.provider === answered.login?.provider &&
+		start.login.referenceId === answered.login.referenceId &&
+		sameDureBackendRouteAuthority(start.authority, answered.authority);
+}
+
 interface FailedStartState {
 	readonly starts: ReadonlyMap<string, FailedStart>;
 	/** A successful sign-in answers these receipts, even if the feed repeats them. */
-	readonly answered: ReadonlyMap<string, Pick<FailedStart, "authority" | "operationId" | "lastSequence">>;
+	readonly answered: ReadonlyMap<string, AnsweredStart>;
 	/** Rows whose start waits for the person's answer about its folder. */
 	readonly waits: ReadonlyMap<string, StartingAgent>;
 	/** By the agent the waiting run would start. */
@@ -106,17 +116,22 @@ export const useFailedStarts = create<FailedStartState>()((set, get) => {
 				return { starts: next, waits, confirming: !start && confirming === key ? null : confirming };
 			}),
 		ask: (confirming) => set({ confirming }),
-		signedIn: ({ login, authority }) => {
+		signedIn: (signed) => {
+			const { login, authority } = signed;
 			if (!login) return;
 			set((state) => {
 				const starts = new Map(state.starts);
 				const answered = new Map(state.answered);
 				let { confirming } = state;
 				for (const [key, start] of starts) {
-					if (!start.unlisted || start.login?.provider !== login.provider ||
-						start.login.referenceId !== login.referenceId || !sameDureBackendRouteAuthority(start.authority, authority))
-						continue;
-					answered.set(key, { authority, operationId: start.operationId, lastSequence: start.lastSequence });
+					// A child with no conversation waits only for that account. A
+					// saved message must keep its own explicit retry and remove actions.
+					if (start.unlisted) {
+						if (start.login?.provider !== login.provider || start.login.referenceId !== login.referenceId ||
+							!sameDureBackendRouteAuthority(start.authority, authority)) continue;
+					} else if (!startLoginAnswered(start, signed)) continue;
+					answered.set(key, { authority, login, operationId: start.operationId, lastSequence: start.lastSequence });
+					if (!start.unlisted) continue;
 					starts.delete(key);
 					if (confirming === key) confirming = null;
 				}
