@@ -1751,6 +1751,7 @@ mod tests {
             provider_id: "claude".into(),
             name: name.map(str::to_string),
             rest: None,
+            ended: false,
         }
     }
 

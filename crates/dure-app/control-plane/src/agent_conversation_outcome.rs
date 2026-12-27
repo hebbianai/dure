@@ -620,6 +620,96 @@ fn starts_or_ends_turn(body: &AgentTimelineItemBodyV1) -> bool {
     }
 }
 
+/// How much of a conversation [`cloud_turn_unconfirmed`] reads: as much as
+/// the desktop reads for the same question (`agentChatSessionRuntime.ts`).
+pub(crate) const CLOUD_TURN_ROWS: usize = 32;
+
+/// Whether Dure doesn't know how the last turn of the conversation's Agent
+/// ended, which `in_cloud` says runs in a cloud: its client can be gone while
+/// that turn still runs there. The desktop keeps an ended Agent's row by the
+/// same rule (`observedCloudTurnUnconfirmed` in
+/// `src/lib/agents/chat/observedRuntimeFacts.ts`), held with this one to
+/// `testdata/cloud-turn-unconfirmed-v1.json`.
+pub(crate) fn cloud_turn_unconfirmed(page: &AgentTimelinePageV1, in_cloud: bool) -> bool {
+    (in_cloud && (page.active_turn.is_some() || remote_turn_unconfirmed(page)))
+        || last_turn_lost_contact(page)
+}
+
+/// Whether contact with the cloud was lost in the last turn. The session a
+/// loss makes ready again, and Dure's waiting question for the answer, leave
+/// it so; a turn or a message after it settles it.
+fn last_turn_lost_contact(page: &AgentTimelinePageV1) -> bool {
+    page.rows
+        .iter()
+        .rev()
+        .find_map(|AgentTimelineRowV1 { item, .. }| {
+            let lost = item.codex_cloud_client_exit(&page.binding.provider_id);
+            (lost.is_some() || starts_or_ends_turn(&item.body)).then_some(lost.is_some())
+        })
+        .unwrap_or(false)
+}
+
+/// Whether the remote CLI of an Antigravity cloud left the status of its
+/// newest turn, which runs no more, unknown: only that turn's own evidence
+/// counts (`remoteCloudSession` in `cli/lib/contracts/remote-cloud.mjs`).
+fn remote_turn_unconfirmed(page: &AgentTimelinePageV1) -> bool {
+    use AgentTimelineItemBodyV1::{Lifecycle, Message, ProviderEvidence};
+    if page.binding.provider_id.as_str() != "antigravity" {
+        return false;
+    }
+    let turn = page
+        .rows
+        .iter()
+        .rev()
+        .find_map(|row| row.item.turn_id.as_ref());
+    let bodies = || {
+        page.rows
+            .iter()
+            .rev()
+            .filter(|row| turn.is_some() && row.item.turn_id.as_ref() == turn)
+            .map(|row| &row.item.body)
+    };
+    let evidence = bodies().find_map(|body| match body {
+        ProviderEvidence {
+            namespace,
+            kind,
+            value,
+        } if namespace == "antigravity" && kind == "cloud_delivery" => Some(value),
+        _ => None,
+    });
+    let Some(evidence) = evidence else {
+        return true;
+    };
+    if matches!(
+        evidence["delivery"].as_str(),
+        Some("blocked" | "waiting_owner")
+    ) {
+        return false;
+    }
+    let ended = bodies().find_map(|body| match body {
+        Lifecycle { state, .. } => Some(state),
+        _ => None,
+    });
+    let answered = || {
+        bodies()
+            .find_map(|body| match body {
+                Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some(!markdown.trim().is_empty()),
+                _ => None,
+            })
+            .unwrap_or(false)
+    };
+    let known = page.binding.provider_conversation_ref.is_some()
+        && match ended {
+            Some(AgentTimelineLifecycleStateV1::TurnCompleted) => answered(),
+            Some(AgentTimelineLifecycleStateV1::TurnCanceled) => true,
+            _ => false,
+        };
+    !known
+}
+
 /// The newest `limit` rows of the binding's conversation, or `None` when the
 /// conversation no longer belongs to this exact binding.
 pub(crate) async fn read_tail(
@@ -813,6 +903,58 @@ mod tests {
                 created_at_ms: 40,
             },
         }
+    }
+
+    /// Held with the desktop's `observedCloudTurnUnconfirmed` to one list of
+    /// cases, so the phone and the desktop keep the same rows (#4607).
+    #[test]
+    fn an_unconfirmed_cloud_turn_reads_as_on_the_desktop() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vectors {
+            schema_version: u8,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            case: String,
+            cloud: bool,
+            provider_id: ProviderIdV1,
+            provider_conversation_ref: Option<String>,
+            active_turn: Option<AgentTimelineActiveTurnV1>,
+            rows: Vec<Row>,
+            unconfirmed: bool,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Row {
+            turn_id: Option<AgentTurnIdV1>,
+            client_message_id: Option<AgentClientMessageIdV1>,
+            body: AgentTimelineItemBodyV1,
+        }
+        let vectors: Vectors = serde_json::from_str(include_str!(
+            "../../testdata/cloud-turn-unconfirmed-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(vectors.schema_version, 1);
+        let differ: Vec<_> = vectors
+            .cases
+            .into_iter()
+            .filter_map(|case| {
+                let bodies = case.rows.iter().map(|row| row.body.clone()).collect();
+                let mut page = page(bodies);
+                page.binding.provider_id = case.provider_id;
+                page.binding.provider_conversation_ref = case.provider_conversation_ref;
+                page.active_turn = case.active_turn;
+                for (row, given) in page.rows.iter_mut().zip(case.rows) {
+                    row.item.turn_id = given.turn_id;
+                    row.item.client_message_id = given.client_message_id;
+                }
+                (cloud_turn_unconfirmed(&page, case.cloud) != case.unconfirmed).then_some(case.case)
+            })
+            .collect();
+        assert_eq!(differ, Vec::<String>::new());
     }
 
     #[test]

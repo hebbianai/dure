@@ -6,7 +6,7 @@
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
-import { fullAccountWindow, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
 import {
@@ -14,6 +14,7 @@ import {
 	accountLoginUsage,
 	accountUsageCheck,
 } from "@/lib/usage/accountUsageSnapshots";
+import { modelGroups } from "@/lib/usage/quotaGroup";
 import type {
 	RegisteredLoginReading,
 	RegisteredLoginUsage,
@@ -56,30 +57,18 @@ function loginReading(
 ): AccountReading {
 	if (!usage) return UNREAD;
 	const nowMs = nowSec * 1000;
-	// A full window over every model stops the account, whatever its model.
+	const groups = modelGroups(usage, model, nowMs);
+	// A full window over every model stops the account, whatever its model,
+	// and so does a full quota group while no other group is known to have room.
 	const limit =
 		fullAccountWindow(usage, null, nowMs) ?? fullAccountWindow(usage, model, nowMs);
-	const groups = (usage.groupWindows ?? []).filter(
-		// A window that reset since the reading says nothing now.
-		({ resetsAtMs }) => resetsAtMs == null || resetsAtMs > nowMs,
-	);
-	const quotaGroups = [
-		...new Set([...(usage.quotaGroups ?? []), ...(usage.groupWindows ?? []).map((window) => window.group)]),
-	];
-	const group = quotaGroupForModel(model, quotaGroups);
-	// The account's room for this model is its group's fullest window.
-	const groupUsed = groups
-		.filter((window) => window.group === group)
-		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
-	const full = new Set(groups.filter((window) => window.usedPercent >= 100).map((window) => window.group));
-	// A full quota group is only its models' limit where another group is
-	// known to have room.
 	const limitedModel =
-		limit?.scope !== undefined &&
-		full.has(limit.scope) &&
-		groups.every((window) => full.has(window.group))
-			? undefined
-			: limit?.scope;
+		limit?.scope === groups?.own && groups?.withRoom.length === 0 ? undefined : limit?.scope;
+	// The account's room for this model is its group's fullest window. One that
+	// reset since the reading says nothing now.
+	const groupUsed = (usage.groupWindows ?? [])
+		.filter(({ group, resetsAtMs }) => group === groups?.own && (resetsAtMs == null || resetsAtMs > nowMs))
+		.reduce<number | null>((used, window) => Math.max(used ?? 0, window.usedPercent), null);
 	const modelWindows = usage.modelWeekly?.map((window) => window.model) ?? [];
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
@@ -98,7 +87,7 @@ function loginReading(
 			},
 		}),
 		...(modelWindows.length > 0 && { modelWindows }),
-		...(quotaGroups.length > 0 && { quotaGroups }),
+		...(groups && { groups }),
 	};
 }
 

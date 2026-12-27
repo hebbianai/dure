@@ -6,7 +6,8 @@ import { FileDropArea } from "@/components/files/FileDropArea";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { WorkStoppedAgent } from "@/components/work/WorkStoppedAgent";
 import { WorkConversationAway } from "@/components/work/WorkConversationWait";
-import { AgentContinuesLine, AgentWaitBar } from "@/components/team/TeamAgentNow";
+import { AgentContinuesLine } from "@/components/team/AgentContinuesLine";
+import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
@@ -82,7 +83,7 @@ export function WorkWriteFirst({
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
 			{waits && agent && agentBackendProfileId(agent) === profile && now.display === "error" ? <WorkStoppedAgent agent={agent}>{waits}</WorkStoppedAgent> : waits}
-			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} />}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} fault={now.fault} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}

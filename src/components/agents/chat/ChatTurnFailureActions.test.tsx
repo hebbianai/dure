@@ -10,7 +10,7 @@ import {
 	TurnFailureDetailLine,
 	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
-import { useGoOn } from "@/components/work/WorkStoppedAgent";
+import { useGoOn } from "@/components/agents/chat/useGoOn";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -642,7 +642,7 @@ describe("a failed turn's actions", () => {
 		expect(button(t("agents.chat.recovery.goOn"))).toBeTruthy();
 		const agent = { id: value.draftIdentity.agentId } as Agent;
 		const work = renderHook(() => useGoOn(agent, value.page!.latestFailure!.itemId));
-		act(() => work.result.current!.run());
+		act(() => void work.result.current!.run());
 		expect(mocks.writeFirst).toHaveBeenCalledOnce();
 		expect(button(t("agents.chat.recovery.goOn"))).toBeNull();
 	});
