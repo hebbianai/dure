@@ -154,14 +154,20 @@ impl Local {
 /// Removes the folders that routes of a process which ended first left, and
 /// returns how many. This app's own go with it ([`hmux_ssh_transport::end_routes`]).
 pub(crate) fn remove_left_route_folders() -> usize {
-    let folders = hmux_ssh_transport::RouteFolders::of_this_account();
-    let files: Vec<&str> = folders.files.iter().map(String::as_str).collect();
-    dure_private_files::LeftFolders {
-        prefix: folders.prefix,
-        files: &files,
-        unchanged_for: folders.needed_for,
+    // Dure follows no route through a jump host on Windows, so none is left.
+    #[cfg(windows)]
+    return 0;
+    #[cfg(unix)]
+    {
+        let folders = hmux_ssh_transport::RouteFolders::of_this_account();
+        let files: Vec<&str> = folders.files.iter().map(String::as_str).collect();
+        dure_private_files::LeftFolders {
+            prefix: folders.prefix,
+            files: &files,
+            unchanged_for: folders.needed_for,
+        }
+        .remove_from(&folders.parent)
     }
-    .remove_from(&folders.parent)
 }
 
 /// The Host an alias is looked up for, as it is saved.

@@ -2720,7 +2720,9 @@ pub fn run() {
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
-            // Nor the routes of its connections through jump hosts.
+            // Nor the routes of its connections through jump hosts, which Dure
+            // does not follow on Windows.
+            #[cfg(unix)]
             hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]

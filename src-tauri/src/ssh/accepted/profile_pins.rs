@@ -45,8 +45,7 @@ static ON_LOST: OnceLock<TellLost> = OnceLock::new();
 
 /// Calls `tell` with the app root and the profiles each time a take-out
 /// takes a key from them. The app's backend transport ends its own links
-/// to them there (`dure_backend_transport`); the Windows app has none.
-#[cfg(any(test, not(windows)))]
+/// to them there (`dure_backend_transport`).
 pub(crate) fn tell_lost_to(tell: impl Fn(&Path, &[String]) + Send + Sync + 'static) {
     let _ = ON_LOST.set(Box::new(tell));
 }
@@ -181,7 +180,6 @@ pub(super) fn pinned(root: &Path) -> Vec<(String, BTreeSet<String>)> {
 /// whether it changed. Where the copy it replaced pinned a key `copy` does
 /// not, the app's links to the profile end, as after a take-out. A copy an
 /// older CLI replaces meanwhile is read again.
-#[cfg(any(test, not(windows)))]
 pub(super) fn pin(root: &Path, profile: &str, copy: &[u8]) -> Result<bool, String> {
     if !plain(profile) {
         return Err(format!(

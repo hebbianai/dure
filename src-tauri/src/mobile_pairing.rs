@@ -34,6 +34,7 @@ use nix::ifaddrs::{getifaddrs, InterfaceAddress};
 use nix::net::if_::InterfaceFlags;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::net::Ipv4Addr;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};

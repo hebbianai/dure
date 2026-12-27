@@ -13,6 +13,7 @@ use dure_provider_profile::transcript::{claude_project_key, codex_turn, safe_id,
 use message_title::last_message_title_from_windows;
 use serde::{Deserialize, Serialize};
 
+#[cfg(unix)]
 use crate::login_shell::resolve_login_shell;
 use crate::shell_words;
 
