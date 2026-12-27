@@ -2498,5 +2498,7 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
 -- step 102 -> 103 (oldest reader 53, oldest writer 53)
 
 -- step 103 -> 104 (oldest reader 53, oldest writer 53)
+
+-- step 104 -> 105 (oldest reader 53, oldest writer 53)
 CREATE INDEX IF NOT EXISTS pull_request_events_url_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'));
 CREATE INDEX IF NOT EXISTS pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'));

@@ -4172,19 +4172,35 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             103 => {
-                // Older backends reject pr.closed and pr.reopened when reading
-                // event_json. Gate them before they can open the store (#1290).
+                // A close keeps why its stop kept the source (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
                 migrate_schema(
                     pool,
                     &mut backup,
                     metadata.migration,
                     103,
                     104,
+                    &[],
+                    "migrate_v103_to_v104",
+                )
+                .await?;
+            }
+            104 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    104,
+                    105,
                     &[
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
                         crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
                     ],
-                    "migrate_v103_to_v104",
+                    "migrate_v104_to_v105",
                 )
                 .await?;
             }

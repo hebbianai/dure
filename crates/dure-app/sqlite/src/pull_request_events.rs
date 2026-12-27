@@ -559,14 +559,14 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&store.pool).await.unwrap();
         }
-        sqlx::query("UPDATE store_metadata SET schema_version = 103")
+        sqlx::query("UPDATE store_metadata SET schema_version = 104")
             .execute(&store.pool)
             .await
             .unwrap();
         store.close().await;
 
         let migrated = SqliteDomainStore::open(&path).await.unwrap();
-        assert!(migrated.schema_info().schema_version > 103);
+        assert!(migrated.schema_info().schema_version > 104);
         let records = migrated
             .pull_request_events_of_runs(&[run("spawn-1")])
             .await

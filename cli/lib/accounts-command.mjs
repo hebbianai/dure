@@ -4,6 +4,7 @@ import { loginCodex } from "./accounts-login.mjs";
 import { forgetAccount, forgetGuidance } from "./accounts-forget.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, requestRegistration, signInGuidance, terminalCodeReader } from "./accounts-sign-in.mjs";
+import { showUsage, usageGuidance } from "./accounts-usage.mjs";
 import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -16,12 +17,13 @@ const HELP_ARGUMENTS = new Set(["help", "--help", "-h"]);
 // A catalog entry's configEnv is what gives its provider separate accounts.
 const ACCOUNT_PROVIDERS = Object.keys(PROVIDERS).filter((providerId) => PROVIDERS[providerId].configEnv);
 
-export const ACCOUNTS_HELP = `dure accounts — sign in, list, register, forget and remove provider logins on a backend host
+export const ACCOUNTS_HELP = `dure accounts — manage provider logins and show their usage on a backend host
 
   dure accounts login codex [--device-auth]
   dure accounts add PROVIDER [--name NAME] [--backend ID] [--json]
   dure accounts add PROVIDER --sign-in SIGN_IN --code CODE [--backend ID] [--json]
   dure accounts list [PROVIDER] [--backend ID] [--json]
+  dure accounts usage [PROVIDER] [--account ID] [--hours N] [--backend ID] [--json]
   dure accounts register PROVIDER --dir NAME [--backend ID] [--json]
   dure accounts forget PROVIDER --account ID [--backend ID] [--json]
   dure accounts remove PROVIDER --account ID [--backend ID] [--json]
@@ -60,6 +62,21 @@ Without PROVIDER it lists every provider that has accounts: ${ACCOUNT_PROVIDERS.
 list --json returns providers, each {providerId, policy, loginsObserved,
 registeredAccounts}, with registeredAccounts as in dure recovery get --json;
 loginsObserved is false when the backend predates sign-in and usage checks.
+
+When available, agents lists each current agent as {agentId, name}.
+
+usage counts calls and tokens in Claude and Codex logs on this backend for
+the last 24 hours, or --hours 1 to 720. It groups agents by login, busiest
+first by total tokens. Input excludes cached reads. --json also includes
+cache writes when reported, exact counts and the first and last call times.
+Calls from a conversation left with /clear and calls by a removed agent
+show as "Unknown agent". With --account, calls with an unknown login are
+left out and counted separately in unknownAccountCalls. Use --account
+default for the provider's own login. The CLI continues an unfinished scan
+for up to about 30 seconds. In --json, resumable means another request
+can continue the scan. If it cannot resume, try a shorter span with
+--hours N. The longest span that fits depends on how much was logged.
+Deleted logs and work on other computers are not counted.
 
 register adds a login already signed in on the backend host, for a backend
 that predates add or a provider add does not sign in. Sign in there first,
@@ -193,6 +210,17 @@ const ACTIONS = {
   list: {
     options: ["--backend"], providerRequired: false, fields: () => ({}), run: listAccounts,
     failure: (_, backendId) => `Could not list accounts${backendId ? ` on backend ${backendId}` : ""}`,
+  },
+  usage: {
+    options: ["--account", "--hours", "--backend"], providerRequired: false, run: showUsage,
+    fields: (providerId, options) => {
+      const hours = options["--hours"] ?? "24";
+      if ((providerId && !["claude", "codex"].includes(providerId)) ||
+          !/^[1-9]\d{0,2}$/u.test(hours) || Number(hours) > 720) throw new Error(ACCOUNTS_HELP);
+      return { hours: Number(hours), ...(options["--account"] !== undefined && accountField(providerId, options)) };
+    },
+    failure: () => "Could not read usage by agent",
+    guidance: usageGuidance,
   },
   register: {
     options: ["--dir", "--backend"], providerRequired: true, run: registerAccount,

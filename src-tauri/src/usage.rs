@@ -1,11 +1,13 @@
 use std::{
     collections::BTreeMap,
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
 
+use dure_provider_profile::usage_scan::{
+    codex_conversation_id_of, codex_last, parse_claude_records_from,
+};
 use serde::Serialize;
 
 pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
@@ -167,10 +169,6 @@ impl From<ProviderStats> for ProviderUsage {
     }
 }
 
-fn u64_at(v: &serde_json::Value, key: &str) -> u64 {
-    v.get(key).and_then(|x| x.as_u64()).unwrap_or(0)
-}
-
 /// ISO 타임스탬프의 날짜 부분 "YYYY-MM-DD" (앞 10글자).
 fn date_of(ts: &str) -> String {
     ts.chars().take(10).collect()
@@ -179,30 +177,6 @@ fn date_of(ts: &str) -> String {
 /// daily 맵을 날짜순 Vec로.
 fn daily_vec(map: BTreeMap<String, u64>) -> Vec<DayTokens> {
     map.into_iter().map(|(date, total)| DayTokens { date, total }).collect()
-}
-
-/// 파일의 `from` 바이트 이후 usage 레코드와, 마지막 완결 줄 다음 오프셋.
-/// 창 필터를 여기서 걸면 캐시가 창에 종속돼 기간을 바꿀 때마다 무효가 된다.
-fn parse_claude_records_from(path: &Path, from: u64) -> (Vec<ClaudeRecord>, u64) {
-    let mut out = Vec::new();
-    let consumed = usage_cache::for_each_marked_line_from(path, from, "\"usage\"", |line| {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return };
-        let ts = v.get("timestamp").and_then(|t| t.as_str()).unwrap_or("");
-        if ts.is_empty() {
-            return;
-        }
-        let Some(msg) = v.get("message") else { return };
-        let Some(u) = msg.get("usage") else { return };
-        out.push(ClaudeRecord {
-            id: msg.get("id").and_then(|i| i.as_str()).map(String::from),
-            input: u64_at(u, "input_tokens"),
-            output: u64_at(u, "output_tokens"),
-            cache_read: u64_at(u, "cache_read_input_tokens"),
-            cache_write: u64_at(u, "cache_creation_input_tokens"),
-            ts: ts.to_string(),
-        });
-    });
-    (out, consumed)
 }
 
 fn observe_scan_plan(
@@ -433,10 +407,7 @@ struct CodexAccumulator {
 impl CodexAccumulator {
     /// payload/info를 가진 token_count 라인 하나를 흡수한다.
     fn absorb(&mut self, v: &serde_json::Value, ts: &str) {
-        if let Some(last) = v.pointer("/payload/info/last_token_usage") {
-            let i = u64_at(last, "input_tokens");
-            let o = u64_at(last, "output_tokens");
-            let cr = u64_at(last, "cached_input_tokens").min(i);
+        if let Some((i, o, cr)) = codex_last(v) {
             self.stats.input += i;
             self.stats.output += o;
             self.stats.cache_read += cr;
@@ -519,47 +490,6 @@ impl CodexAccumulator {
 enum CodexScope {
     Credential(Option<String>),
     Unattributed,
-}
-
-/// Codex 세션 파일의 conversation id. session_meta의 payload.session_id가
-/// 1순위 — 파일명 규칙(rollout-<ISO>-<uuid>.jsonl)은 codex 내부 구현이라
-/// 폴백으로만 쓴다.
-fn codex_conversation_id(content: &str, path: &Path) -> Option<String> {
-    for line in content.lines().take(4) {
-        if !line.contains("session_meta") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if let Some(id) = v.pointer("/payload/session_id").and_then(|x| x.as_str()) {
-            return Some(id.to_string());
-        }
-    }
-    let stem = path.file_stem()?.to_str()?;
-    let rest = stem.strip_prefix("rollout-")?;
-    let parts: Vec<&str> = rest.split('-').collect();
-    if parts.len() < 5 {
-        return None;
-    }
-    let uuid = parts[parts.len() - 5..].join("-");
-    (uuid.len() == 36).then_some(uuid)
-}
-
-/// 파일 앞부분만 읽어 conversation id를 뽑는다. session_meta는 첫 몇 줄에
-/// 있으므로 파일 전체를 문자열로 올릴 이유가 없다 — 수백 MB짜리 세션 로그가
-/// 있어서 그 차이가 크다.
-fn codex_conversation_id_of(path: &Path) -> Option<String> {
-    use std::io::{BufRead, BufReader};
-    let head = fs::File::open(path)
-        .map(|f| {
-            BufReader::new(f)
-                .lines()
-                .take(4)
-                .map_while(Result::ok)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    codex_conversation_id(&head, path)
 }
 
 /// Codex: ~/.codex/sessions/**/*.jsonl — token_count 이벤트의
@@ -655,10 +585,7 @@ fn parse_codex_file_from(
             return;
         }
         let date = date_of(ts);
-        if let Some(last) = v.pointer("/payload/info/last_token_usage") {
-            let i = u64_at(last, "input_tokens");
-            let o = u64_at(last, "output_tokens");
-            let cr = u64_at(last, "cached_input_tokens").min(i);
+        if let Some((i, o, cr)) = codex_last(&v) {
             totals.days.entry(date.clone()).or_default().absorb(i, o, cr);
             if ts >= recent_floor {
                 totals.absorb_recent(ts, i, o, cr);
@@ -1807,26 +1734,6 @@ mod tests {
         assert_eq!(spark.limit_name.as_deref(), Some("GPT-5.3-Codex-Spark"));
         assert_eq!(spark.used_percent, Some(77.0));
         assert_eq!(spark.used_percent_weekly, Some(81.0));
-    }
-
-    #[test]
-    fn codex_conversation_id_prefers_session_meta_over_file_name() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = rollout(temp.path(), "019fa9ad-38dd-7263-9554-7faf5ca228c1", &[]);
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            codex_conversation_id(&content, &path).as_deref(),
-            Some("019fa9ad-38dd-7263-9554-7faf5ca228c1"),
-        );
-    }
-
-    #[test]
-    fn codex_conversation_id_falls_back_to_rollout_file_name() {
-        let path = Path::new("/x/rollout-2026-07-29T02-02-09-019fa9ad-38dd-7263-9554-7faf5ca228c1.jsonl");
-        assert_eq!(
-            codex_conversation_id("{}\n", path).as_deref(),
-            Some("019fa9ad-38dd-7263-9554-7faf5ca228c1"),
-        );
     }
 
     /// 저널 바인딩이 있는 세션만 그 credential로 간다. 바인딩 없는 세션은
