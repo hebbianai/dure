@@ -53,7 +53,7 @@ if (scene.startsWith("cloud_question_") || scene === "cloud_allowed") {
 		if (command === "cloud_push_grants")
 			return ["sample/repo", "sample/another-repository-with-a-long-name"].map((repository) => ({
 				repository,
-				seenBy: "public",
+				seenBy: repository === "sample/repo" ? "public" : "internal",
 				atMs: 1_798_300_000_000,
 			}));
 		const answer = await original(command, args);

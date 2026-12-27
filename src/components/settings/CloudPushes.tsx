@@ -59,9 +59,12 @@ function CloudPush({ grant: { repository, seenBy, atMs } }: { grant: CloudPushGr
 	};
 	const allowed =
 		allowedAtMs !== null &&
-		t("settings.cloudPush.on", {
-			date: formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, allowedAtMs),
-		});
+		[
+			t("settings.cloudPush.on", {
+				date: formatMoment("dateTime", { dateStyle: "medium", timeStyle: "short" }, allowedAtMs),
+			}),
+			...(seenBy === "internal" ? [t("settings.cloudPush.companyOnly")] : []),
+		].join(" · ");
 	return (
 		<SettingRow
 			title={repository}

@@ -350,6 +350,7 @@ export const settings: Record<string, string> = {
 	"settings.cloudPush.title": "Codex Cloud의 변경 사항을 GitHub 브랜치로 가져오기",
 	"settings.cloudPush.desc": "다른 사람도 볼 수 있는 저장소입니다. Dure가 매번 묻지 않고, 클라우드의 새 Codex 에이전트에게 변경 사항을 별도 브랜치에 푸시하도록 요청합니다. 꺼도 이미 푸시하도록 요청받은 에이전트는 그만하라고 말할 때까지 계속 푸시합니다.",
 	"settings.cloudPush.on": "{date}에 허용함",
+	"settings.cloudPush.companyOnly": "회사 안에만 공개된 동안만",
 	"settings.cloudPush.failed": "변경하지 못했습니다. {error}",
 	"settings.terminal.section.agentResponses": "에이전트 응답",
 	"settings.terminal.finalResponseOnly.title": "마지막 응답만 보기",

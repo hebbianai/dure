@@ -347,6 +347,7 @@ export const settings: Record<string, string> = {
 	"settings.cloudPush.title": "Récupérer les modifications de Codex Cloud via une branche GitHub",
 	"settings.cloudPush.desc": "D'autres personnes peuvent voir ces dépôts. Dure demande aux nouveaux agents Codex dans le cloud de pousser leurs modifications vers une branche dédiée, sans vous le demander à chaque fois. Les agents qui ont déjà reçu cette demande continuent de pousser jusqu'à ce que vous leur disiez d'arrêter.",
 	"settings.cloudPush.on": "Autorisé le {date}",
+	"settings.cloudPush.companyOnly": "Uniquement tant qu'il n'est ouvert qu'à votre entreprise",
 	"settings.cloudPush.failed": "Dure n'a pas pu modifier ce réglage. {error}",
 	"settings.terminal.section.agentResponses": "Réponses de l’agent",
 	"settings.terminal.finalResponseOnly.title": "Afficher uniquement la réponse finale",

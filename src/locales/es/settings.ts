@@ -347,6 +347,7 @@ export const settings: Record<string, string> = {
 	"settings.cloudPush.title": "Traer los cambios de Codex Cloud mediante una rama de GitHub",
 	"settings.cloudPush.desc": "Otras personas pueden ver estos repositorios. Dure pide a los nuevos agentes de Codex en la nube que suban sus cambios a una rama propia sin preguntarte cada vez. Los agentes a los que ya se les pidió seguirán subiendo cambios hasta que les digas que paren.",
 	"settings.cloudPush.on": "Permitido el {date}",
+	"settings.cloudPush.companyOnly": "Solo mientras esté abierto únicamente a tu empresa",
 	"settings.cloudPush.failed": "Dure no pudo cambiarlo. {error}",
 	"settings.terminal.section.agentResponses": "Respuestas del agente",
 	"settings.terminal.finalResponseOnly.title": "Mostrar solo la respuesta final",

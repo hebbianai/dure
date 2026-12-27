@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CloudPushes } from "@/components/settings/CloudPushes";
+import { t } from "@/lib/i18n";
 
 const ipc = vi.hoisted(() => ({
 	grants: vi.fn(async (): Promise<unknown[]> => []),
@@ -46,6 +47,8 @@ it("turns one repository off and on again, and stays as it was when that fails",
 	const toggle = await screen.findByRole("switch", { name: /sample\/repo/ });
 	const press = () => act(async () => void fireEvent.click(toggle));
 	expect(toggle.getAttribute("aria-checked")).toBe("true");
+	// The yes for a company's own ends once others may see it.
+	expect(screen.getAllByText(new RegExp(t("settings.cloudPush.companyOnly")))).toHaveLength(1);
 	ipc.takeBack.mockRejectedValueOnce(new Error("Disk full"));
 	await press();
 	expect(ipc.toast).toHaveBeenCalledWith(expect.stringContaining("Disk full"));
