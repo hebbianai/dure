@@ -28,9 +28,7 @@ use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::first_prompt::FirstPrompt;
-use crate::hmux_session_inspection::{
-    AgentRuntimeAttention, AgentRuntimeState, HmuxSessionInspection,
-};
+use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::interaction_wake::work;
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
@@ -326,20 +324,12 @@ async fn has(
         InboxHas::Written(receipts) => receipts,
     };
     let inputs = match last_terminal(state, agent).await {
-        Some((selection, authority, runs)) => {
-            let host = if runs {
-                inspect_terminal(state, &selection, &authority)
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            recorded_inputs(state, &selection, &authority, host.as_ref()).await
-        }
+        Some((selection, authority)) => recorded_inputs(state, &selection, &authority).await,
         None => None,
     };
-    Ok(program_has(opened, delivery, &receipts, inputs.as_deref()).await)
+    // The list asks only for messages after the last answer. The record alone
+    // decides those, so no row waits for a Host.
+    Ok(program_has(opened, delivery, &receipts, inputs.as_deref(), false).await)
 }
 
 /// Whether an agent has a message, by its inbox.
@@ -402,72 +392,57 @@ fn inbox_has(
 
 /// Whether a program with a queue of its own took one of the `receipts`
 /// written to it: its conversation records the input or, where the record
-/// can't tell, the agent answered since.
+/// can't tell, the agent answered since. The terminal can be `elsewhere`, in
+/// another conversation now, whose inputs this record doesn't have.
 async fn program_has(
     opened: &Opened,
     delivery: &Delivery,
     receipts: &[String],
     inputs: Option<&AntigravityWorkInputs>,
+    elsewhere: bool,
 ) -> bool {
     let mut unknown = false;
     for receipt in receipts {
         let reference = crate::interaction_wake::wake_reference(receipt);
         match inputs.and_then(|inputs| inputs.recorded(reference, delivery.created_at_ms)) {
             Some(true) => return true,
-            Some(false) => {}
-            None => unknown = true,
+            Some(false) if !elsewhere => {}
+            _ => unknown = true,
         }
     }
     unknown && work::answered(opened, &delivery.conversation, delivery.seq).await
 }
 
-/// What the program of a terminal agent recorded as input, unless its Host
-/// says that it runs another conversation now.
+/// What the program of a terminal agent recorded as input.
 async fn recorded_inputs(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
-    host: Option<&HmuxSessionInspection>,
 ) -> Option<Arc<AntigravityWorkInputs>> {
     let conversation = authority.binding.provider_conversation_id.as_deref()?;
-    let same = host
-        .and_then(|host| host.provider_conversation_identity.as_ref())
-        .is_none_or(|identity| identity.conversation_id == conversation);
-    if !same {
-        return None;
-    }
     work::inputs(state, selection, conversation).await
 }
 
-/// The terminal an agent runs in, or ran in until it was closed or rests,
-/// and whether it runs.
+/// The terminal an agent runs in, or ran in until it was closed or rests.
 async fn last_terminal(
     state: &ServiceState,
     agent: &AgentIdV1,
-) -> Option<(
-    AgentRuntimeSelectionV1,
-    AgentCheckpointBindingAuthorityV1,
-    bool,
-)> {
-    let (selection, authority, runs) = match read_unwaited(state, agent).await.ok()?.0 {
+) -> Option<(AgentRuntimeSelectionV1, AgentCheckpointBindingAuthorityV1)> {
+    let (selection, authority) = match read_unwaited(state, agent).await.ok()?.0 {
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
-        } => (*selection, *authority, true),
+        } => (*selection, *authority),
         AgentRuntimeObservedV1::Closed { close, .. } => {
-            (close.intent.source, close.intent.source_authority, false)
+            (close.intent.source, close.intent.source_authority)
         }
-        AgentRuntimeObservedV1::Transitioning { transition, .. } => (
-            transition.intent.source,
-            transition.intent.source_authority,
-            false,
-        ),
+        AgentRuntimeObservedV1::Transitioning { transition, .. } => {
+            (transition.intent.source, transition.intent.source_authority)
+        }
         AgentRuntimeObservedV1::Unmanaged => return None,
     };
     match authority {
-        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-            Some((selection, authority, runs))
-        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => Some((selection, authority)),
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
     }
 }
@@ -610,14 +585,14 @@ async fn waiting<'a>(
             }
             // Unobserved Work receipts still wait in the inbox across
             // the gap before a resume.
-            if let Some((selection, authority, _)) = last_terminal(state, &agent).await
+            if let Some((selection, authority)) = last_terminal(state, &agent).await
                 && work::queues(&selection.provider_id)
             {
-                let inputs = recorded_inputs(state, &selection, &authority, None).await;
+                let inputs = recorded_inputs(state, &selection, &authority).await;
                 for delivery in ordinary {
                     if let Some((reason, receipts)) =
                         inbox_wait(state, opened, delivery, event, true).await
-                        && !program_has(opened, delivery, &receipts, inputs.as_deref()).await
+                        && !program_has(opened, delivery, &receipts, inputs.as_deref(), false).await
                     {
                         waits.push((delivery, reason));
                     }
@@ -648,9 +623,16 @@ async fn waiting<'a>(
         .ok()
         .flatten();
     if !pending.is_empty() {
-        let inputs = recorded_inputs(state, &selection, &authority, host.as_ref()).await;
+        let inputs = recorded_inputs(state, &selection, &authority).await;
+        let elsewhere = host
+            .as_ref()
+            .and_then(|host| host.provider_conversation_identity.as_ref())
+            .is_some_and(|identity| {
+                authority.binding.provider_conversation_id.as_deref()
+                    != Some(identity.conversation_id.as_str())
+            });
         for (delivery, receipts) in pending {
-            if program_has(opened, delivery, &receipts, inputs.as_deref()).await {
+            if program_has(opened, delivery, &receipts, inputs.as_deref(), elsewhere).await {
                 waits.retain(|(item, _)| item.id != delivery.id);
             }
         }
