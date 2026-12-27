@@ -66,7 +66,9 @@ export type TurnFailureRecovery =
 	/** Publish an environment on Codex's own page. */
 	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
-	| "retry";
+	| "retry"
+	/** Tell the agent to go on from where it stopped (#4550). */
+	| "go_on";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
  * provider's own words beneath it, and the recoveries it justifies. */

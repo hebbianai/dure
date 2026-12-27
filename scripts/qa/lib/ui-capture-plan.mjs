@@ -30,7 +30,7 @@ const backendCommands = {
 
 const launchAccount = {
   page: "scripts/qa/first-start.fixture.html",
-  scenes: ["account-switched", "account-picked", "account-full",
+  scenes: ["account-first", "account-first-ko", "account-switched", "account-picked", "account-full",
     "account-default-switched", "account-default-picked", "account-cloud"],
 };
 
@@ -66,7 +66,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "launch-account": {
     ...launchAccount,
     viewport: { width: 1100, height: 660 },
-    about: "The first message on another login, a picked login or a login with no alternative",
+    about: "The first message on the login used first, on another login at a limit, on a picked login or on a login with no alternative",
   },
   "launch-account-narrow": {
     ...launchAccount,

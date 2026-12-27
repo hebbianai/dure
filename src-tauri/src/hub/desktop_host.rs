@@ -9,22 +9,22 @@
 //! app's backend transport.
 
 use crate::dure_backend_transport::Wanted;
+use crate::ssh::route::ConfigError;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::host::{GatewayError, ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::RemoteHost;
+use dure_phone_hub::own_boxes::Unreached;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::remote_rows::RemoteRows;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
-use hmux_ssh_transport::{
-    CatalogError, SshExecConfig, SshExecDialer, SshTransportError, SshTransportHalves, StillWanted,
-};
+use hmux_ssh_transport::{CatalogError, SshExecConfig, SshExecDialer, StillWanted};
 use serde_json::Value;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -79,10 +79,10 @@ impl RemoteBoxes for ThisDesktop {
         host: &RemoteHost,
         writable: bool,
         asked: &PhonePermission,
-    ) -> Result<RemoteGateway, dure_phone_hub::host::GatewayError> {
+    ) -> Result<RemoteGateway, GatewayError> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
         let config = wanted_while(config, asked);
-        opened(SshExecDialer::open_halves(config)).map_err(Into::into)
+        RemoteGateway::open_ssh(config, SshExecDialer::open_halves).map_err(desktop_refusal)
     }
 
     fn takes_pastes(&self) -> bool {
@@ -243,11 +243,22 @@ pub(super) fn gateway_within(
     writable: bool,
     within: Duration,
     permission: &PhonePermission,
-) -> Result<RemoteGateway, String> {
+) -> Result<RemoteGateway, GatewayError> {
     let until = Instant::now() + within;
     let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
     let config = wanted_while(config, permission);
-    opened(SshExecDialer::open_halves_before(config, until))
+    RemoteGateway::open_ssh(config, |config| {
+        SshExecDialer::open_halves_before(config, until)
+    })
+    .map_err(desktop_refusal)
+}
+
+/// Only the standalone hub can suggest opening the app to use a key.
+fn desktop_refusal(why: Unreached) -> GatewayError {
+    match why {
+        Unreached::KeyUnusable => Unreached::NoKeyFile.into(),
+        _ => why.into(),
+    }
 }
 
 /// `config`, given up once `permission` ended: before it signs in, and before its
@@ -258,13 +269,17 @@ fn wanted_while(mut config: SshExecConfig, permission: &PhonePermission) -> SshE
     config
 }
 
-fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGateway, String> {
-    let ssh = ssh.map_err(|error| error.to_string())?;
-    Ok(RemoteGateway {
-        reader: Box::new(ssh.reader),
-        writer: Box::new(ssh.writer),
-        interrupt: ssh.interrupt,
-    })
+impl From<ConfigError> for GatewayError {
+    fn from(error: ConfigError) -> Self {
+        match error {
+            ConfigError::Route(_) => Unreached::Route,
+            ConfigError::Untrusted(_, why) => Unreached::from(why),
+            ConfigError::Password(_) => Unreached::Password,
+            ConfigError::KeyFile(_) => Unreached::NoKeyFile,
+            ConfigError::Invalid(detail) => return detail.into(),
+        }
+        .into()
+    }
 }
 
 /// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),

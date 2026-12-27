@@ -9,6 +9,11 @@ import type { HubHostNotice, HubHostState } from "@/lib/hub/hostState";
 import type { DeviceAlerts, NetworkChoice, PairedDevice, PushServiceInUse } from "@/lib/ipc";
 import { pathFromHome } from "@/lib/ui/homePath";
 
+export function pairingNeedsUpdate(error: string): boolean {
+	return error === "hmux_pairing_update_required" ||
+		error.includes("hmux_independent_install_pairing_capability_unavailable");
+}
+
 export type MobilePlatform = "ios" | "android";
 
 /**
@@ -107,8 +112,10 @@ export function pairingCodeState(
 	devices: readonly PairedDevice[],
 	ended: boolean,
 ): PairingCodeState {
-	if (code.endsAt === undefined) return { kind: "open" };
 	const device = devices.find((device) => device.device_id === code.deviceId);
+	if (code.endsAt === undefined) {
+		return device?.connected ? { kind: "paired", device } : { kind: "open" };
+	}
 	if (device) return { kind: (device.redeemed?.connected ?? true) ? "paired" : "used", device };
 	return { kind: ended ? "expired" : "open" };
 }
@@ -170,7 +177,7 @@ export function splitAroundPlaceholder(
 }
 
 /** A step of the pairing wizard the person opened themselves. */
-export type MobileStage = "install" | "pair";
+export type MobileStage = "install" | "servers" | "pair";
 
 /**
  * What the page body draws.

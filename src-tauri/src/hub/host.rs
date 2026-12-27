@@ -487,8 +487,13 @@ mod tests {
         let mut answered = ask(wire::REMOTE_ATTACH, &question);
         let answer: RemoteAttachAnswer =
             frame::read(&mut answered, wire::MAX_REQUEST_BYTES).unwrap();
-        let detail = "Dure does not show this server right now".to_string();
-        assert_eq!(answer, RemoteAttachAnswer::Refused { detail });
+        assert_eq!(
+            answer,
+            RemoteAttachAnswer::Refused {
+                detail: String::new(),
+                code: None,
+            }
+        );
         assert!(screen
             .serves()
             .iter()
