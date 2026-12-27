@@ -180,9 +180,9 @@ They build only its unit tests: Cargo compiles the whole app once more for an
 integration test, an example or the program, so a new desktop test belongs in
 `src-tauri/src`. `Rust lints on Linux` compiles and lints everything else, for
 Linux and for macOS, and `pnpm verify:push:desktop`, which the nightly full
-verification runs, builds and links it on a Mac. CI builds the app's tests without debug info, which saves
-about 100 seconds; a failing test still names its file and line. For a backtrace with
-line numbers, run the test on a Mac, whose build keeps line tables:
+verification runs, builds and links it on a Mac. CI builds the app's tests without debug info;
+a failing test still names its file and line. For a backtrace with
+line numbers in the app's own code, run the test on a Mac:
 `pnpm hmux:runtime:stage:dev`, then
 `RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
 In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
