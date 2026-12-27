@@ -19,6 +19,8 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
+import { hostToolArchive, MAC_HOST } from "./lib/host-tools.mjs";
+import { verifyMacosHostTools } from "./lib/macos-distribution-verification.mjs";
 import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
 import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
@@ -641,6 +643,8 @@ function comparedDraft({ tag, proof, current, linux, recovery, recovering, publi
     expected.assets,
     "release_build_asset_mismatch",
   );
+  const macTools = path.join(copy("draft"), hostToolArchive(releaseVersion(tag), MAC_HOST));
+  if (process.platform === "darwin" && fs.existsSync(macTools)) verifyMacosHostTools(macTools);
   return { assets: expected.assets, current };
 }
 
@@ -747,7 +751,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
-  if (current.draft && ["verify", "publish"].includes(command)) requirePublishableSource(tag, proof.sourceSha);
+  if (current.draft ? command !== "recover-draft" : command !== "verify") requirePublishableSource(tag, proof.sourceSha, current);
   releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),

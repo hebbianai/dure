@@ -79,7 +79,7 @@ export interface DirectConversationsState {
 	asking: number;
 	/** `notSent`: the person's answers that did not go out and whose
 	 * conversation is not among the rows. */
-	sources: readonly (DirectSource & { state: DirectSourceState; notSent: readonly KeptPost[] })[];
+	sources: readonly (DirectSource & { state: DirectSourceState; notSent: readonly KeptPost[]; next?: TeamRecentPlace })[];
 	/** Older ones can be read. */
 	more: boolean;
 }
@@ -377,20 +377,23 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		/** Reads the page after the last one, when there is one. */
 		async more() {
 			const mine = run;
-			if (!mine || !hasMore()) return;
+			const cursor = next;
+			if (!mine || !cursor || !hasMore()) return;
 			mine.turn = mine.turn.then(async () => {
-				const page = hasMore() && (await ask(next));
+				// Several columns can ask for the same page before the first read completes.
+				if (run !== mine || next !== cursor || state !== "ready") return;
+				const page = await ask(cursor);
 				if (!page) return;
 				const held = new Set(rows.map((row) => row.conversation));
 				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
-				next = page.next;
+				next = page.next?.conversation === cursor.conversation || rows.length === held.size ? undefined : page.next;
 				changed();
 				// Each of them can be picked: the view lists them too.
 				if (rows.length > held.size) asks?.relist?.();
 			});
 			await mine.turn;
 		},
-		read: () => ({ state, rows, more: state === "ready" && hasMore() }),
+		read: () => ({ state, rows, next: hasMore() ? next : undefined }),
 		workspace: () => workspace,
 		/** Asks the backend now rather than after the pause it is in, when it
 		 * was not read. */
@@ -456,11 +459,16 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			rows: rows.sort((a, b) => b.newest.atMs - a.newest.atMs),
 			unread: rows.reduce((all, row) => all + row.unread, 0),
 			asking: rows.reduce((all, row) => all + (row.asking ?? 0), 0),
-			sources: held.map(({ source, state: is, rows: own, notSent }) => {
+			sources: held.map(({ source, state: is, rows: own, notSent, next }) => {
 				const inSight = new Set(own.map((row) => row.conversation));
-				return { ...source, state: is, notSent: notSent.filter((post) => !inSight.has(post.conversation)) };
+				return {
+					...source,
+					state: is,
+					...(next ? { next } : {}),
+					notSent: notSent.filter((post) => !inSight.has(post.conversation)),
+				};
 			}),
-			more: held.some(({ more }) => more),
+			more: held.some(({ state, next }) => state === "ready" && next !== undefined),
 		};
 		for (const listener of listeners) listener();
 	};
@@ -535,7 +543,8 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 			};
 		},
 		/** Reads older ones. */
-		async more() {
+		async more(profile?: string) {
+			if (profile !== undefined) return lists.get(profile)?.list.more();
 			await Promise.all([...lists.values()].map(({ list }) => list.more()));
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */

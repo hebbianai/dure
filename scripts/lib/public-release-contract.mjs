@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,10 +15,19 @@ import {
   releaseCandidateFiles,
   replaceReleaseCargoLock,
 } from "./release-candidate.mjs";
+import {
+  checkHostToolArchives,
+  debHostTools,
+  HOST_TOOL_TRIPLES,
+  hostToolArchive,
+  isHostToolArchive,
+  linuxHostTools,
+} from "./host-tools.mjs";
 import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
   VERSION_FILES,
   bump,
+  isReleaseTag,
   laterVersion,
   parseVersion,
   readVersionText,
@@ -67,11 +77,6 @@ export const RETIRED_RELEASE_RUN_JOBS = Object.freeze(["release-host"]);
 export function isReleaseRunJob(name) {
   return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
     CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
-
-/** Whether a ref name has the shape of a release tag, such as v0.2.84. */
-export function isReleaseTag(tag) {
-  return /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) && tag.trim() === tag;
 }
 
 export function releaseVersion(tag) {
@@ -251,12 +256,15 @@ export const LINUX_BACKEND_PAYLOADS = Object.freeze([
   { arch: "x86_64", file: (version) => `Dure_backend_${version}_linux_x86_64.tar.gz` },
 ]);
 
-/** The macOS app's four files; `linux` adds every Linux package, and
- * `backend` every backend payload, each with its updater signature.
+/** The macOS app's four files; `hostTools` adds the archives of the SSH Host
+ * programs, `linux` every Linux package, and `backend` every backend payload,
+ * the last two with their updater signatures. The app itself lists the digests
+ * of the SSH Host programs, so their archives need no signature.
  * latest.json always describes exactly the packages present. */
-export function releaseAssetNames(tag, { linux = false, backend = linux } = {}) {
+export function releaseAssetNames(tag, { linux = false, backend = linux, hostTools = false } = {}) {
   return [
     ...macosReleaseAssetNames(tag),
+    ...(hostTools ? HOST_TOOL_TRIPLES.map((triple) => hostToolArchive(releaseVersion(tag), triple)) : []),
     ...(linux ? linuxReleaseAssetNames(tag, { backend }) : []),
   ].sort();
 }
@@ -358,11 +366,26 @@ export function verifyUpdaterSignature(file, encodedKey, encodedSignature) {
   }
 }
 
+/** The archives beside the app hold the SSH Host programs it lists, and an app
+ * that lists some has their archives. */
+function checkAppHostTools(directory, tag) {
+  const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-app-"));
+  const lists = "Dure.app/Contents/Resources/resources/hmux-remote";
+  try {
+    // An app without that folder has no lists, which the check then sees.
+    spawnSync("tar", ["-xzf", path.resolve(directory, MACOS_ARCHIVE), "-C", unpacked, lists], { stdio: "ignore" });
+    return checkHostToolArchives(path.join(unpacked, lists), directory, releaseVersion(tag));
+  } finally {
+    fs.rmSync(unpacked, { recursive: true, force: true });
+  }
+}
+
 export function inspectReleaseFiles(directory, tag, publicKey) {
   const present = fs.readdirSync(directory).sort();
-  const linux = present.length !== macosReleaseAssetNames(tag).length;
+  const hostTools = present.some(isHostToolArchive);
+  const linux = present.filter((name) => !isHostToolArchive(name)).length !== macosReleaseAssetNames(tag).length;
   const backend = linux && withBackendPayloads(present, tag);
-  const names = releaseAssetNames(tag, { linux, backend });
+  const names = releaseAssetNames(tag, { linux, backend, hostTools });
   assert.deepEqual(present, names, "release_asset_set_required");
   const assets = names.map((name) => {
     const file = path.join(directory, name);
@@ -389,8 +412,14 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
     publicKey,
     signature,
   );
+  const listed = checkAppHostTools(directory, tag);
   if (linux) {
     const version = releaseVersion(tag);
+    // A repeated half of a release may have built the programs anew.
+    for (const { file } of LINUX_UPDATER_PACKAGES.filter(({ platform }) => platform.endsWith("-deb"))) {
+      if (!isDeepStrictEqual(debHostTools(path.join(directory, file(version))), linuxHostTools(listed)))
+        throw new Error(`host_tools_linux_package_mismatch: ${file(version)}`);
+    }
     for (const entry of LINUX_UPDATER_PACKAGES) {
       const file = entry.file(version);
       const packageSignature = read(`${file}.sig`);
@@ -410,7 +439,7 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
  * Linux packages. The macOS manifest gains the Linux entries deterministically,
  * so staging and later verification derive identical latest.json bytes. */
 export function assembleReleaseFiles({ tag, macos, linux, output }) {
-  const macosNames = macosReleaseAssetNames(tag);
+  const macosNames = releaseAssetNames(tag, { hostTools: fs.readdirSync(macos).some(isHostToolArchive) });
   const signedLinux = fs.readdirSync(linux).sort();
   const linuxNames = linuxReleaseAssetNames(tag, { backend: withBackendPayloads(signedLinux, tag) });
   assert.deepEqual(fs.readdirSync(macos).sort(), macosNames, "release_macos_assets_required");
@@ -521,6 +550,7 @@ export function verifiedReleaseAssets(receipt, { tag, proof, release, linux, rec
     : null;
   // A draft from before the backend payloads verified without them.
   const backend = linux && names !== null && withBackendPayloads(names, tag);
+  const hostTools = names !== null && names.some(isHostToolArchive);
   const difference = [
     ["command", receipt?.command, "verify"],
     ["tooling", receipt?.toolingSha, toolingSha],
@@ -528,7 +558,7 @@ export function verifiedReleaseAssets(receipt, { tag, proof, release, linux, rec
     ["proof", receipt?.proof, proof],
     ["draft", [receipt?.releaseId, receipt?.draft], [release.id, true]],
     ["draft recovery", receipt?.draftRecovery ?? null, recovery ?? null],
-    ["assets", names, releaseAssetNames(tag, { linux, backend })],
+    ["assets", names, releaseAssetNames(tag, { linux, backend, hostTools })],
   ].find(([, actual, expected]) => !isDeepStrictEqual(actual, expected));
   if (difference) return { mismatch: difference[0] };
   try {
