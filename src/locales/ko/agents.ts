@@ -514,6 +514,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "그 계정을 에이전트가 실행되는 곳에서 쓸 수 없습니다. {check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "‘{account}’ 계정을 에이전트가 실행되는 곳에서 쓸 수 없습니다. {check}",
 	"agents.chat.runtimeRepair.startCause": "프로바이더가 시작되지 않았습니다.",
+	"agents.chat.restoreFolder": "에이전트가 쓰던 작업 폴더가 없습니다. 계속하려면 에이전트가 실행되던 컴퓨터에 원래 폴더를 복원한 뒤 재개하세요.",
 	"agents.chat.waitsForFix": "시작을 막는 문제를 해결한 뒤 재개하기를 기다립니다.",
 	"agents.chat.runtimeRepair.restores": "재개하면 변경 전 상태로 시작합니다.",
 	"agents.chat.runtimeRepair.restoresOn": "재개하면 ‘{account}’ 계정으로 시작합니다.",

@@ -514,6 +514,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "Esa cuenta no se puede usar donde se ejecuta el agente. {check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "«{account}» no se puede usar donde se ejecuta el agente. {check}",
 	"agents.chat.runtimeRepair.startCause": "Su proveedor no se inició.",
+	"agents.chat.restoreFolder": "Falta la carpeta de trabajo del agente. Restaura la carpeta original en el equipo donde se ejecutaba y reanuda la sesión.",
 	"agents.chat.waitsForFix": "Espera a que arregles lo que le impide iniciarse y luego la reanudes.",
 	"agents.chat.runtimeRepair.restores": "Reanudar la reinicia como estaba antes.",
 	"agents.chat.runtimeRepair.restoresOn": "Reanudar la reinicia en «{account}».",

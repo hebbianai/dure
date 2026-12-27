@@ -516,6 +516,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.runtimeRepair.checkCause": "That account can't be used where the agent runs. {check}",
 	"agents.chat.runtimeRepair.checkCauseNamed": "“{account}” can't be used where the agent runs. {check}",
 	"agents.chat.runtimeRepair.startCause": "Its provider didn't start.",
+	"agents.chat.restoreFolder": "The agent’s working folder is missing. Restore the original folder on the computer where it ran, then resume.",
 	"agents.chat.waitsForFix": "It waits for you to fix what keeps it from starting, then resume it.",
 	"agents.chat.runtimeRepair.restores": "Resume restarts it as it was before.",
 	"agents.chat.runtimeRepair.restoresOn": "Resume restarts it on “{account}”.",
