@@ -188,7 +188,9 @@ export async function sendAgentChatMessage({
 	agentId,
 	profile,
 	text,
+	afterTurn,
 }: {
+	afterTurn?: boolean;
 	agentId: string;
 	profile: AgentStructuredInteractionProfileV1;
 	text: string;
@@ -201,6 +203,10 @@ export async function sendAgentChatMessage({
 	try {
 		const { controller } = lease;
 		await waitForReady(controller, READY_TIMEOUT_MS);
+		if (afterTurn && controller.getSnapshot().activeTurn) {
+			await controller.queueMessage(text);
+			return { delivery: "queued" };
+		}
 		return { delivery: await controller.deliverFromSender(text) };
 	} finally {
 		lease.release();
