@@ -477,7 +477,7 @@ function errorText(error, profile) {
   }
   switch (remoteCode ?? code) {
     case "team_personal_off":
-      return "Your personal workspace is off on this backend. Turn it on in the app's Channels view.";
+      return "Your personal workspace is off on this backend. Turn it on in the app's Settings.";
     case "team_agent_unknown":
       return "This shell says it runs an agent this backend doesn't have, so nothing was sent.";
     case "team_not_hosted":

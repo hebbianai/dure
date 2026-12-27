@@ -43,8 +43,7 @@ import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
 import { useBackendsPageShown } from "@/components/settings/useBackendsPageState";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
-import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
-import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { PersonalSpaceSwitch, TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
@@ -73,10 +72,7 @@ export function SettingsDialog({
   initialProvider?: Provider;
 }) {
   const mac = isMacPlatform();
-  const flows = useOptionalTeamFlows();
-  const offered = useTeamSpace()?.offered;
-  const personal = usePersonalSpace();
-  const team = Boolean(flows || offered);
+  const { team, personal, personalPage } = useWorkspaceSettings();
   const backends = useBackendsPageShown();
   useEffect(() => {
     teamSpace.look();
@@ -376,7 +372,7 @@ export function SettingsDialog({
                   <div>
                     <InterfaceSettings />
                     <AppearancePage />
-                    {!team && personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
+                    {personalPage === "appearance" && personal && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
                   </div>
                 </>
               )}
