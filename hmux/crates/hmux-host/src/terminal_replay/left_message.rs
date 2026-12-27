@@ -36,7 +36,7 @@
 //! reported work since, or that Enter was acknowledged (`turnless_submit`).
 //! The first two follow an ordinary message within milliseconds. Where none is
 //! seen, such as after a command that opened a panel during a turn, they wait
-//! `MESSAGE_TAKEN`. A prompt the Host cannot read this way holds nobody.
+//! `UNSEEN_MESSAGE_HOLD`. A prompt the Host cannot read this way holds nobody.
 //!
 //! The Host goes on looking for the message until its prompt has been empty
 //! for `MESSAGE_TAKEN`, or until a key: what then stands there is the person's
@@ -55,6 +55,13 @@ pub(super) const LEFT_MESSAGE_SETTLE: Duration = Duration::from_secs(3);
 /// How long the prompt must have shown empty before the program has surely
 /// taken the message. Claude Code read two pictures of 18 MB in about 1 s.
 pub(super) const MESSAGE_TAKEN: Duration = Duration::from_secs(10);
+
+/// How long another sender waits, from the last message's Enter, for the
+/// program to show that message. Longer than Claude Code took to read two
+/// pictures of 18 MB, and shorter than a prompt from a chat waits for an Enter
+/// before it. Two messages sent further apart may still trade places, but do
+/// not join: the first is read by then, or not on the line yet.
+pub(super) const UNSEEN_MESSAGE_HOLD: Duration = Duration::from_secs(3);
 
 /// The last message a sender submitted, until the program has taken it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,10 +108,16 @@ impl TerminalReplay {
         write: SubmitWrite,
         typed_at: Option<&LineAnchor>,
     ) {
+        // An Enter alone on an empty line sent no message.
+        if write == SubmitWrite::AdmittedEnter && !self.has_unsubmitted_controller_draft() {
+            return;
+        }
         // Over a message that still stands, the cursor marks no line's start.
         let known = self.sent_message.take().and_then(|sent| sent.typed_at);
         let enter = match write {
-            SubmitWrite::Admitted | SubmitWrite::Brief => HostEnter::Unwritten,
+            SubmitWrite::Admitted | SubmitWrite::AdmittedEnter | SubmitWrite::Brief => {
+                HostEnter::Unwritten
+            }
             SubmitWrite::Resubmit => HostEnter::Spent,
             SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => return,
         };
@@ -193,7 +206,7 @@ impl TerminalReplay {
             let gone = sent.shown && sent.line == Some(MessageLine::Empty);
             sent.stands_since.is_some()
                 || (!(gone || taken_up)
-                    && now.saturating_duration_since(sent.at) < MESSAGE_TAKEN
+                    && now.saturating_duration_since(sent.at) < UNSEEN_MESSAGE_HOLD
                     && self.line_view.shows_messages(sent.typed_at.as_ref()))
         })
     }

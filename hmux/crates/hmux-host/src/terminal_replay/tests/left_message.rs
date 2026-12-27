@@ -2,7 +2,7 @@
 //! 2.1.358 leaves one that names picture files: it puts the pictures and the
 //! rest of the text on its line, and reports nothing. The Host writes that
 //! Enter again, once, and while the message stands no other joins it.
-use super::super::left_message::{LEFT_MESSAGE_SETTLE, MESSAGE_TAKEN};
+use super::super::left_message::{LEFT_MESSAGE_SETTLE, MESSAGE_TAKEN, UNSEEN_MESSAGE_HOLD};
 use super::emptied_line::input_box;
 use super::line_steps::{draws, types};
 use super::*;
@@ -302,6 +302,20 @@ fn a_program_at_rest_that_goes_to_work_took_the_message() {
     );
 }
 
+/// `dure enter` on an empty line sends no message to wait for. On a line with
+/// text it sends that text.
+#[test]
+fn an_enter_alone_holds_the_next_message_only_when_it_sends_text() {
+    let mut empty = at_its_prompt(WORKING);
+    submits(&mut empty, SubmitWrite::AdmittedEnter);
+    assert!(!holds_senders(&empty, Instant::now()));
+
+    let mut text = at_its_prompt(WORKING);
+    types(&mut text, "Compare these.");
+    submits(&mut text, SubmitWrite::AdmittedEnter);
+    assert!(holds_senders(&text, Instant::now()));
+}
+
 /// The Host's own Enter is for a message that showed: once the prompt is
 /// empty, that message is gone, however soon.
 #[test]
@@ -322,7 +336,7 @@ fn a_message_the_host_cannot_follow_holds_the_next_one_briefly_or_not_at_all() {
     draws(&mut panel, "\x1b[H\x1b[2J  Status\r\n".as_bytes());
     let sent = Instant::now();
     assert!(holds_senders(&panel, sent));
-    assert!(!holds_senders(&panel, sent + MESSAGE_TAKEN));
+    assert!(!holds_senders(&panel, sent + UNSEEN_MESSAGE_HOLD));
 
     let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
     let (mut unruled, _) = provider_ready(replay);

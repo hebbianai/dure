@@ -22,7 +22,8 @@ own (#4487). Claude 2.1.358 reads the files before it puts the message on its
 line, and drops the Enter that arrives meanwhile. The Host writes that Enter
 again, so the message starts one turn. A second `dure send`, 0 to 1000 ms after
 the first, waits for that instead of joining the message on the line or going
-before it (#4546). So do two messages of plain text.
+before it (#4546). So do two messages of plain text, and all of them during a
+turn as at rest.
 
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
@@ -88,6 +89,9 @@ class Messages(BaseHTTPRequestHandler):
     """Answers every request at once with one short text message."""
     prompts = []
     replies = 0
+    # A turn lasts while this is clear.
+    answers = threading.Event()
+    answers.set()
 
     def log_message(self, *_):
         pass
@@ -108,6 +112,7 @@ class Messages(BaseHTTPRequestHandler):
         body = json.loads(raw or b'{}')
         if body.get('tools'):
             Messages.prompts.append(json.dumps(body.get('messages', [])))
+            Messages.answers.wait(60)
         Messages.replies += 1
         message = {'id': f'msg_fixture_{Messages.replies}', 'type': 'message', 'role': 'assistant',
                    'model': body.get('model'), 'content': [], 'stop_reason': None,
@@ -317,57 +322,85 @@ def main(through_shell):
         for picture in pictures:
             write_picture(picture)
 
-        def last_user_message(prompt):
-            return json.dumps([message for message in json.loads(prompt) if message['role'] == 'user'][-1])
+        def user_texts(prompt):
+            """What each block of the user's messages says, and how many pictures they carry."""
+            blocks = [block for message in json.loads(prompt) if message['role'] == 'user'
+                      for block in (message['content'] if isinstance(message['content'], list)
+                                    else [{'type': 'text', 'text': message['content']}])]
+            return ([block['text'] for block in blocks if block.get('type') == 'text'],
+                    sum(block.get('type') == 'image' for block in blocks))
 
-        def sends_two(kind, distance_ms):
+        def sends_two(kind, distance_ms, during_turn):
             """Two messages, the second sent `distance_ms` after the first; what became of each."""
-            first, following = (f'{kind} {distance_ms}: {part}' for part in ('compare these', 'then report'))
+            case = f"{kind} {distance_ms}{' during a turn' if during_turn else ''}"
+            first, following = f'{case}: compare these', f'{case}: then report'
             lines = [first, *map(str, pictures), 'Name', 'each', 'difference.'] if kind == 'pictures' else [first]
+            pictures_before = user_texts(Messages.prompts[-1])[1]
+            if during_turn:
+                Messages.answers.clear()
+                turns_before = len(Messages.prompts)
+                dure('send', AGENT, f'{case}: say hi')
+                wait(lambda: len(Messages.prompts) > turns_before, f'{case}: no turn began')
+                report('working')
+                time.sleep(1)
             prompts_before = len(Messages.prompts)
+            started = time.monotonic()
             sends = [{}, {}]
 
             def send(index, text):
                 time.sleep(index * distance_ms / 1000)
                 sends[index].update(dure('send', AGENT, text))
+                sends[index]['doneMs'] = round((time.monotonic() - started) * 1000)
 
             senders = [threading.Thread(target=send, args=(index, text), daemon=True)
                        for index, text in enumerate(('\n'.join(lines), following))]
             for sender in senders:
                 sender.start()
-
-            def turns():
-                return [last_user_message(prompt) for prompt in Messages.prompts[prompts_before:]]
-
-            # Claude's own reports: each prompt it takes, and the end of its turn.
+            if during_turn:
+                for sender in senders:
+                    sender.join(40)
+                # Longer than the Host waits before it presses Enter.
+                time.sleep(5)
+                Messages.answers.set()
+            seen_after = None
             reported = 0
             deadline = time.monotonic() + 40
-            while time.monotonic() < deadline and not (
-                    reported >= 2 and not any(sender.is_alive() for sender in senders)):
-                if reported < len(turns()):
+            while time.monotonic() < deadline:
+                # Claude's own reports: each prompt it takes, and the end of its turn.
+                if reported < len(Messages.prompts) - prompts_before:
                     report('working')
                     report('waiting')
                     reported += 1
+                texts, images = user_texts(Messages.prompts[-1])
+                if seen_after is None and any(first in text for text in texts):
+                    seen_after = round((time.monotonic() - started) * 1000)
+                if any(first in text for text in texts) and any(following in text for text in texts) and (
+                        not any(sender.is_alive() for sender in senders)):
+                    break
                 time.sleep(.05)
-            seen = turns()
-            with_first = [turn for turn in seen if first in turn]
-            return {'kind': kind, 'distanceMs': distance_ms, 'sends': sends, 'turns': len(seen),
-                    'firstTurns': len(with_first), 'nextTurns': sum(following in turn for turn in seen),
-                    'joined': any(following in turn for turn in with_first),
-                    'pictures': with_first[0].count('"type": "image"') if with_first else 0}
+            time.sleep(1)
+            texts, images = user_texts(Messages.prompts[-1])
+            return {'case': case, 'kind': kind, 'sends': sends, 'firstSeenMs': seen_after,
+                    'first': sum(first in text for text in texts),
+                    'next': sum(following in text for text in texts),
+                    'joined': any(first in text and following in text for text in texts),
+                    'pictures': images - pictures_before}
 
-        steps['twoMessages'] = [sends_two(kind, distance) for kind in ('pictures', 'text')
-                                for distance in DISTANCES_MS]
+        steps['twoMessages'] = [sends_two(kind, distance, during_turn) for during_turn in (False, True)
+                                for kind in ('pictures', 'text') for distance in DISTANCES_MS]
 
         failures = []
         for two in steps['twoMessages']:
-            case = f"two messages ({two['kind']}, {two['distanceMs']} ms apart)"
+            case = f"two messages ({two['case']})"
             if any(sent.get('exit') != 0 for sent in two['sends']):
                 failures.append(f'{case}: one was refused')
-            if (two['firstTurns'], two['nextTurns'], two['joined']) != (1, 1, False):
-                failures.append(f'{case} did not start a turn each')
-            if two['kind'] == 'pictures' and two['pictures'] != 2:
-                failures.append(f'{case}: the first came without both pictures')
+            if (two['first'], two['next'], two['joined']) != (1, 1, False):
+                failures.append(f'{case} did not reach Claude as one each')
+            if two['kind'] == 'pictures':
+                if two['pictures'] != 2:
+                    failures.append(f'{case}: the first came without both pictures')
+                if (two['firstSeenMs'] or 0) < 2500:
+                    failures.append(f'{case}: Claude took the first at once, so nothing shows the Host pressing Enter')
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
         lead = steps['leadWhileDialogOpen']

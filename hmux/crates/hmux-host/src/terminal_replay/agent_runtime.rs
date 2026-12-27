@@ -259,6 +259,9 @@ pub enum SubmitWrite {
     /// may be lost as a brief's while the program still starts
     /// (`brief_submit`).
     Admitted,
+    /// Input admitted for a sender whose write put no text into the line
+    /// before its Enter, as `dure enter` does.
+    AdmittedEnter,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read
     /// (`brief_submit`).
@@ -1359,7 +1362,10 @@ impl TerminalReplay {
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported, unless its sign-in took the text.
         match write {
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Resubmit => {
+            SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => {
                 self.spend_fresh_prompt();
             }
             SubmitWrite::OrdinaryText if !self.sign_in_takes_text(Instant::now()) => {
@@ -1495,7 +1501,10 @@ impl TerminalReplay {
                 ControllerDraft::Counted(text) => text.chars() > 1 && !text.is_digits(),
                 ControllerDraft::Uncounted { .. } | ControllerDraft::Empty => false,
             },
-            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::Resubmit => false,
+            SubmitWrite::Admitted
+            | SubmitWrite::AdmittedEnter
+            | SubmitWrite::Brief
+            | SubmitWrite::Resubmit => false,
         }
     }
 
