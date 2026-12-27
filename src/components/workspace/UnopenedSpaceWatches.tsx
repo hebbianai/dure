@@ -30,12 +30,15 @@ function UnopenedSpaceWatch({ spaceId }: { spaceId: string }) {
 	));
 }
 
-/** Follows the free terminals of the Spaces this window has not mounted, so
- * that a program in one still alerts: a mounted Space's panes do that
- * themselves. Every window has such Spaces, so only the one that shows the
- * app's alerts does it, and not for a Space another window has mounted: that
- * window follows it itself, and knows what the person has seen there. A terminal over SSH is left out:
- * Dure connects to a server once the person opens a pane on it. */
+/** Follows the free terminals of the Spaces this window has not mounted, as a
+ * mounted Space's panes do themselves. The periodic session check
+ * (managedControlPlaneObservation) also reads the status of most of them, but
+ * it cannot tell a program that ended from a terminal somebody closed, and it
+ * rests while the window is hidden. Every window has such Spaces, so only the
+ * one that shows the app's alerts does it, and not for a Space another window
+ * has mounted: that window follows it itself, and knows what the person has
+ * seen there. A terminal over SSH is left out: Dure connects to a server once
+ * the person opens a pane on it. */
 export function UnopenedSpaceWatches({
 	spaces,
 	mounted,
