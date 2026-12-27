@@ -9,6 +9,7 @@ import { ChatConversationSummary } from "@/components/agents/chat/ChatConversati
 import { ChatDeliveryUnconfirmed } from "@/components/agents/chat/ChatDeliveryUnconfirmed";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { useChatCompaction } from "@/components/team/useAgentNow";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import {
@@ -20,6 +21,7 @@ import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
 import {
+	CompactionCaption,
 	UserBubble,
 	presentBubble,
 	readAgentMessageImage,
@@ -555,6 +557,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
 }) {
+	const compaction = useChatCompaction(page.binding);
 	const { rows, waiting } = useMemo(
 		() => splitWaitingInputs(page.rows),
 		[page.rows],
@@ -704,7 +707,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		});
 	}
-	if (active) {
+	if (active || compaction) {
 		items.push({
 			key: "active",
 			content: (
@@ -716,7 +719,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 						activeTurnRunningTool === null &&
 						!heldPrompts.has(shimmerTurn.clientMessageId)
 					}
-					sinceMs={liveSinceMs}
+					compacting={compaction !== undefined}
+					sinceMs={compaction?.sinceMs ?? liveSinceMs}
 				/>
 			),
 		});
@@ -744,15 +748,17 @@ export const TranscriptContents = memo(function TranscriptContents({
 		content: null,
 	});
 	return (
-		<MessagePictures pictures={pictures}>
-			<AgentChatVirtualTimeline
-				key={JSON.stringify([
-					page.binding.interactionSessionId,
-					page.binding.timelineEpoch,
-				])}
-				header={header}
-				items={items}
-			/>
-		</MessagePictures>
+		<CompactionCaption.Provider value={compaction?.caption}>
+			<MessagePictures pictures={pictures}>
+				<AgentChatVirtualTimeline
+					key={JSON.stringify([
+						page.binding.interactionSessionId,
+						page.binding.timelineEpoch,
+					])}
+					header={header}
+					items={items}
+				/>
+			</MessagePictures>
+		</CompactionCaption.Provider>
 	);
 });

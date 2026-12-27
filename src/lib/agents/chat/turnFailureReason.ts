@@ -208,6 +208,22 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	},
 ];
 
+/** The provider says the quota of the model that ran is used up, and nothing
+ * of its others (dure_app::AGENT_MODEL_QUOTA_CAUSE_V1). */
+const MODEL_QUOTA_CAUSE = "model_quota_exhausted";
+const THIS_MODEL_LIMIT: FailureCopy = {
+	...REASON_COPY.usage_limit,
+	copy: "agents.chat.turnFailure.thisModelLimit",
+};
+
+/** Whether the provider reported the limit as the one of the model that ran. */
+export function limitedThisModelOnly(failure: {
+	readonly reason: TurnFailureReason;
+	readonly cause?: TurnFailureCause;
+}): boolean {
+	return failure.reason === "usage_limit" && failure.cause?.error === MODEL_QUOTA_CAUSE;
+}
+
 function causeDetail(
 	cause: TurnFailureCause | undefined,
 	reason: TurnFailureReason,
@@ -230,7 +246,9 @@ export function presentTurnFailure(
 	const refined =
 		reason === "provider_error" && cause
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
-			: undefined;
+			: limitedThisModelOnly({ reason, cause })
+				? THIS_MODEL_LIMIT
+				: undefined;
 	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
 	const words = cause?.words;
 	return {
@@ -262,7 +280,8 @@ export function stoppedByLimit(
 	return {
 		...failure,
 		...(model === undefined
-			? { copy: REASON_COPY.usage_limit.copy }
+			? // The provider spoke of the model that ran: a reset says no more (#1925).
+				failure.copy !== THIS_MODEL_LIMIT.copy && { copy: REASON_COPY.usage_limit.copy }
 			: {
 					copy: "agents.chat.turnFailure.modelLimit",
 					vars: { model },
