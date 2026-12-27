@@ -949,6 +949,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn account_choice_adds_to_the_start_capability_on_the_wire() {
         use super::super::{serialize_request, ProfileEndpoint, SupportedOperation};
