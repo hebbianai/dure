@@ -79,8 +79,9 @@ function readEnvelope(
 	request: AgentTimelineReadRequestV1,
 ) {
 	const read = parseAgentTimelineReadV1(result.read, request);
-	if (read?.type === "page" && record(result.place)?.kind === "cloud") {
-		read.page.place = { kind: "cloud" };
+	if (read?.type === "page") {
+		if (record(result.place)?.kind === "cloud") read.page.place = { kind: "cloud" };
+		if (result.stops === false) read.page.stops = false;
 	}
 	return read;
 }

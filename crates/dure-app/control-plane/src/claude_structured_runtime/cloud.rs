@@ -2,7 +2,8 @@
 //! Keep the binding in the normal timeline and observe results on GitHub.
 use super::{ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeManager, open};
 use crate::agent_conversation::{
-    AgentProviderCommandErrorV1 as CommandError, AgentProviderCommandFuture, AgentProviderCommands,
+    AgentConversationNotificationKindV1, AgentProviderCommandErrorV1 as CommandError,
+    AgentProviderCommandFuture, AgentProviderCommands,
 };
 use crate::managed_structured_runtime::cloud as destination;
 use crate::provider_credential_profile::{
@@ -296,6 +297,15 @@ impl ClaudeStructuredRuntimeManager<SqliteDomainStore> {
             .runtime_registry
             .register(binding.clone(), Arc::new(commands))
             .map_err(|_| conflict())?;
+        // A client that read the conversation before this read no answer to
+        // whether its turn can be stopped.
+        let _ = self
+            .conversation_service
+            .publish_projection_change(
+                &binding.agent_id,
+                AgentConversationNotificationKindV1::Runtime,
+            )
+            .await;
         Ok(binding)
     }
 

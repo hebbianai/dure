@@ -1357,22 +1357,33 @@ async fn stream_subscription(
 }
 
 // The page and binding have strict schemas shared by older clients. Keep
-// this optional desktop hint beside the read, outside both contracts.
-pub(crate) async fn project_place(
+// these optional hints beside the read, outside both contracts: where the
+// conversation runs, and that its provider has no Stop
+// ([`AgentProviderCommands::stops`]). A client offers Stop without the hint.
+pub(crate) async fn project_hints(
     state: &ServiceState,
     result: &mut Value,
 ) -> Result<(), AgentConversationApiErrorV1> {
-    if let Some(id) = result
-        .pointer("/read/page/binding/agentId")
-        .and_then(Value::as_str)
-        && let Ok(agent) = AgentIdV1::new(id)
-        && state
-            .store
-            .agent_runs_in_cloud(&agent)
-            .await
-            .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
+    let Some(binding) = result
+        .pointer("/read/page/binding")
+        .and_then(|binding| AgentInteractionBindingV1::deserialize(binding).ok())
+    else {
+        return Ok(());
+    };
+    if state
+        .store
+        .agent_runs_in_cloud(&binding.agent_id)
+        .await
+        .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
     {
         result["place"] = json!({"kind":"cloud"});
+    }
+    if state
+        .agent_conversation_runtimes
+        .for_stop(&binding)
+        .is_ok_and(|provider| !provider.stops())
+    {
+        result["stops"] = json!(false);
     }
     Ok(())
 }
@@ -1395,7 +1406,7 @@ pub(super) async fn handle_subscription(
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
             let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
-            project_place(&state, &mut result)
+            project_hints(&state, &mut result)
                 .await
                 .map_err(agent_conversation_api_error)?;
             Ok((result, subscription))
