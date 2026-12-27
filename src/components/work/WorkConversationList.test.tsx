@@ -9,6 +9,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { restingText } from "@/lib/agents/restingWords";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
@@ -25,6 +26,11 @@ const listed = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
 	resume: vi.fn(() => Promise.resolve()),
 	needs: new Map<string, NeedsPerson>(),
+	stopped: new Set<string>(),
+}));
+vi.mock("@/lib/work/workTurnReads", async (original) => ({
+	...(await original<typeof import("@/lib/work/workTurnReads")>()),
+	turnWasStopped: (key: string) => listed.stopped.has(key),
 }));
 vi.mock("@/components/agents/useNeedsPerson", () => ({ useNeedsPerson: () => listed.needs }));
 vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({ resumeEndedAgent: listed.resume }));
@@ -46,6 +52,7 @@ afterEach(() => {
 	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
 	useStore.setState({ accounts: [] });
 	listed.needs.clear();
+	listed.stopped.clear();
 });
 
 /** A row's button, by the words it shows. */
@@ -441,6 +448,20 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("rests")).toBe(t("work.conversations.restingMessageWaits"));
 		expect(words("crashed")).toBe(t("work.conversations.unexpectedExitMessageWaits"));
+	});
+
+	it("says why an agent whose last turn was stopped stays, awake or at rest (#4436)", () => {
+		const received = { ...mine, messagesReceived: true as const };
+		rows([
+			["idle", "waiting", 0, received],
+			["rests", "exited", 0, received],
+		]);
+		useAgentAttention.setState({ restingSince: { rests: 5 } });
+		listed.stopped.add("idle").add("rests");
+		render(<WorkConversationList />);
+		expect(words("idle")).toBe(t("work.conversations.stopped"));
+		expect(words("rests")).toBe(t("work.conversations.stopped"));
+		expect(said("rests")).toContain(restingText(5, Date.now()));
 	});
 
 	it("says only that it isn't running once its agent received the message (#4436)", () => {

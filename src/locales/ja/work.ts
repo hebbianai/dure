@@ -50,6 +50,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notRunning": "実行していません",
 	"work.conversations.notRunningMessageWaits": "実行していません · メッセージが待っています",
 	"work.conversations.restingMessageWaits": "休止中 · メッセージが待っています",
+	"work.conversations.stopped": "終わる前に停止しました",
 	"work.conversations.unexpectedExitMessageWaits": "予期せず終了しました · メッセージが待っています",
 	"work.conversations.notStarted": "開始できませんでした",
 	"work.conversations.notStartedMessageWaits": "開始できませんでした · メッセージが待っています",

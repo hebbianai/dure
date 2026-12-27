@@ -46,6 +46,7 @@ vi.mock("@/lib/agents/needsPersonFacts", async (importOriginal) => ({
 }));
 
 import { useWorkConversations, workRowKeyOf } from "@/components/work/useWorkConversations";
+import { turnWasStopped } from "@/lib/work/workTurnReads";
 
 const initial = useStore.getState();
 afterEach(() => {
@@ -107,7 +108,9 @@ describe("Work conversations with an agent", () => {
 		const placements = () => send.mock.calls[send.mock.calls.length - 1][0].placements;
 		const time = (id: string) => Object.values(placements())
 			.find((seat) => seat.presentation?.agentId === id)?.presentation?.settledAtMs;
-		return { send, time, placements, ...hook };
+		const stopped = (id: string) => Object.values(placements())
+			.find((seat) => seat.presentation?.agentId === id)?.presentation?.stoppedAtMs;
+		return { send, time, stopped, placements, ...hook };
 	}
 
 	/** The person's conversation with `agentId`, its newest words by `author`. */
@@ -319,15 +322,48 @@ describe("Work conversations with an agent", () => {
 		expect(result.current.projected.finished).toHaveLength(0);
 	});
 
-	it.each(["turn_canceled", "turn_failed"])("keeps a long resting agent whose last turn reads %s", async (state) => {
-		const id = `long-${state}`;
+	it("keeps a long resting agent whose last turn failed", async () => {
+		const id = "long-failed";
 		chats(id);
-		listed.tail.mockResolvedValue(answer(id, state));
+		listed.tail.mockResolvedValue(answer(id, "turn_failed"));
 		rest([id], 50 * DAY);
 		const { result } = renderHook(useList);
 		await act(async () => {});
 		expect(listed.tail).toHaveBeenCalledTimes(1);
 		expect(result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(useStore.getState().agents[0]))).toBe(false);
+	});
+
+	it.each(["Chat", "terminal"])("folds a %s agent whose last turn was stopped after a week at rest, and says why it stays before (#4436)", async (kind) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = `stopped-${kind}`;
+		if (kind === "Chat") {
+			chats(id);
+			listed.tail.mockResolvedValue(answer(id, "turn_canceled"));
+		} else {
+			vi.spyOn(conversations, "readProviderConversationTranscript").mockResolvedValue({
+				schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: true, entries: [], finalResponse: null,
+			});
+			useStore.setState({ agents: [terminal(id).agent], sessionAgentRuntimeState: {} });
+		}
+		const [agent] = useStore.getState().agents;
+		const at = 94 * DAY;
+		rest([id], 6 * DAY);
+		const hub = phone();
+		const early = renderHook(useList);
+		await act(async () => {});
+		expect(early.result.current.projected.finished).toHaveLength(0);
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(true);
+		expect([hub.time(id), hub.stopped(id)]).toEqual([undefined, at]);
+		early.unmount();
+		vi.setSystemTime(102 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(await result.current.stillFinished(result.current.projected.finished[0])).toBe(true);
+		expect(turnWasStopped(workRowKeyOf(agent))).toBe(false);
+		expect([hub.time(id), hub.stopped(id)]).toEqual([at, undefined]);
 	});
 
 	it("folds terminals after a week at rest whose history is gone, cut or on a server", async () => {

@@ -50,6 +50,7 @@ export const work: Record<string, string> = {
 	"work.conversations.notRunning": "실행 중이 아님",
 	"work.conversations.notRunningMessageWaits": "실행 중이 아님 · 메시지가 기다리는 중",
 	"work.conversations.restingMessageWaits": "쉬는 중 · 메시지가 기다리는 중",
+	"work.conversations.stopped": "끝나기 전에 멈춤",
 	"work.conversations.unexpectedExitMessageWaits": "예기치 않게 종료됨 · 메시지가 기다리는 중",
 	"work.conversations.notStarted": "시작하지 못함",
 	"work.conversations.notStartedMessageWaits": "시작하지 못함 · 메시지가 기다리는 중",

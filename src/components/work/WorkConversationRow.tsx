@@ -28,6 +28,7 @@ import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
 import { rowAgentNow } from "@/lib/work/rowAgentNow";
 import { useFailedStart, useFailedStarts, useStartWaits } from "@/lib/work/failedStartStore";
 import type { WorkListChoices } from "@/lib/work/workSections";
+import { subscribeSettledWork, turnWasStopped } from "@/lib/work/workTurnReads";
 
 /** The newest words, "You: …" when they are the person's own. */
 function rowWords(row: WorkRow): string | undefined {
@@ -87,14 +88,21 @@ function useAgentWords(
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
 	);
+	const stopped = useSyncExternalStore(subscribeSettledWork, () => turnWasStopped(row.key));
 	const time = useWorkedFor(
 		now?.kind === "responding" ? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
 	);
-	if (!now) return {};
+	if (!now) return stopped ? { words: t("work.conversations.stopped") } : {};
 	if (now.kind !== "responding") {
+		// Only a row that stays although its agent is done is known as stopped.
+		if (stopped) return {
+			words: t("work.conversations.stopped"),
+			...(resting ? { state: resting, resting: true as const } : {}),
+			...(now.kind === "unreached" ? {} : { ended: true as const }),
+		};
 		const said = !resting
 			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
 			: now.messageWaits

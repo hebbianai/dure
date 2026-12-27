@@ -68,6 +68,7 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	 * wakes it. */
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: SessionPresentation["settledAtMs"];
+	readonly stoppedAtMs?: SessionPresentation["stoppedAtMs"];
 	/** Why the computer's recovery keeps that waiting agent on its own
 	 * account, and the account it waits for. A reason this phone does not
 	 * know reads as a plain wait. */
@@ -529,10 +530,11 @@ function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held
 			// A hub route must vouch for its own conversation, even if the
 			// first computer to describe this session used a different route.
 			...(source.kind === "hub" && last !== shown && {
-				settledAtMs: last && last.agentId === shown?.agentId && last.displayState === shown?.displayState
-					? last.settledAtMs : undefined,
+				...(last && last.agentId === shown?.agentId && last.displayState === shown?.displayState
+					? { settledAtMs: last.settledAtMs, stoppedAtMs: last.stoppedAtMs }
+					: { settledAtMs: undefined, stoppedAtMs: undefined }),
 			}),
-			...(presentation && restsAfterFailure(presentation) && { settledAtMs: undefined }),
+			...(presentation && restsAfterFailure(presentation) && { settledAtMs: undefined, stoppedAtMs: undefined }),
 			...(asksLead ? { asksLead, displayState: "waiting" as const } : {}),
 			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,

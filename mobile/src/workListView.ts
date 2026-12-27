@@ -202,6 +202,7 @@ function said(item: WorkItem, away: WorkItemAway | undefined, now: number): Said
 			return { working: workingWords(item.view), namesState: true };
 		if (item.talk) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	}
+	if (item.stopped) return { text: t("work.row.stopped"), namesState: true };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;

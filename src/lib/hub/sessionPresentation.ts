@@ -104,6 +104,10 @@ export interface SessionPresentation
 	 * the earlier of its `activityAt` and `restingSinceMs`.
 	 * Work must be open after 24 hours to confirm it, and a desktop restart clears all confirmations. */
 	readonly settledAtMs?: number;
+	/** The same time where Work read that the last turn was stopped before it
+	 * was done: the row stays for a week of rest and says so. Absent otherwise
+	 * and from older desktops. */
+	readonly stoppedAtMs?: number;
 	/** The Agent's open approval or question is still its lead's to answer
 	 * (`leadAnswersUntil`, #4149): the person isn't needed yet. Its
 	 * `displayState` still says the request. Absent otherwise and from older
@@ -170,6 +174,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly limitResetsAtMs?: number;
 	readonly restingSinceMs?: number;
 	readonly settledAtMs?: number;
+	readonly stoppedAtMs?: number;
 	readonly waitsForLead?: boolean;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
@@ -236,6 +241,7 @@ export function sessionPresentation(
 		...(row.continuesAtMs === undefined ? {} : { continuesAtMs: row.continuesAtMs }),
 		...(row.limitResetsAtMs === undefined ? {} : { limitResetsAtMs: row.limitResetsAtMs }),
 		...(row.settledAtMs === undefined ? {} : { settledAtMs: row.settledAtMs }),
+		...(row.stoppedAtMs === undefined ? {} : { stoppedAtMs: row.stoppedAtMs }),
 		...(row.restingSinceMs === undefined ? {} : { restingSinceMs: row.restingSinceMs }),
 		...(row.waitsForLead ? { waitsForLead: true as const } : {}),
 		...(row.heldReason ? { heldReason: row.heldReason } : {}),

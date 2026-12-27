@@ -47,13 +47,15 @@ function hasRunningTool(page: AgentTimelinePageV1): boolean {
 /** A completion counter can still name an earlier success after a cut-off
  * turn. A running tool leaves the answer open: it can finish without a
  * change in the activity feed, so the list can check again later. A page
- * that holds no turn's start or end says nothing either way. */
-export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | undefined {
+ * that holds no turn's start or end says nothing either way. A turn that was
+ * stopped has no answer to wait for: "stopped", with nothing else open. */
+export function observedTurnCompleted(page: AgentTimelinePageV1): boolean | "stopped" | undefined {
 	if (page.activeTurn || page.latestFailure || page.pendingRequests.length ||
 		page.queuedInputs?.inputs.length || page.goal?.status === "active") return false;
 	const remote = remoteCloudSession(page.place, page);
 	if (remote && remote.status !== "result") return false;
 	const boundary = latestTurnBoundary(page);
+	if (boundary === "turn_canceled") return "stopped";
 	if (boundary !== "turn_completed") return boundary && false;
 	return hasRunningTool(page) ? undefined : true;
 }

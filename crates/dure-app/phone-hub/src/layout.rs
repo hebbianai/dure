@@ -573,6 +573,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         activity_at: _,
         display_state: _,
         detail: _,
@@ -616,6 +617,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         manager_agent_id,
         manager_session_id,
         settled_at_ms,
+        stopped_at_ms,
         ..SessionPresentation::default()
     }
 }
@@ -961,6 +963,7 @@ mod tests {
         let mut seat = placement("Workspace", "dure", 0);
         seat.presentation = Some(SessionPresentation {
             settled_at_ms: Some(5),
+            stopped_at_ms: Some(6),
             ..SessionPresentation::default()
         });
         state.set(SidebarLayout {
@@ -990,6 +993,7 @@ mod tests {
             assert_eq!(shown.display_state.as_deref(), Some(state));
             assert_eq!(shown.resting_since_ms, Some(7));
             assert_eq!(shown.settled_at_ms, (!after_failure).then_some(5));
+            assert_eq!(shown.stopped_at_ms, (!after_failure).then_some(6));
         }
         assert_eq!(
             state.find("agent-1", Duration::ZERO),

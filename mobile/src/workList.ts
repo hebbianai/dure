@@ -115,6 +115,9 @@ export interface WorkItem {
 	/** Something waits for the person: words not read, a question with no
 	 * answer, or a wait only they can end. */
 	readonly waits: boolean;
+	/** Its agent's last turn was stopped before it was done, as its computer
+	 * read it: why the row still stands here. */
+	readonly stopped?: boolean;
 	/** When its newest word came, else when its agent was last active. */
 	readonly atMs?: number;
 	readonly pinned: boolean;
@@ -276,14 +279,16 @@ function workList(
 		const talk = direct && talks.get(direct.key);
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone.
-		const at = view?.settledAtMs;
+		const at = view?.settledAtMs ?? view?.stoppedAtMs;
+		let stopped = false;
 		if (view && (view.asksLead || view.switchingAccount || view.heldPrompts || view.terminalDialog)) {
 			settled.set(row.key, false);
 		} else if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
 			moment(at) && at > 0 && at === quietSince(row) && !view.need &&
 			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
 			states[agent.id] = "waiting";
-			settled.set(row.key, true);
+			stopped = view.settledAtMs === undefined;
+			settled.set(row.key, !stopped);
 		}
 		if (view) shown.add(view.row.key);
 		// Two conversations with one agent, from two computers, keep a row
@@ -292,7 +297,7 @@ function workList(
 		keys.add(key);
 		itemOf.set(
 			row,
-			item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs),
+			{ ...item(key, view, talk, view && cardOf.get(view.row.key), row.waits, row.atMs), ...(stopped ? { stopped } : {}) },
 		);
 	}
 	const items = (group: readonly WorkRow[]) => group.flatMap((row) => itemOf.get(row) ?? []);

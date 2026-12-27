@@ -383,6 +383,16 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub settled_at_ms: Option<u64>,
+    /// The same time where desktop Work read that the last turn was stopped
+    /// before it was done, instead of `settled_at_ms`: the row stays for a
+    /// week of rest and says so. Absent otherwise and from older desktops; an
+    /// older phone ignores it and shows the row without the reason.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub stopped_at_ms: Option<u64>,
     /// The Agent's open approval or question is still its lead's to answer
     /// (#4149): the agent that started it has a minute, then the person is
     /// needed. Its state still says the request. Absent otherwise and from
@@ -1372,7 +1382,7 @@ mod tests {
             agent_id: String,
         }
 
-        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64});
+        let row = serde_json::json!({"agentId": "a", "settledAtMs": 1_700_000_000_123_u64, "stoppedAtMs": 1_700_000_000_124_u64});
         let mut current = catalog();
         current.sessions[0].presentation = Some(serde_json::from_value(row.clone()).unwrap());
         let bytes = encode(&current).unwrap();
@@ -1397,7 +1407,7 @@ mod tests {
             .unwrap()
         {
             wire["sessions"][0]["presentation"] =
-                serde_json::json!({"agentId": "a", "settledAtMs": bad});
+                serde_json::json!({"agentId": "a", "settledAtMs": bad, "stoppedAtMs": bad});
             let frame = frame::encode(&wire, MAX_CATALOG_BYTES).unwrap();
             let received = read(&mut frame.as_slice()).unwrap();
             assert_eq!(

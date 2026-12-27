@@ -999,6 +999,20 @@ describe("Finished on the phone", () => {
 		expect(finished(team("waiting"))).toEqual(["Agent lead", "Agent worker"]);
 	});
 
+	it("keeps a row whose last turn was stopped, and says so, until its computer confirms it after a week (#4436)", () => {
+		const read = (presentation: object, words = [old]) => projectWork(model(
+			[hub("alpha", "Mac", [agent("lead", "waiting", { patch: { presentation } })])], [said("alpha", "Mac", words)],
+		), { now }).list;
+		const stays = read({ stoppedAtMs: settledAtMs });
+		expect(finished(stays)).toEqual([]);
+		expect(workItems(stays)[0].stopped).toBe(true);
+		// The computer means another message than this phone has read.
+		expect(workItems(read({ stoppedAtMs: settledAtMs - 1 }))[0].stopped).toBeUndefined();
+		const folds = read({ settledAtMs });
+		expect(finished(folds)).toEqual(["Agent lead"]);
+		expect(workItems(folds)[0].stopped).toBeUndefined();
+	});
+
 	it("keeps a failed resting agent visible without a settled time even with an old confirmation", () => {
 		const failed = agent("lead", "error", { patch: {
 			lifecycle: "exited", ready: false, presentation: { settledAtMs, restingSinceMs: now },

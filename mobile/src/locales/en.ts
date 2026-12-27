@@ -751,6 +751,7 @@ export const en: Record<string, string> = {
   "work.row.notRunning": "Not running",
   "work.row.notRunningMessageWaits": "Not running · your message waits",
   "work.row.restingMessageWaits": "Resting · your message waits",
+  "work.row.stopped": "Stopped before it finished",
   "work.row.unexpectedExitMessageWaits": "Exited unexpectedly · your message waits",
   "work.row.waitsForLead": "Waiting for its lead",
   "work.row.unreachable": "Can't reach its computer",
