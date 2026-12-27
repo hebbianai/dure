@@ -2,7 +2,7 @@
 name = "dure-team"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "Apache-2.0"
 publish = false
 description = "The team space's rules: who may do what to which resource, with no I/O"

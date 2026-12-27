@@ -46,6 +46,8 @@ pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::A
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
     pub detail: String,
+    /// The provider surely has nothing of the message.
+    pub(crate) never_sent: bool,
 }
 
 impl AgentProviderCommandErrorV1 {
@@ -53,7 +55,13 @@ impl AgentProviderCommandErrorV1 {
         Self {
             code: bounded_provider_diagnostic(code.into(), 256),
             detail: bounded_provider_diagnostic(detail.into(), 8192),
+            never_sent: false,
         }
+    }
+
+    pub(crate) fn never_sent(mut self) -> Self {
+        self.never_sent = true;
+        self
     }
 
     fn receipt(&self) -> Value {
@@ -594,6 +602,18 @@ where
         let mut kinds = Vec::new();
         if receipt.timeline_changed {
             kinds.push(AgentConversationNotificationKindV1::Timeline);
+            if event
+                .mutations
+                .iter()
+                .any(|m| matches!(m, dure_app::AgentTimelineMutationV1::AcceptInput { .. }))
+                && let Some(listener) = self.accepted_inputs.get()
+                && let Ok(Some(binding)) = self
+                    .store
+                    .agent_interaction(&event.interaction_session_id)
+                    .await
+            {
+                listener(&binding.agent_id);
+            }
         }
         if receipt.live_text_changed {
             kinds.push(AgentConversationNotificationKindV1::LiveText);
@@ -1222,6 +1242,11 @@ where
         }
         if let Some(tx) = committed {
             let _ = tx.send(());
+        }
+        // The provider's event stream may have already confirmed acceptance
+        // before a broken transport dropped the command reply (#4301).
+        if completed.state == AgentTurnEffectStateV1::Accepted {
+            return Ok(completed);
         }
         outcome
             .map(|_| completed)

@@ -552,6 +552,8 @@ pub(crate) struct StructuredAgentLaunchFailure {
     /// sees the cause, not only the code (2026-08-31: a day was spent
     /// rediscovering a cause the backend already knew).
     pub(crate) detail: Option<String>,
+    /// The provider surely has nothing of the prompt.
+    pub(crate) never_sent: bool,
 }
 
 pub(crate) type StructuredLaunchFuture<'a> = Pin<
@@ -1500,6 +1502,7 @@ async fn execute_prepared_stage(
                     .await
                 }
                 result => {
+                    let never_sent = result.as_ref().is_err_and(|failure| failure.never_sent);
                     let (code, detail) = match result {
                         Ok(effect)
                             if matches!(
@@ -1521,9 +1524,11 @@ async fn execute_prepared_stage(
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            may_have_written: (code
-                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
-                                .then_some(true),
+                            may_have_written: match never_sent {
+                                true => Some(false),
+                                false => (code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                    .then_some(true),
+                            },
                             error_code: code,
                             error_detail: detail,
                         },

@@ -1988,9 +1988,16 @@ impl TerminalReplay {
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
         let ends_turn = self.ends_turn(&report);
         let limit_behind_prompt = self.limit_behind(&report);
-        // Background work is no evidence that the provider read submitted input.
+        // An ordered start can settle a startup answer, but only a later
+        // report can show that the provider took up a submitted prompt.
+        let start_over_prompt = report.is_ordered_start()
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_some_and(SubmittedInput::may_be_a_prompt);
         let acknowledges_input = delivered
             && report.expected_observation.is_none()
+            && !start_over_prompt
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
         let reports_turn =
             report.activity == AgentRuntimeActivity::Working || report.turn_completed;

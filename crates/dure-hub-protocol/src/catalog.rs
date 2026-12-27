@@ -390,12 +390,14 @@ pub struct SessionPresentation {
     )]
     pub recovery_fault: Option<SessionRecoveryFault>,
     /// When the usage limit that stopped the Agent resets, in Unix
-    /// milliseconds: a terminal Agent's model group's, while recovery is off
-    /// and nothing continues it by itself (`agent_recovery.waits`'s
-    /// `limitsReached`), or a Chat Agent's, while it is in error (its
+    /// milliseconds, beside the state `error`: a terminal Agent's, while
+    /// nothing continues it by itself and it stands at the very episode its
+    /// backend lists (`agent_recovery.waits`'s `limitsReached`), a failed turn
+    /// or Claude's own limit dialog (#4708), or a Chat Agent's (its
     /// `chatLimitsReached`, #4588). The phone shows it only while the reset
-    /// time is in the future. Absent otherwise and from older desktops, and
-    /// an odd value reads as absent; an older phone ignores it.
+    /// time is in the future. Absent otherwise and from older desktops, which
+    /// send the dialog as `input` with `terminal_dialog`, and an odd value
+    /// reads as absent; an older phone ignores it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -528,6 +530,16 @@ pub struct SessionPresentation {
     /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_out: Option<bool>,
+    /// A usage or rate limit stopped the agent's last turn (#4724). It rides
+    /// beside `display_state: "error"`, so an older phone still lists the wait
+    /// while a newer phone shows the person-wait accent and limit copy. Odd
+    /// values read as absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "told_true"
+    )]
+    pub at_limit: Option<bool>,
     /// The agent reads connecting because its backend's recovery is moving
     /// its expired sign-in to another account, as the desktop's attention
     /// watcher resolved it. The phone's rows say so; nobody is called.
@@ -1408,6 +1420,13 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"error"}"#).unwrap();
         assert_eq!(older.limit_resets_at_ms, None);
+        // An older desktop sends Claude's limit dialog as any dialog (#4708).
+        let dialog: SessionPresentation =
+            serde_json::from_str(r#"{"displayState":"input","terminalDialog":true}"#).unwrap();
+        assert_eq!(
+            (dialog.terminal_dialog, dialog.limit_resets_at_ms),
+            (Some(true), None)
+        );
         assert!(
             serde_json::to_value(older)
                 .unwrap()
@@ -1731,6 +1750,35 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"displayState":"input"}"#).unwrap();
         assert_eq!(older.signed_out, None);
+    }
+
+    /// A usage-limit stop travels beside the error older phones show, and odd
+    /// values never break the catalog (#4724).
+    #[test]
+    fn an_at_limit_stop_rides_beside_error_and_ignores_odd_values() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            display_state: Some("error".into()),
+            at_limit: Some(true),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "displayState": "error", "atLimit": true })
+        );
+        for raw in [
+            r#"{"displayState":"error"}"#,
+            r#"{"displayState":"error","atLimit":false}"#,
+            r#"{"displayState":"error","atLimit":"yes"}"#,
+            r#"{"displayState":"error","atLimit":1}"#,
+            r#"{"displayState":"error","atLimit":null}"#,
+        ] {
+            let parsed: SessionPresentation = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed.at_limit, None, "{raw}");
+        }
     }
 
     /// A wait after a passing fault travels beside the waiting state older

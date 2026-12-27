@@ -31,6 +31,8 @@ struct Case {
     #[serde(default)]
     sign_out_move: Option<SignOutMove>,
     #[serde(default)]
+    limit_reached: Option<LimitReached>,
+    #[serde(default)]
     fault: Option<Recorded>,
     steps: Vec<Step>,
 }
@@ -49,6 +51,9 @@ struct Step {
     reading: serde_json::Value,
     #[serde(default)]
     sign_out_age_ms: u64,
+    /// The time the row is shown at, in a case with `limitReached`.
+    #[serde(default)]
+    now_ms: u64,
     #[serde(default)]
     fault_age_ms: u64,
     shows: Expected,
@@ -62,11 +67,15 @@ struct Expected {
     #[serde(default)]
     signed_out: bool,
     #[serde(default)]
+    at_limit: bool,
+    #[serde(default)]
     switching_account: bool,
     #[serde(default)]
     terminal_dialog: bool,
     #[serde(default)]
     held_prompts: Option<u64>,
+    #[serde(default)]
+    limit_resets_at_ms: Option<u64>,
     dated: bool,
 }
 
@@ -100,13 +109,19 @@ fn a_row_shows_what_the_shared_table_says() {
                     }
                 }
             });
-            let shown = shows(&reading, sign_out, fault);
+            let shown = shows(&reading, sign_out, fault).at_limit(
+                &reading,
+                case.limit_reached.as_ref(),
+                step.now_ms,
+            );
             let told = Expected {
                 display_state: shown.display_state.as_str().to_owned(),
                 signed_out: shown.signed_out,
+                at_limit: shown.at_limit,
                 switching_account: shown.switching_account,
                 terminal_dialog: shown.terminal_dialog,
                 held_prompts: shown.held_prompts,
+                limit_resets_at_ms: shown.limit_resets_at_ms,
                 dated: turn_moved(before.as_ref(), &reading),
             };
             assert_eq!(told, step.shows, "{context}");
@@ -193,6 +208,49 @@ fn unreadable_held_messages_cost_nothing_else() {
     let shown = shows(&reading, None, None);
     assert_eq!(shown.display_state, RowState::Input);
     assert_eq!(shown.held_prompts, None);
+}
+
+/// Unknown or non-limit `turn_failure` values never break the reading and stay
+/// plain errors, while provider limits carry `at_limit` beside `error`.
+#[test]
+fn provider_limits_set_at_limit_and_unknown_failures_stay_plain_errors() {
+    for (reason, expected_limit) in [
+        (serde_json::json!("usage_limit"), true),
+        (serde_json::json!("rate_limit"), true),
+        (serde_json::json!("provider_error"), false),
+        (serde_json::json!("future_reason_v9"), false),
+        (serde_json::json!(42), false),
+    ] {
+        let reading: Reading = serde_json::from_value(serde_json::json!({
+            "terminal_epoch": "e1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "attention_id": "err-1",
+            "turn_failure": reason,
+        }))
+        .unwrap();
+        let shown = shows(&reading, None, None);
+        assert_eq!(shown.display_state, RowState::Error, "{reason}");
+        assert_eq!(shown.at_limit, expected_limit, "{reason}");
+        assert!(takes_no_message(&reading), "{reason}");
+    }
+    let chat = ChatActivity {
+        interaction_session_id: "c1".into(),
+        timeline_epoch: "t1".into(),
+        lifecycle: AgentRuntimeLifecycle::Running,
+        activity: "waiting".into(),
+        attention: "error".into(),
+        attention_id: Some("fail-1".into()),
+        attention_since_ms: None,
+        compacting_since_ms: None,
+        turn_completed_sequence: "0".into(),
+        cloud_turn_unconfirmed: false,
+        at_limit: true,
+    };
+    let shown = shows(&chat_reading(&chat), None, None);
+    assert_eq!(shown.display_state, RowState::Error);
+    assert!(shown.at_limit);
 }
 
 /// The table's chat agents, which have no Host (`chatCases`).
