@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use dure_app::{
     AgentExecutionProfileV1, AgentIdV1, AgentRecoverySetAsideV1, DomainStoreErrorV1,
-    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderCredentialProfileDirectoryNameV1,
-    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
-    ProviderCredentialProfileV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryLoginV1,
-    ProviderRecoveryPolicyV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1, ProviderAccountRoomV1,
+    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
+    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderIdV1,
+    ProviderOrganizationV1, ProviderRecoveryLoginV1, ProviderRecoveryPolicyV1,
+    ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
     provider_credential_environment_policy_v1,
 };
 use hmux_client::ProviderStateEnvironment;
@@ -297,8 +298,8 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
 pub(crate) struct RecoveryPoolObservationV1 {
     /// The app's latest reading for each account, for the usage owner.
     pub(crate) usage: Vec<ProviderRecoveryUsageV1>,
-    /// Per-model readings for a new launch only, never written to the store.
-    pub(crate) launch_usage: Vec<ProviderRecoveryUsageV1>,
+    /// Per-model readings that only rank accounts, never written to the store.
+    pub(crate) rooms: Vec<ProviderAccountRoomV1>,
     /// Accounts known to be signed out or to be the source's own login, and
     /// accounts outside the source's organization the policy does not group
     /// with it.
@@ -2046,10 +2047,17 @@ where
                 None => login.launch_window(model),
             };
             if let Some(window) = room {
-                pool.launch_usage.push(ProviderRecoveryUsageV1 {
-                    profile: account.profile.clone(),
-                    used_percent: Some(window.used_percent),
-                    observed_at_ms: window.captured_at_ms,
+                let models = match matching {
+                    Some((_, models)) => models.iter().map(Option::as_deref).collect(),
+                    None => vec![model],
+                };
+                pool.rooms.push(ProviderAccountRoomV1 {
+                    usage: ProviderRecoveryUsageV1 {
+                        profile: account.profile.clone(),
+                        used_percent: Some(window.used_percent),
+                        observed_at_ms: window.captured_at_ms,
+                    },
+                    week: login.week(&models, observed_at_ms),
                 });
             }
             if login.signed_in == Some(false)

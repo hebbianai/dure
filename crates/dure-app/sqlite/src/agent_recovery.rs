@@ -9,7 +9,8 @@ use dure_app::{
     AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
     AgentStartTurnIntentV1, AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreErrorV1,
-    DomainStoreFuture, ProviderIdV1, ProviderRecoveryPolicyV1, WorkflowPromptDeliveryEvidenceV1,
+    DomainStoreFuture, ProviderAccountRoomV1, ProviderIdV1, ProviderRecoveryPolicyV1,
+    WorkflowPromptDeliveryEvidenceV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
@@ -56,7 +57,7 @@ fn decode(source: &str) -> Result<AgentRecoveryAttemptV1, DomainStoreErrorV1> {
 /// before its turn is admitted or a native attempt before its prompt is
 /// delivered. Native rows always carry a continuation, so the conversation
 /// half is exactly the predicate older backends use and never selects them.
-const UNFINISHED: &str = "json_extract(record_json, '$.stopped') IS NULL \
+pub(crate) const UNFINISHED: &str = "json_extract(record_json, '$.stopped') IS NULL \
     AND (json_extract(record_json, '$.continuation') IS NULL \
     OR (json_extract(record_json, '$.nativeFailure') IS NOT NULL \
     AND json_extract(record_json, '$.continuation.state') != 'delivered'))";
@@ -579,7 +580,7 @@ async fn prepare_native_on(
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
     let target = targets
-        .best_on(connection, Some(Run::Agent(agent_id)))
+        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
         .await?;
     let mut record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,
@@ -734,7 +735,7 @@ async fn prepare_conversation_on(
     let (targets, kept) =
         first_targets_on(connection, &mut pools, &policy, &login, pin.as_ref()).await?;
     let target = targets
-        .best_on(connection, Some(Run::Agent(agent_id)))
+        .best_on(connection, Some(Run::Agent(agent_id)), observed_at_ms)
         .await?;
     let goal = crate::agent_goals::read_on(connection, agent_id).await?;
     if is_goal_continuation
@@ -976,6 +977,7 @@ async fn reselect_on(
     connection: &mut SqliteConnection,
     attempt_id: &str,
     set_aside: &AgentRecoverySetAsideV1,
+    rooms: &[ProviderAccountRoomV1],
     failure_code: Option<&str>,
     observed_at_ms: i64,
     last_turn_finished_at_ms: Option<i64>,
@@ -1049,7 +1051,8 @@ async fn reselect_on(
             )
             .await?
             .usable_from(&login, &skipped)
-            .best_on(connection, Some(Run::Agent(&agent_id)))
+            .with_rooms(rooms, observed_at_ms)
+            .best_on(connection, Some(Run::Agent(&agent_id)), observed_at_ms)
             .await?
         }
         _ => None,
@@ -1555,6 +1558,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         &'a self,
         attempt_id: &'a str,
         set_aside: &'a AgentRecoverySetAsideV1,
+        rooms: &'a [ProviderAccountRoomV1],
         failure_code: Option<&'a str>,
         observed_at_ms: i64,
         last_turn_finished_at_ms: Option<i64>,
@@ -1569,6 +1573,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 &mut transaction,
                 attempt_id,
                 set_aside,
+                rooms,
                 failure_code,
                 observed_at_ms,
                 last_turn_finished_at_ms,

@@ -6,11 +6,12 @@ use dure_app::{
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeSelectionV1, AgentRuntimeSourceStopPolicyV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
-    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore,
-    ProviderCredentialProfileDirectoryNameV1, ProviderCredentialProfileRegistrationV1,
-    ProviderCredentialProfileStore, ProviderCredentialProfileV1, ProviderPermissionModeV1,
-    ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1, ProviderRecoveryStore,
-    ProviderRecoveryUsageV1, agent_runtime_transition_identity,
+    AgentRuntimeTransitionIntentV1, AgentRuntimeTransitionStore, ProviderAccountRoomV1,
+    ProviderAccountWeekV1, ProviderCredentialProfileDirectoryNameV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    ProviderCredentialProfileV1, ProviderPermissionModeV1, ProviderRecoveryAccountV1,
+    ProviderRecoveryPolicyPutV1, ProviderRecoveryStore, ProviderRecoveryUsageV1,
+    agent_runtime_transition_identity,
 };
 
 /// The login of a profile that names its generation, which needs no lookup.
@@ -759,6 +760,191 @@ async fn equal_headroom_prefers_a_login_an_agent_ran_on() {
     assert_eq!(pick(picked), ran.profile.reference_id);
 }
 
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// What a look at the pool found for an account just now: how much of its
+/// limit is used, and its week as (hours left, another model is used up).
+fn room(
+    account: &ProviderRecoveryAccountV1,
+    used_percent: f64,
+    week: Option<(i64, bool)>,
+    now: i64,
+) -> ProviderAccountRoomV1 {
+    ProviderAccountRoomV1 {
+        usage: ProviderRecoveryUsageV1 {
+            profile: account.profile.clone(),
+            used_percent: Some(used_percent),
+            observed_at_ms: now,
+        },
+        week: week.map(|(hours, spares_other_model)| ProviderAccountWeekV1 {
+            ends_at_ms: now + hours * HOUR_MS,
+            spares_other_model,
+        }),
+    }
+}
+
+/// The account recovery takes from `rooms` for `agent`, or for a group that
+/// moves together.
+async fn ranked(
+    store: &SqliteDomainStore,
+    rooms: &[ProviderAccountRoomV1],
+    agent: Option<&AgentIdV1>,
+    now: i64,
+) -> String {
+    use crate::provider_recovery_usage::{Run, open_accounts_on};
+
+    let pool = policy()
+        .accounts
+        .into_iter()
+        .filter(|account| {
+            rooms
+                .iter()
+                .any(|room| room.usage.profile == account.profile)
+        })
+        .collect::<Vec<_>>();
+    let mut connection = store.pool.acquire().await.unwrap();
+    for room in rooms {
+        crate::provider_recovery_usage::observe_on(&mut connection, &room.usage)
+            .await
+            .unwrap();
+    }
+    let source = login(&dure_app::AgentExecutionProfileV1::ProviderDefault);
+    open_accounts_on(&mut connection, &pool, now)
+        .await
+        .unwrap()
+        .usable_from(&source, &[])
+        .with_rooms(rooms, now)
+        .best_on(&mut connection, agent.map(Run::Agent), now)
+        .await
+        .unwrap()
+        .unwrap()
+        .profile
+        .reference_id
+}
+
+/// Usage that would be lost first is used first, unless too little is left
+/// for real work. Accounts without a week keep the order by use.
+#[tokio::test]
+async fn the_week_that_would_be_lost_first_is_used_first() {
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let week = |hours| Some((hours, false));
+    let spares = |hours| Some((hours, true));
+    for (why, on_b, on_c, expected) in [
+        ("43% for 22 hours", (0.0, week(160)), (57.0, week(22)), c),
+        ("2% for one hour", (40.0, week(100)), (98.0, week(1)), b),
+        ("both ends equal", (40.0, week(50)), (30.0, week(50)), c),
+        (
+            "other model used up",
+            (57.0, week(22)),
+            (10.0, spares(160)),
+            c,
+        ),
+        (
+            "used up, but no room",
+            (40.0, week(100)),
+            (95.0, spares(22)),
+            b,
+        ),
+        ("no weeks", (30.0, None), (20.0, None), c),
+        ("no weeks, little room", (99.0, None), (98.0, None), c),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = initialized(&root.path().join("week.sqlite")).await;
+        let now = 1_000 * HOUR_MS;
+        let rooms = [room(b, on_b.0, on_b.1, now), room(c, on_c.0, on_c.1, now)];
+        let picked = ranked(&store, &rooms, None, now).await;
+        assert_eq!(picked, expected.profile.reference_id, "{why}");
+    }
+}
+
+/// A reading doesn't show the agents that came after it yet. They count, so
+/// agents that start together don't all land on one account. A group that a
+/// person moves to one account together keeps that account.
+#[tokio::test]
+async fn agents_that_start_together_are_spread_over_the_accounts() {
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let now = 1_000 * HOUR_MS;
+    for on_c in [(57.0, Some((22, true))), (0.0, Some((160, true)))] {
+        let root = TempDir::new().unwrap();
+        let store = initialized(&root.path().join("spread.sqlite")).await;
+        let rooms = [
+            room(b, 0.0, Some((160, false)), now),
+            room(c, on_c.0, on_c.1, now),
+        ];
+        let mut landed = std::collections::BTreeMap::<String, usize>::new();
+        for index in 0..10 {
+            let agent_id = AgentIdV1::new(format!("worker-{index}")).unwrap();
+            let picked = ranked(&store, &rooms, Some(&agent_id), now).await;
+            store
+                .upsert_agent(&AgentRecordV1 {
+                    agent_id: agent_id.clone(),
+                    workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+                    provider_id: policy().provider_id,
+                    display_name: format!("Agent {index}"),
+                    created_at_ms: now,
+                    updated_at_ms: now,
+                })
+                .await
+                .unwrap();
+            let account = accounts
+                .iter()
+                .find(|account| account.profile.reference_id == picked)
+                .unwrap();
+            store
+                .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                    schema_version: 1,
+                    agent_id,
+                    provider_id: policy().provider_id,
+                    interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                    execution_profile: account.execution_profile(),
+                    permission_mode: ProviderPermissionModeV1::Default,
+                    model: None,
+                    effort: None,
+                    revision: 1,
+                    selected_by_operation_id: None,
+                    updated_at_ms: now + 1,
+                })
+                .await
+                .unwrap();
+            if index == 0 {
+                assert_eq!(picked, c.profile.reference_id);
+            }
+            *landed.entry(picked).or_default() += 1;
+        }
+        assert!(landed.len() == 2, "{landed:?}");
+        assert_eq!(
+            ranked(&store, &rooms, None, now).await,
+            c.profile.reference_id
+        );
+    }
+}
+
+/// Agents that stop at one limit at once are spread before any has moved.
+#[tokio::test]
+async fn an_account_a_recovery_is_about_to_use_counts_as_taken() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("pending.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let attempt = prepare(&store).await;
+    assert_eq!(attempt.target.as_ref().unwrap().profile, b.profile);
+    let now = 1_000 * HOUR_MS;
+    let week = Some((100, false));
+    let rooms = [room(b, 10.0, week, now), room(c, 20.0, week, now)];
+    let other = AgentIdV1::new("another-agent").unwrap();
+    assert_eq!(
+        ranked(&store, &rooms, Some(&other), now).await,
+        c.profile.reference_id
+    );
+    // The Agent's own attempt doesn't move it off its target.
+    assert_eq!(
+        ranked(&store, &rooms, Some(&attempt.source.agent_id), now).await,
+        b.profile.reference_id
+    );
+}
+
 #[tokio::test]
 async fn removing_permission_or_changing_the_goal_prevents_retained_resend() {
     use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore};
@@ -1413,6 +1599,7 @@ mod native {
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
                     &AgentRecoverySetAsideV1::default(),
+                    &[],
                     None,
                     now,
                     None,
@@ -2482,6 +2669,7 @@ mod native {
                 .reselect_agent_recovery_target(
                     &record.attempt_id,
                     &unusable([profile.clone()]),
+                    &[],
                     Some("agent_recovery_target_signed_out"),
                     300,
                     None,
@@ -2519,6 +2707,7 @@ mod native {
                     .reselect_agent_recovery_target(
                         &again.attempt_id,
                         &unusable([profile.clone()]),
+                        &[],
                         Some("agent_recovery_target_signed_out"),
                         300,
                         last_turn_finished_at_ms,
@@ -2597,6 +2786,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &AgentRecoverySetAsideV1::default(),
+                &[],
                 None,
                 300,
                 None,
@@ -2692,6 +2882,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &AgentRecoverySetAsideV1::default(),
+                &[],
                 None,
                 300,
                 None,
@@ -2932,6 +3123,7 @@ mod native {
             .reselect_agent_recovery_target(
                 &record.attempt_id,
                 &unusable([claude_login("credential.account-b")]),
+                &[],
                 None,
                 300,
                 None,
@@ -3277,7 +3469,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .await
         .unwrap();
     let reordered = store
-        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 300, None)
+        .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), &[], None, 300, None)
         .await
         .unwrap();
     assert!(reordered.unusable_targets().is_empty());
@@ -3292,6 +3484,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .reselect_agent_recovery_target(
             &first.attempt_id,
             &unusable([profiles[2].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             300,
             None,
@@ -3323,6 +3516,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
         .reselect_agent_recovery_target(
             &first.attempt_id,
             &unusable([profiles[1].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             320,
             None,
@@ -3338,7 +3532,7 @@ async fn set_aside_logins_are_skipped_until_none_remains() {
     );
     assert_eq!(
         reopened
-            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), None, 330, None)
+            .reselect_agent_recovery_target(&first.attempt_id, &unusable([]), &[], None, 330, None)
             .await
             .unwrap(),
         stopped,
@@ -3356,6 +3550,7 @@ async fn logins_set_aside_without_a_failure_exhaust_the_attempt() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             None,
             300,
             None,
@@ -3802,6 +3997,7 @@ async fn every_login_set_aside_before_any_apply_waits_for_the_reset_instead() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             Some("agent_recovery_target_signed_out"),
             300,
             None,
@@ -3863,6 +4059,7 @@ async fn a_target_that_reached_the_runtime_journal_never_falls_back_to_waiting()
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[1].profile.clone(), profiles[2].profile.clone()]),
+            &[],
             Some("agent_runtime_repair_required"),
             300,
             None,
@@ -3896,6 +4093,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
                 unusable: Vec::new(),
                 other_organization: vec![profiles[1].profile.clone()],
             },
+            &[],
             None,
             300,
             None,
@@ -3908,6 +4106,7 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
         .reselect_agent_recovery_target(
             &record.attempt_id,
             &unusable([profiles[2].profile.clone()]),
+            &[],
             None,
             300,
             None,

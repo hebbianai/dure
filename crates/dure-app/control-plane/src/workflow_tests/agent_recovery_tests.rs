@@ -2629,14 +2629,15 @@ async fn recovery_skips_signed_out_full_and_same_logins_the_app_observed() {
 
 /// An account whose own Fable window is used up refuses a Fable agent even
 /// while its weekly window over every model has headroom; an agent on
-/// another model still gets it, as the account with the most headroom.
+/// another model gets it first, though the other account is fresher: the rest
+/// of its week is lost sooner, and work that needs Fable can't use it.
 #[tokio::test]
 async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
     let now = now_ms().unwrap() / 1000;
     let pool = |state: &mut ServiceState, home: &Path| {
-        let window = |kind: &str, model: Option<&str>, used: f64| {
+        let window = |kind: &str, model: Option<&str>, used: f64, hours: i64| {
             json!({"id": "window", "kind": kind, "model": model, "usedPercent": used,
-                "resetsAt": now + 6000})
+                "resetsAt": now + hours * 3600})
         };
         let path = home.join("claude-usage-snapshots.json");
         fs::write(
@@ -2644,13 +2645,13 @@ async fn recovery_skips_an_account_whose_window_for_the_agents_model_is_full() {
             json!({"schemaVersion": 1, "snapshots": [
                 {"credentialId": "fable-full", "capturedAt": now - 10, "attemptedAt": now - 10,
                     "error": null, "windows": [
-                    window("weekly", None, 30.0),
-                    window("modelWeekly", Some("Fable"), 100.0),
+                    window("weekly", None, 57.0, 22),
+                    window("modelWeekly", Some("Fable"), 100.0, 22),
                 ]},
                 {"credentialId": "working", "capturedAt": now - 10, "attemptedAt": now - 10,
                     "error": null, "windows": [
-                    window("weekly", None, 50.0),
-                    window("modelWeekly", Some("Fable"), 20.0),
+                    window("weekly", None, 5.0, 160),
+                    window("modelWeekly", Some("Fable"), 0.0, 160),
                 ]},
             ]})
             .to_string(),

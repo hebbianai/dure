@@ -161,7 +161,7 @@ pub(crate) async fn candidate(
             &policy,
             source,
             excluded,
-            &pool.launch_usage,
+            &pool.rooms,
             now,
             launch.map(|(request, _)| request),
         )

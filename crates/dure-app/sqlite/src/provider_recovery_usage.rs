@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use dure_app::{
     AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentSpawnPreviewIntentV1,
-    DomainStoreErrorV1, ProviderCredentialProfileV1, ProviderIdV1, ProviderRecoveryAccountV1,
-    ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
+    DomainStoreErrorV1, ProviderAccountRoomV1, ProviderAccountWeekV1, ProviderCredentialProfileV1,
+    ProviderIdV1, ProviderRecoveryAccountV1, ProviderRecoverySignedOutV1, ProviderRecoveryUsageV1,
 };
 use sqlx::{AssertSqlSafe, Row, SqliteConnection};
 
@@ -211,6 +213,14 @@ pub(crate) enum Run<'a> {
 }
 
 impl Run<'_> {
+    /// The Agent that moves; a start has none yet.
+    fn agent(&self) -> Option<&AgentIdV1> {
+        match self {
+            Self::Launch(_) => None,
+            Self::Agent(agent) => Some(agent),
+        }
+    }
+
     /// A preference cannot make an unreadable parent block the child.
     async fn parent_login_on(
         self,
@@ -286,61 +296,127 @@ impl Run<'_> {
     }
 }
 
+/// Less room than this for each agent that shares it (in percent of the
+/// limit) stops real work soon, however soon the rest would be lost.
+const REAL_ROOM_PERCENT: f64 = 15.0;
+
+/// One account recovery may move an Agent to, with what ranks it.
+struct UsableAccount<'a> {
+    account: &'a ProviderRecoveryAccountV1,
+    /// The share of its limit a recent reading shows used, else infinite.
+    used: f64,
+    /// Its week, with when that was read.
+    week: Option<(ProviderAccountWeekV1, i64)>,
+}
+
+impl UsableAccount<'_> {
+    /// Lower comes first, field by field: a known reading, real room, a login
+    /// the lead isn't using, one whose other model is used up, and then the
+    /// most room that is lost per hour, shared with the `arrivals` its reading
+    /// doesn't show yet. Without weekly windows only the use counts, as an
+    /// equally long week for all.
+    fn rank(&self, shared: bool, arrivals: usize, now: i64) -> (bool, bool, bool, bool, f64) {
+        const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
+        const WEEK_HOURS: f64 = ProviderAccountWeekV1::LENGTH_MS as f64 / HOUR_MS;
+        if self.used.is_infinite() {
+            return (true, false, shared, false, 0.0);
+        }
+        let room = 100.0 - self.used;
+        let Some((week, _)) = self.week else {
+            return (false, false, shared, true, -room / WEEK_HOURS);
+        };
+        let room = room / (arrivals + 1) as f64;
+        let hours = (week.ends_at_ms.saturating_sub(now) as f64 / HOUR_MS).max(1.0);
+        (
+            false,
+            room < REAL_ROOM_PERCENT,
+            shared,
+            !week.spares_other_model,
+            -room / hours,
+        )
+    }
+}
+
 /// The accounts of a policy that recovery may move an Agent to, in policy
-/// order, each with the share of its limit a recent reading shows used. An
-/// account without a recent reading counts as fuller than any with one.
+/// order. An account without a recent reading counts as fuller than any with
+/// one.
 #[derive(Default)]
-pub(crate) struct UsableAccounts<'a>(Vec<(&'a ProviderRecoveryAccountV1, f64)>);
+pub(crate) struct UsableAccounts<'a>(Vec<UsableAccount<'a>>);
 
 impl UsableAccounts<'_> {
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Among usable logins with the same freshness, prefer one the lead
-    /// isn't using. Within each group keep headroom, prior use and policy
-    /// order. Only a tie needs the scan of every Agent's runtime history.
+    /// Adds what a look at the pool found for the Agent's model. It never
+    /// makes an account's use known that the store doesn't know.
+    pub(crate) fn with_rooms(mut self, rooms: &[ProviderAccountRoomV1], now: i64) -> Self {
+        for entry in &mut self.0 {
+            if entry.used.is_finite()
+                && let Some(room) = recent_room(rooms, entry.account, now)
+            {
+                entry.used = entry.used.max(room.usage.used_percent.unwrap_or(0.0));
+                entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
+            }
+        }
+        self
+    }
+
+    /// The account to take first by `UsableAccount::rank`, then by prior use
+    /// and policy order. Only a tie needs the scan of every Agent's runtime
+    /// history. Without a `run` the choice is for a group that moves
+    /// together, so agents that arrive don't change it halfway.
     pub(crate) async fn best_on(
         self,
         connection: &mut SqliteConnection,
         run: Option<Run<'_>>,
+        now: i64,
     ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
         let first = match self.0.as_slice() {
             [] => return Ok(None),
-            [(only, _)] => return Ok(Some((*only).clone())),
-            [(first, _), ..] => first,
+            [only] => return Ok(Some(only.account.clone())),
+            [first, ..] => first.account,
+        };
+        let provider = &first.profile.provider_id;
+        let oldest_reading = self.0.iter().filter_map(|entry| Some(entry.week?.1)).min();
+        let arrivals = match (&run, oldest_reading) {
+            (Some(run), Some(since)) => {
+                Arrivals::read_on(connection, provider, since, run.agent()).await?
+            }
+            _ => Arrivals::default(),
         };
         let parent = match run {
-            Some(run) => {
-                run.parent_login_on(connection, &first.profile.provider_id)
-                    .await
-            }
+            Some(run) => run.parent_login_on(connection, provider).await,
             None => None,
         };
-        let rank = |(account, used): &(&ProviderRecoveryAccountV1, f64)| {
-            let shared = parent
-                .as_ref()
-                .is_some_and(|p| account.profile.is_login(p.profile()));
-            (used.is_infinite(), shared, *used)
-        };
-        let best_rank = self
+        let ranked = self
             .0
             .iter()
-            .map(rank)
-            .reduce(|a, b| if a < b { a } else { b })
-            .unwrap();
-        let tied = self
-            .0
+            .map(|entry| {
+                let shared = parent
+                    .as_ref()
+                    .is_some_and(|p| entry.account.profile.is_login(p.profile()));
+                let arrived = entry.week.map_or(0, |(_, read_at)| {
+                    arrivals.on(&entry.account.profile, read_at)
+                });
+                (entry.rank(shared, arrived, now), entry.account)
+            })
+            .collect::<Vec<_>>();
+        let best_rank = ranked
+            .iter()
+            .map(|(rank, _)| *rank)
+            .reduce(|a, b| if a < b { a } else { b });
+        let tied = ranked
             .into_iter()
-            .filter(|entry| rank(entry) == best_rank)
-            .map(|(account, _)| account)
+            .filter(|(rank, _)| Some(*rank) == best_rank)
+            .map(|(_, account)| account)
             .collect::<Vec<_>>();
         let best = match tied.as_slice() {
             [] => None,
             [only] => Some(*only),
             [first, ..] => {
                 // A policy names accounts of its own provider only.
-                let ran = ran_logins_on(connection, &first.profile.provider_id).await?;
+                let ran = ran_logins_on(connection, provider).await?;
                 tied.iter()
                     .find(|account| ran.contains(&account.profile))
                     .or(Some(first))
@@ -348,6 +424,95 @@ impl UsableAccounts<'_> {
             }
         };
         Ok(best.cloned())
+    }
+}
+
+/// The room a recent look found for `account`.
+fn recent_room<'a>(
+    rooms: &'a [ProviderAccountRoomV1],
+    account: &ProviderRecoveryAccountV1,
+    now: i64,
+) -> Option<&'a ProviderAccountRoomV1> {
+    rooms
+        .iter()
+        .find(|room| room.usage.profile == account.profile)
+        .filter(|room| recent(room.usage.observed_at_ms, now))
+}
+
+/// Agents that took a login since a reading (?2) of it, and those a recovery
+/// is about to move there: a start as planned, and each Agent's selection.
+/// Their work isn't in the reading yet.
+const ARRIVED: &str = r#"
+SELECT agent_id,
+       json_extract(selection_json, '$.executionProfile.reference_id') AS reference_id,
+       json_extract(selection_json, '$.executionProfile.credential_generation')
+           AS credential_generation,
+       updated_at_ms AS at_ms
+FROM agent_runtime_selections
+WHERE provider_id = ?1 AND updated_at_ms > ?2
+UNION ALL
+SELECT json_extract(receipt_json, '$.plan.agentId'),
+       json_extract(receipt_json, '$.plan.request.executionProfile.reference_id'),
+       json_extract(receipt_json, '$.plan.request.executionProfile.credential_generation'),
+       created_at_ms
+FROM agent_spawn_receipts
+WHERE created_at_ms > ?2 AND state != 'failed'
+  AND json_extract(receipt_json, '$.plan.request.providerId') = ?1
+UNION ALL
+SELECT agent_id,
+       json_extract(record_json, '$.target.profile.referenceId'),
+       json_extract(record_json, '$.target.profile.credentialGeneration'),
+       NULL
+FROM agent_recoveries
+WHERE json_extract(record_json, '$.target.profile.providerId') = ?1
+"#;
+
+/// Each Agent that `ARRIVED` finds, with its login and when it took it;
+/// `None` while a recovery still moves it.
+#[derive(Default)]
+struct Arrivals(Vec<(String, RegisteredLogin, Option<i64>)>);
+
+impl Arrivals {
+    async fn read_on(
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+        since: i64,
+        except: Option<&AgentIdV1>,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        let accounts = RegisteredAccounts::read_on(connection, provider_id).await?;
+        let unfinished = crate::agent_recovery::UNFINISHED;
+        let rows = sqlx::query(AssertSqlSafe(format!("{ARRIVED} AND {unfinished}")))
+            .bind(provider_id.as_str())
+            .bind(since)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("read_provider_recovery_arrivals", error))?;
+        Ok(Self(
+            rows.into_iter()
+                .filter_map(|row| {
+                    let agent: String = row.get("agent_id");
+                    let login = accounts.login(&AgentExecutionProfileV1::CredentialReference {
+                        // The provider's default login names no account.
+                        reference_id: row.get::<Option<String>, _>("reference_id")?,
+                        credential_generation: row.get("credential_generation"),
+                    });
+                    (except.map(AgentIdV1::as_str) != Some(agent.as_str()))
+                        .then(|| (agent, login, row.get("at_ms")))
+                })
+                .collect(),
+        ))
+    }
+
+    /// How many Agents came to `account`'s login after `read_at`.
+    fn on(&self, account: &ProviderCredentialProfileV1, read_at: i64) -> usize {
+        self.0
+            .iter()
+            .filter(|(_, login, at)| {
+                at.is_none_or(|at| at > read_at) && account.is_login(login.profile())
+            })
+            .map(|(agent, ..)| agent)
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 }
 
@@ -374,7 +539,11 @@ impl OpenAccounts {
                             .iter()
                             .any(|profile| same_login(profile, &account.profile))
                 })
-                .map(|(account, used)| (account, *used))
+                .map(|(account, used)| UsableAccount {
+                    account,
+                    used: *used,
+                    week: None,
+                })
                 .collect(),
         )
     }
@@ -452,7 +621,7 @@ impl crate::SqliteDomainStore {
         policy: &dure_app::ProviderRecoveryPolicyV1,
         source: &AgentExecutionProfileV1,
         excluded: &[ProviderCredentialProfileV1],
-        readings: &[ProviderRecoveryUsageV1],
+        rooms: &[ProviderAccountRoomV1],
         now: i64,
         launch: Option<&AgentSpawnPreviewIntentV1>,
     ) -> Result<Option<ProviderRecoveryAccountV1>, DomainStoreErrorV1> {
@@ -464,18 +633,16 @@ impl crate::SqliteDomainStore {
         let login = RegisteredLogin::read_on(&mut connection, &policy.provider_id, source).await?;
         let open = open_accounts_on(&mut connection, &policy.accounts, now).await?;
         let mut candidates = open.usable_from(&login, excluded);
-        candidates.0.retain_mut(|(account, used)| {
-            let Some(reading) = readings
-                .iter()
-                .find(|reading| reading.profile == account.profile)
-            else {
+        candidates.0.retain_mut(|entry| {
+            let Some(room) = recent_room(rooms, entry.account, now) else {
                 return false;
             };
-            *used = reading.used_percent.unwrap_or(f64::INFINITY);
-            recent(reading.observed_at_ms, now) && *used < 100.0
+            entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
+            entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
+            entry.used < 100.0
         });
         candidates
-            .best_on(&mut connection, launch.map(Run::Launch))
+            .best_on(&mut connection, launch.map(Run::Launch), now)
             .await
     }
 }
@@ -492,7 +659,7 @@ pub(crate) async fn select_on(
     open_accounts_on(connection, accounts, observed_at_ms)
         .await?
         .usable_from(source, unusable)
-        .best_on(connection, None)
+        .best_on(connection, None, observed_at_ms)
         .await
 }
 
@@ -616,7 +783,7 @@ mod tests {
             let UsableAccounts(accounts) = open.usable_from(source, unusable);
             accounts
                 .into_iter()
-                .map(|(account, _)| account.name.clone())
+                .map(|entry| entry.account.name.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(offered(&login("a"), &[]), ["b", "c"]);

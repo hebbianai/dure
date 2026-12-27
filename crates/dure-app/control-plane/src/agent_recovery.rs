@@ -442,6 +442,7 @@ async fn check_target(
         .reselect_agent_recovery_target(
             record.attempt_id(),
             &pool.set_aside,
+            &pool.rooms,
             None,
             observed_at_ms,
             last_turn_finished_at_ms,
@@ -460,15 +461,23 @@ async fn check_target(
         {
             break;
         }
-        record = set_aside_target(state, &record, "agent_recovery_target_signed_out").await?;
+        record = set_aside_target(
+            state,
+            &record,
+            &pool.rooms,
+            "agent_recovery_target_signed_out",
+        )
+        .await?;
     }
     Ok(record)
 }
 
 /// Sets the current target aside for this attempt and selects the next one.
+/// Without `rooms` the next pass's `check_target` ranks the rest again.
 async fn set_aside_target(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
+    rooms: &[dure_app::ProviderAccountRoomV1],
     code: &str,
 ) -> Result<AgentRecoveryAttemptV1, &'static str> {
     let last_turn_finished_at_ms = native_turn_finished_at(state, record).await?;
@@ -484,6 +493,7 @@ async fn set_aside_target(
         .reselect_agent_recovery_target(
             record.attempt_id(),
             &set_aside,
+            rooms,
             Some(code),
             now_ms().map_err(|_| "agent_recovery_clock_unavailable")?,
             last_turn_finished_at_ms,
@@ -1002,7 +1012,7 @@ async fn advance_locked(
                     )
                     .await;
                 }
-                record = set_aside_target(state, &record, REPAIR_REQUIRED).await?;
+                record = set_aside_target(state, &record, &[], REPAIR_REQUIRED).await?;
                 continue;
             }
             // The stop kept the source, read again after its journal was
@@ -1017,7 +1027,7 @@ async fn advance_locked(
                         crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE.to_owned()
                     });
                 if transition.as_ref().is_some_and(kept_for_target_login) {
-                    record = set_aside_target(state, &record, &code).await?;
+                    record = set_aside_target(state, &record, &[], &code).await?;
                     continue;
                 }
                 return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
@@ -1110,7 +1120,7 @@ async fn advance_locked(
             // reads why from its journal, as a replay does.
             Some(AgentRuntimeTransitionStateV1::RepairRequired) => continue,
             None if login_refused_before_admission(&error.code) => {
-                record = set_aside_target(state, &record, &error.code).await?;
+                record = set_aside_target(state, &record, &[], &error.code).await?;
                 continue;
             }
             // The login it switches to kept the source, so another account
@@ -1119,7 +1129,7 @@ async fn advance_locked(
                 let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
                     .unwrap_or(&error.code)
                     .to_owned();
-                record = set_aside_target(state, &record, &code).await?;
+                record = set_aside_target(state, &record, &[], &code).await?;
                 continue;
             }
             // Any other refusal, such as the source's, is not the
