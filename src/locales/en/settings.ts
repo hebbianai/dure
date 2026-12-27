@@ -18,6 +18,8 @@ export const settingsEnglishTranslations = {
 	"settings.nav.keyword.activeAccount": "Active account",
 	"settings.nav.keyword.permissionPrompts": "Permission prompts skipped",
 	"settings.nav.keyword.otherAgents": "Other agents",
+	"settings.nav.keyword.extensions": "Extensions",
+	"settings.nav.keyword.pluginCatalog": "Plugin catalog",
 	"settings.agents.new": "New agents",
 	"settings.agents.permissions": "Permissions for new agents",
 	"settings.agents.byProvider": "By provider",

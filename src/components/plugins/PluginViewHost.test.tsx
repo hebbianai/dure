@@ -8,41 +8,27 @@ import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection"
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
-const mocks = vi.hoisted(() => ({
-	openGitHubWorkspace: vi.fn(),
-}));
-
 vi.mock("@/components/plugins/IssueTrackerView", () => ({
 	IssueTrackerView: ({ viewId }: { viewId: string }) => <div>Issue list: {viewId}</div>,
 }));
 
-vi.mock("@/components/github/GitHubWorkspacePanel", () => ({
-	GitHubSidebarWorkspace: ({ projectId }: { projectId?: string }) => (
-		<div>GitHub sidebar · {projectId}</div>
-	),
-}));
-
-vi.mock("@/lib/workspace/dock/openGitHubWorkspacePanel", () => ({
-	openGitHubWorkspacePanel: mocks.openGitHubWorkspace,
-}));
-
 import { PluginViewHost } from "@/components/plugins/PluginViewHost";
 
-const githubContainer = {
+const trackerContainer = {
 	plugin: {
 		manifest: {
 			schema_version: 2,
-			id: "dure.github",
-			publisher: "dure",
+			id: "example.tracker",
+			publisher: "example",
 			version: "0.1.0",
-			display_name: "GitHub",
+			display_name: "Tracker",
 			host_api: { min_inclusive: 1, max_inclusive: 2 },
 			agent_integrations: [],
 		},
 		compatibility: {
 			status: "supported",
 			negotiated_host_api_version: 2,
-			contributions: [{ id: "dure.github.issue-tracker", family: "dure.issue-tracker", family_api_version: 1, placement: "workspace" }],
+			contributions: [{ id: "example.tracker.issue-tracker", family: "dure.issue-tracker", family_api_version: 1, placement: "workspace" }],
 			ignored_optional_contributions: [],
 			enabled_agent_integrations: [],
 			ignored_optional_agent_integrations: [],
@@ -53,86 +39,82 @@ const githubContainer = {
 		settings_contribution: null,
 		issue_tracker_contributions: [
 			{
-				contribution_id: "dure.github.issue-tracker",
+				contribution_id: "example.tracker.issue-tracker",
 				provider: {
 					schema_version: 1,
-					provider: "github",
+					provider: "tracker",
 					operations: ["list", "show"],
 				},
 			},
 		],
 		view_contributions: [],
 	},
-	contributionId: "dure.github.views",
+	contributionId: "example.tracker.views",
 	container: {
-		id: "dure.github.issues",
+		id: "example.tracker.issues",
 		location: "primary_sidebar",
-		title: { default: "GitHub" },
-		icon: "github",
+		title: { default: "Tracker" },
+		icon: "issues",
 	},
 	views: [
 		{
-			id: "dure.github.issues.list",
-			container_id: "dure.github.issues",
+			id: "example.tracker.issues.list",
+			container_id: "example.tracker.issues",
 			title: { default: "Issues" },
 			kind: "issue_tracker",
-			provider_contribution_id: "dure.github.issue-tracker",
+			provider_contribution_id: "example.tracker.issue-tracker",
 			default_query: "list",
 		},
 	],
 } as unknown as DurePluginViewContainer;
 
-describe("PluginViewHost GitHub workspace entry", () => {
+describe("PluginViewHost", () => {
 	beforeEach(() => {
 		useWindowSidebarStore.setState({ pluginSelection: null });
 		setLang("en");
 		useStore.setState({
 			language: "en",
 			activeSpaceId: "space-1",
-			focusCtx: {
-				cwd: "/work/repo",
-				source: "local",
-				label: "repo",
-			},
-			projects: [
-				{
-					id: "project-1",
-					name: "Repository",
-					path: "/work/repo",
-					kind: "local",
-					isRepo: true,
-				},
-			],
 		});
 	});
 
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
-		useStore.setState({ focusCtx: null, projects: [] });
 		setLang("ko");
 	});
 
-	it("opens the full GitHub work surface for the focused repository", () => {
-		render(<PluginViewHost contribution={githubContainer} />);
-		expect(screen.getByText("GitHub sidebar · project-1")).toBeTruthy();
+	it("renders a dure.github container through the generic plugin host without a dedicated GitHub workspace button", () => {
+		const githubContribution: DurePluginViewContainer = {
+			...trackerContainer,
+			plugin: {
+				...trackerContainer.plugin,
+				manifest: { ...trackerContainer.plugin.manifest, id: "dure.github", display_name: "GitHub" },
+			},
+			container: { ...trackerContainer.container, title: { default: "GitHub" } },
+		};
+		render(<PluginViewHost contribution={githubContribution} />);
+		expect(screen.getByText(`Issue list: ${trackerContainer.views[0].id}`)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Open GitHub workspace" })).toBeNull();
+	});
 
-		fireEvent.click(
-			screen.getByRole("button", { name: "Open GitHub workspace" }),
-		);
-
-		expect(mocks.openGitHubWorkspace).toHaveBeenCalledWith(
-			"space-1",
-			"project-1",
-			"Repository",
-		);
+	it("shows the provider-unavailable fallback when a container has no matching provider", () => {
+		const emptyContribution: DurePluginViewContainer = {
+			...trackerContainer,
+			plugin: {
+				...trackerContainer.plugin,
+				issue_tracker_contributions: [],
+			},
+		};
+		render(<PluginViewHost contribution={emptyContribution} />);
+		expect(screen.queryByText(/Issue list:/)).toBeNull();
+		expect(screen.getByRole("alert")).toBeTruthy();
 	});
 
 	it("follows external view navigation and retires a removed view without resurrecting it", () => {
 		const contribution: DurePluginViewContainer = {
-			...githubContainer,
-			plugin: { ...githubContainer.plugin, manifest: { ...githubContainer.plugin.manifest, id: "example.tracker" } },
-			views: [githubContainer.views[0], { ...githubContainer.views[0], id: "pane-claims", title: { default: "Claims" } }],
+			...trackerContainer,
+			views: [trackerContainer.views[0], { ...trackerContainer.views[0], id: "pane-claims", title: { default: "Claims" } }],
 		};
 		const { rerender } = render(<PluginViewHost contribution={contribution} />);
 		act(() => useWindowSidebarStore.getState().openPluginView({ containerKey: pluginSidebarContainerKey(contribution), viewId: "pane-claims" }));

@@ -59,24 +59,11 @@ export const RAIL_VIEWS = [
 		keywords: ["channels", "team"],
 		needsTeamSpace: true,
 	},
-	// The id is the persisted key of the panel that became Sessions.
-	{
-		id: "recovery",
-		rule: "more",
-		label: () => t("common.session"),
-		keywords: ["sessions", "history", "resume"],
-	},
 	{
 		id: "files",
 		rule: "more",
 		label: () => t("common.file"),
 		keywords: ["files", "folders"],
-	},
-	{
-		id: "ssh",
-		rule: "more",
-		label: () => "SSH",
-		keywords: ["ssh", "servers", "hosts"],
 	},
 	// The id is the persisted key of Source Control.
 	{
@@ -193,10 +180,17 @@ export const GITHUB_PLUGIN_ID = "dure.github";
  * rules, and opening views from More (#4620). */
 export const RAIL_VIEWS_EXPLICIT_VERSION = 2;
 
+/** Built-in rail views retired in #4620 whose legacy marks are dropped on load. */
+const RETIRED_RAIL_VIEW_IDS: ReadonlySet<string> = new Set([
+	"ssh",
+	"recovery",
+]);
+
 /**
  * Saved marks, read from durable state. Versions before
  * RAIL_VIEWS_EXPLICIT_VERSION stored automatic `"shown"` marks; drop those
  * once on upgrade while preserving explicit `"hidden"` choices (#4620).
+ * Retired built-in views are dropped regardless of schema version.
  */
 export function normalizeRailViewMarks(
 	value: unknown,
@@ -207,7 +201,8 @@ export function normalizeRailViewMarks(
 	return Object.fromEntries(
 		Object.entries(value).filter(
 			(entry): entry is [string, RailViewMark] =>
-				entry[1] === "hidden" || (keepShown && entry[1] === "shown"),
+				!RETIRED_RAIL_VIEW_IDS.has(entry[0]) &&
+				(entry[1] === "hidden" || (keepShown && entry[1] === "shown")),
 		),
 	);
 }

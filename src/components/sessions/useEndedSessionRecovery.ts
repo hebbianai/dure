@@ -17,7 +17,7 @@ import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/man
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import {
-	openConversationInSessions,
+	openConversationInWorkImporter,
 	type SessionsPaneTarget,
 } from "@/lib/sessions/sessionsPaneTarget";
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
@@ -122,7 +122,7 @@ export function useEndedSessionRecovery(
 							workspaceId: holder.workspaceId,
 						};
 						if (openHeldConversation) openHeldConversation(target);
-						else void openConversationInSessions(target);
+						else void openConversationInWorkImporter(target);
 					},
 				}
 			: {}),
