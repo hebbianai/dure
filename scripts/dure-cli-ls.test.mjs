@@ -1533,11 +1533,9 @@ describe("dure ls recovery waits", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
     const resetsAtMs = inTwoHoursTenMinutes();
-    const stopped = (index) => {
-      const session = hmuxSession(index);
-      return { ...session, agent_runtime_state: { ...session.agent_runtime_state, terminal_epoch: "terminal-1",
-        lifecycle: "running", activity: "waiting", attention: "error", attention_id: `attention-${index}` } };
-    };
+    const stopped = (index) => hmuxSession(index, { agentRuntimeState: { terminal_epoch: "terminal-1", revision: "2",
+      observed_through_output_seq: "11", lifecycle: "running", activity: "waiting", attention: "error",
+      attention_id: `attention-${index}`, source: "provider_event", turn_completed_count: "1" } });
     const limit = (index, overrides) => ({ agentId: `remote-agent-${index}`, terminalEpoch: "terminal-1",
       attentionId: `attention-${index}`, models: "Claude and GPT models", resetsAtMs, ...overrides });
     const remote = installRemoteBackendFixture(root, [1, 2, 3, 4, 5].map(stopped), {

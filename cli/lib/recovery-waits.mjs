@@ -77,10 +77,10 @@ export async function readRecoveryWaits(backend, {
  * itself; a terminal's is the one of `limits` for its Host's open error. */
 export function sessionLimitStop(session, limits) {
   const { chatRuntime: chat, runtime } = session;
+  const shown = runtime?.agentRuntimeState;
   if (chat) return chat.limitResetsAtMs ? { models: chat.limitModels ?? null, resetsAtMs: chat.limitResetsAtMs } : null;
-  const attentionId = runtime?.agentRuntimeState?.attentionId;
-  const limit = attentionId && limits?.find((one) =>
-    one.attentionId === attentionId && one.terminalEpoch === runtime.generation?.terminalEpoch);
+  const limit = shown?.attentionId && limits?.find((one) =>
+    one.attentionId === shown.attentionId && one.terminalEpoch === shown.terminalEpoch);
   return limit ? { models: limit.models, resetsAtMs: limit.resetsAtMs } : null;
 }
 
