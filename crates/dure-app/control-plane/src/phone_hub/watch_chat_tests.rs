@@ -565,6 +565,7 @@ async fn an_old_failure_of_an_agent_seen_starting_is_not_announced() {
         attention_since_ms: None,
         compacting_since_ms: None,
         held_until_ms: None,
+        turn_failure: None,
         timeline_epoch: chat.binding.timeline_epoch.clone(),
         turn_completed_sequence: "0".to_owned(),
         background_work: None,

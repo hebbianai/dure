@@ -104,11 +104,121 @@ pub fn sign_in_missing(
     }
 }
 
+/// Whether agy still needs the person's first answers on this login.
+/// The launcher's invocation supplies both directories. Neither they nor
+/// the cache may redirect the read to another account.
+#[must_use]
+pub fn first_setup_open(
+    provider_id: &str,
+    [provider, login]: [&Path; 2],
+    owner: Option<u32>,
+) -> bool {
+    if provider_id != "antigravity" {
+        return false;
+    }
+    let cache = login.join("cache");
+    for directory in [provider, login, &cache] {
+        match std::fs::symlink_metadata(directory) {
+            Ok(meta) if meta.is_dir() && claude_config::owned_by(&meta, owner) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            _ => return false,
+        }
+    }
+    match claude_config::read(&cache.join("onboarding.json"), owner) {
+        Document::Read(config) => config.get("onboardingComplete") == Some(&Value::Bool(false)),
+        Document::Absent => {
+            // agy creates an empty directory at sign-in. Dure can also
+            // link it to conversations shared with other logins.
+            let conversations = login.join("conversations");
+            claude_config::is_absent(&login.join("history.jsonl"))
+                && match std::fs::symlink_metadata(&conversations) {
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    Ok(meta) if meta.is_symlink() => true,
+                    Ok(meta) => {
+                        meta.is_dir()
+                            && claude_config::owned_by(&meta, owner)
+                            && std::fs::read_dir(conversations)
+                                .is_ok_and(|mut entries| entries.next().is_none())
+                    }
+                }
+        }
+        Document::Unreadable => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
+
+    #[test]
+    fn first_setup_requires_a_positive_reading_on_the_selected_login() {
+        let root = tempfile::tempdir().unwrap();
+        let gemini = root.path().join(".gemini");
+        let login = gemini.join("antigravity-cli");
+        let cache = login.join("cache");
+        let file = cache.join("onboarding.json");
+        std::fs::create_dir_all(&login).unwrap();
+        let open = |provider, owner| first_setup_open(provider, [&gemini, &login], owner);
+        let agy = || open("antigravity", None);
+        assert!(agy(), "never opened");
+        assert!(!open("claude", None));
+        assert!(!open("codex", None));
+        for name in ["history.jsonl", "conversations"] {
+            let used = login.join(name);
+            std::fs::write(&used, "").unwrap();
+            assert!(!agy(), "{name}");
+            std::fs::remove_file(used).unwrap();
+        }
+        std::fs::create_dir(&cache).unwrap();
+        std::fs::create_dir(login.join("conversations")).unwrap();
+        let conversations = login.join("conversations");
+        assert!(agy(), "agy creates empty conversations before sign-in");
+        std::fs::write(conversations.join("used"), "").unwrap();
+        assert!(!agy());
+        #[cfg(unix)]
+        {
+            let shared = root.path().join("shared");
+            std::fs::rename(&conversations, &shared).unwrap();
+            std::os::unix::fs::symlink(shared, &conversations).unwrap();
+            assert!(agy(), "a shared transcript belongs to another login");
+            std::fs::write(login.join("history.jsonl"), "").unwrap();
+            assert!(!agy());
+        }
+        let unfinished = r#"{"onboardingComplete":false,"consumerOnboardingComplete":true}"#;
+        std::fs::write(&file, unfinished).unwrap();
+        assert!(agy(), "the flag outranks earlier use");
+        #[cfg(unix)]
+        assert!(!open("antigravity", Some(u32::MAX)));
+        for document in [
+            r#"{"onboardingComplete":true,"consumerOnboardingComplete":true,"enterpriseOnboardingComplete":false}"#,
+            r#"{"onboardingComplete":"false"}"#,
+            "{}",
+            "[]",
+            "{",
+        ] {
+            std::fs::write(&file, document).unwrap();
+            assert!(!agy(), "{document}");
+        }
+        let mut oversized = unfinished.as_bytes().to_vec();
+        oversized.resize(claude_config::MAX_CONFIG_BYTES as usize + 1, b' ');
+        std::fs::write(&file, oversized).unwrap();
+        assert!(!agy(), "too large");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = root.path().join("onboarding.json");
+            std::fs::write(&outside, unfinished).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            symlink(&outside, &file).unwrap();
+            assert!(!agy());
+            std::fs::remove_file(&file).unwrap();
+            std::fs::remove_dir(&cache).unwrap();
+            symlink(root.path(), &cache).unwrap();
+            assert!(!agy());
+        }
+    }
 
     fn reports(provider: &str, command: &[&str]) -> bool {
         let arguments: Vec<String> = command[1..].iter().map(|one| (*one).to_owned()).collect();
