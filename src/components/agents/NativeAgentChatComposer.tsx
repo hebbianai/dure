@@ -95,9 +95,11 @@ export function NativeAgentChatComposer({
 	// The approval or question the agent waits on, shown until this chat's
 	// answer to it reached the terminal, on the card every surface shows.
 	const requests = useNativeAgentRequests(agent, runtime, chat);
-	// A request only the terminal answers: the card says so and leads there,
-	// so the composer need not repeat it.
-	const { answersHere, answersInTerminal } = requests;
+	// A request only the terminal answers, or one that is answered: the card
+	// says so, so the composer need not repeat it.
+	const { answersHere, answersInTerminal, stage } = requests;
+	const requestSaysMore =
+		answersInTerminal || stage === "sent" || stage === "answered";
 	const send = useNativeAgentPromptSend({
 		agent,
 		runtime,
@@ -229,7 +231,7 @@ export function NativeAgentChatComposer({
 				},
 				readOnly: sending || chatDraft.moving,
 				"aria-describedby":
-					reason && !answersInTerminal ? reasonId : undefined,
+					reason && !requestSaysMore ? reasonId : undefined,
 			}}
 			controls={
 				<>
@@ -246,7 +248,7 @@ export function NativeAgentChatComposer({
 							onClick={onContinueInTerminal}
 						/>
 					)}
-					{reason && !rehostStrip && !answersInTerminal && (
+					{reason && !rehostStrip && !requestSaysMore && (
 						<ChatComposerReason
 							id={reasonId}
 							// The transcript shows a working agent's one live line;
