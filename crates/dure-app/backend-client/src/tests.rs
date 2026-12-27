@@ -148,6 +148,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));

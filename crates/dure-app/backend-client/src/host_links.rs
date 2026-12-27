@@ -181,7 +181,7 @@ pub fn profile_links(
     (links, unread)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::Value;

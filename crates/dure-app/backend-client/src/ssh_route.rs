@@ -13,17 +13,18 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Read as _;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 
+use dure_private_files::{Entry, open_without_following};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 use tokio::time::{Duration, Instant, timeout_at};
 
+use crate::kept_file::owner_only_regular;
 use crate::{
     DureBackendTransportError, ProfileTransport, SelectedProfile, effective_connect_timeout_ms,
     ssh_references, valid_profile_id,
@@ -221,17 +222,8 @@ fn shell_word(word: &str) -> String {
 /// details carry the route's code and the jump host that stopped it, for a
 /// caller that words the refusal itself.
 pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportError> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(report)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || metadata.len() > MAX_REPORT_BYTES
-    {
+    let mut file = open_without_following(report, OpenOptions::new().read(true)).ok()?;
+    if !owner_only_regular(&Entry::of(&file).ok()?, MAX_REPORT_BYTES) {
         return None;
     }
     let mut source = Vec::new();
@@ -428,7 +420,7 @@ pub(crate) async fn proxy_command_for(
     .map(Some)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::fixture_executable::write_fixture_executable;

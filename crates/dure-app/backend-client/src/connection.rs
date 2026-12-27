@@ -7,10 +7,10 @@ use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
 use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Duration, Instant, timeout_at};
 
+use crate::local_stream::LocalStream;
 use crate::peer::BackendProgram;
 use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
 };
 
 pub enum PersistentConnection {
-    Local(BufReader<UnixStream>),
+    Local(BufReader<LocalStream>),
     Ssh {
         child: Box<Child>,
         stdin: ChildStdin,
@@ -83,7 +83,7 @@ fn has_ended(child: &mut Child) -> Result<bool, DureBackendTransportError> {
         })
 }
 
-pub fn verify_local_backend_peer(stream: &UnixStream) -> Result<(), DureBackendTransportError> {
+pub fn verify_local_backend_peer(stream: &LocalStream) -> Result<(), DureBackendTransportError> {
     crate::local_stream::serves_this_account(stream).map_err(Into::into)
 }
 
@@ -126,8 +126,8 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
 async fn connect_local(
     path: &Path,
     deadline: Instant,
-) -> Result<BufReader<UnixStream>, DureBackendTransportError> {
-    let stream = timeout_at(deadline, UnixStream::connect(path))
+) -> Result<BufReader<LocalStream>, DureBackendTransportError> {
+    let stream = timeout_at(deadline, LocalStream::connect(path))
         .await
         .map_err(|_| {
             DureBackendTransportError::new(
@@ -241,6 +241,12 @@ async fn spawn_ssh(
             "the selected backend endpoint is unsupported",
         ));
     };
+    if cfg!(windows) {
+        return Err(DureBackendTransportError::new(
+            "backend_transport_ssh_unavailable",
+            "Dure on Windows can't connect to servers yet",
+        ));
+    }
     let references = selected.ssh_references.as_ref().ok_or_else(|| {
         DureBackendTransportError::new(
             "backend_transport_reference_unavailable",
