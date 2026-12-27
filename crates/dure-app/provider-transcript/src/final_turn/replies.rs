@@ -2,7 +2,7 @@
 //! message. A message may have steered a turn that started much earlier.
 use std::collections::VecDeque;
 
-use super::{FOLLOWED, FinalTurn, ended, read_for_reply, timestamp};
+use super::{FOLLOWED, FinalTurn, TypedMessage, ended, read_for_reply, timestamp};
 use crate::{
     MAX_TRANSCRIPT_ENTRIES, MAX_TRANSCRIPT_OUTPUT_BYTES, MAX_TRANSCRIPT_SOURCE_BYTES,
     TranscriptFile, TranscriptRoots, conversation_path, provider_parsers,
@@ -26,15 +26,17 @@ pub fn read_since(
     provider: &str,
     conversation: &str,
     initial: Option<u64>,
+    typed: Option<TypedMessage>,
     earlier: impl Fn(&str) -> bool,
 ) -> Result<ReplyHistory, String> {
     if !matches!(provider, "claude" | "codex") {
         // Keep branch selection and provider-specific timeline semantics.
-        return read_for_reply(roots, provider, conversation, initial).map(ReplyHistory::latest);
+        return read_for_reply(roots, provider, conversation, initial, typed)
+            .map(ReplyHistory::latest);
     }
     let path = conversation_path(roots, provider, conversation)?;
     let (parse, _) = provider_parsers(provider)?;
-    FOLLOWED.history(&path, provider, parse, initial, Some(&earlier))
+    FOLLOWED.history(&path, provider, parse, initial, typed, Some(&earlier))
 }
 
 impl ReplyHistory {
@@ -269,7 +271,7 @@ mod tests {
         )
         .unwrap();
         let read = || {
-            read_since(&roots, "claude", "wait", None, |_| false)
+            read_since(&roots, "claude", "wait", None, None, |_| false)
                 .unwrap()
                 .turns
         };
@@ -317,6 +319,74 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_message_keeps_only_its_number_among_the_inputs() {
+        fn typed(text: &str) -> Option<u64> {
+            text.strip_prefix("Typed message ")?.parse().ok()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let roots = TranscriptRoots::in_state_directory(root.path());
+        let project = roots.claude_projects.join("project");
+        for dir in [&project, &roots.codex_sessions, &roots.pi_sessions] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let claude = [
+            json!({"type":"user","uuid":"one","timestamp":"01","message":{"role":"user",
+                "content":[{"type":"text","text":"Typed message 7"}]}}),
+            json!({"type":"attachment","attachment":{"type":"queued_command",
+                "commandMode":"prompt","origin":{"kind":"human"},"prompt":"Typed message 8"}}),
+            json!({"type":"user","uuid":"two","message":{"content":"Typed message seven"}}),
+            json!({"type":"assistant","timestamp":"02",
+                "message":{"content":"Done","stop_reason":"end_turn"}}),
+        ];
+        let codex = [
+            json!({"type":"session_meta","payload":{"id":"typed"}}),
+            json!({"type":"event_msg","timestamp":"01",
+                "payload":{"type":"task_started","turn_id":"one"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"Typed message 7"}]}}),
+            json!({"type":"event_msg","payload":{"type":"user_message",
+                "message":"Typed message 8"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message",
+                "message":"Typed message seven"}}),
+            json!({"type":"event_msg","timestamp":"02",
+                "payload":{"type":"task_complete","last_agent_message":"Done"}}),
+        ];
+        let pi = [
+            json!({"type":"session","version":3,"id":"typed","timestamp":"01","cwd":"/p"}),
+            json!({"type":"message","id":"a","parentId":null,"timestamp":"01",
+                "message":{"role":"user","content":"Typed message 7"}}),
+            json!({"type":"message","id":"b","parentId":"a","timestamp":"01",
+                "message":{"role":"user","content":"Typed message 8"}}),
+            json!({"type":"message","id":"c","parentId":"b","timestamp":"01",
+                "message":{"role":"user","content":"Typed message seven"}}),
+            json!({"type":"message","id":"d","parentId":"c","timestamp":"02",
+                "message":{"role":"assistant","stopReason":"stop",
+                    "content":[{"type":"text","text":"Done"}]}}),
+        ];
+        let write = |path: std::path::PathBuf, rows: &[serde_json::Value]| {
+            let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+            std::fs::write(path, rows).unwrap();
+        };
+        write(project.join("typed.jsonl"), &claude);
+        write(roots.codex_sessions.join("rollout-typed.jsonl"), &codex);
+        write(roots.pi_sessions.join("2026-12-27_typed.jsonl"), &pi);
+        use super::super::InputOrigin::{Unattributed, WorkMessage};
+        for provider in ["claude", "codex", "pi"] {
+            let inputs = |typed: Option<TypedMessage>| {
+                let history = read_since(&roots, provider, "typed", None, typed, |_| false);
+                let turn = history.unwrap().turns.pop().unwrap();
+                assert_eq!(turn.response.as_deref(), Some("Done"), "{provider}");
+                turn.inputs
+            };
+            let known = [WorkMessage(7), WorkMessage(8), Unattributed];
+            assert_eq!(inputs(Some(typed)), known, "{provider}");
+            // A reader that knows no typed text never gets another's reading.
+            assert_eq!(inputs(None), [const { Unattributed }; 3], "{provider}");
+            assert_eq!(inputs(Some(typed)), known, "{provider}");
+        }
+    }
+
+    #[test]
     fn a_full_discovery_pass_keeps_its_waiting_transcripts() {
         let root = tempfile::tempdir().unwrap();
         let roots = TranscriptRoots::in_state_directory(root.path());
@@ -331,7 +401,7 @@ mod tests {
                     std::fs::write(project.join(format!("{id}.jsonl")), &row).unwrap();
                 }
                 assert!(
-                    read_since(&roots, "claude", &id, None, |_| false)
+                    read_since(&roots, "claude", &id, None, None, |_| false)
                         .unwrap()
                         .turns
                         .is_empty()
@@ -363,8 +433,9 @@ mod tests {
             .unwrap();
             writeln!(file, "{}", json!({"type":"assistant","timestamp":at,"message":{"content":at,"stop_reason":"end_turn"}})).unwrap();
         }
-        let read =
-            |since: &str| read_since(&roots, "claude", "wait", None, |at| at < since).unwrap();
+        let read = |since: &str| {
+            read_since(&roots, "claude", "wait", None, None, |at| at < since).unwrap()
+        };
         assert_eq!(read("04").turns.len(), 1);
         assert_eq!(read("02").turns.len(), 2);
         BYTES_READ.set(0);
@@ -390,7 +461,7 @@ mod tests {
             compress_to_vec(&records[..], CompressionLevel::Fastest),
         )
         .unwrap();
-        let read = || read_since(&roots, "codex", "archive", None, |_| false).unwrap();
+        let read = || read_since(&roots, "codex", "archive", None, None, |_| false).unwrap();
         assert_eq!(read().turns.len(), 1);
         BYTES_READ.set(0);
         assert_eq!(read().turns[0].response.as_deref(), Some("Done"));
