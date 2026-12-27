@@ -315,6 +315,12 @@ fn a_program_without_administrator_rights_repairs_what_an_elevated_one_left() {
 const BOTH_PROGRAMS: &str = r#"
 param([string]$Base, [string]$Test)
 $ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+while ((Get-Service seclogon).Status -ne "Running") {
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
 $name = "dure-admin-" + (Get-Random -Maximum 9999)
 $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser -Name $name -Password $password | Out-Null
@@ -558,6 +564,12 @@ fn another_account_cannot_read_a_private_file() {
 const OTHER_ACCOUNT_READS: &str = r#"
 param([string]$Base)
 $ErrorActionPreference = "Stop"
+# It starts programs as another account, and two that ask it to at once while
+# it is stopped can fail.
+while ((Get-Service seclogon).Status -ne "Running") {
+  Start-Service seclogon -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 100
+}
 $name = "dure-other-" + (Get-Random -Maximum 99999)
 $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid()) -AsPlainText -Force
 New-LocalUser -Name $name -Password $password | Out-Null

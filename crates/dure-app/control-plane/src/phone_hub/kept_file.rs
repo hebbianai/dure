@@ -395,9 +395,10 @@ impl<T: Kept> Record<T> {
         if let Err(error) = self.sweep() {
             record_file_failed(T::LOGGED_AS, FileStep::Remove, &error);
         }
-        match read(&self.directory.join(T::FILE)) {
+        let path = self.directory.join(T::FILE);
+        match read(&path) {
             // A link is none of this hub's, as a file others can read is.
-            Err(ControlPlaneError::Io(error)) if !is_link_error(&error) => Err(error.into()),
+            Err(ControlPlaneError::Io(error)) if !is_link_error(&error, &path) => Err(error.into()),
             Err(error) => {
                 record_file_failed(T::LOGGED_AS, FileStep::Read, &error);
                 Ok((T::nothing(), false))
@@ -477,14 +478,17 @@ pub(super) fn is_own_folder(directory: &Path) -> io::Result<bool> {
     }
 }
 
-fn is_link_error(error: &io::Error) -> bool {
+fn is_link_error(error: &io::Error, path: &Path) -> bool {
     #[cfg(unix)]
-    return error.raw_os_error() == Some(libc::ELOOP);
-    // A refused Windows open can also be an access failure. Propagate it.
+    {
+        let _ = path;
+        error.raw_os_error() == Some(libc::ELOOP)
+    }
+    // Windows has one answer for a link and for a file that can't be read.
     #[cfg(windows)]
     {
-        let _ = error;
-        false
+        error.kind() == io::ErrorKind::PermissionDenied
+            && Entry::at(path).is_ok_and(|entry| entry.is_link())
     }
 }
 

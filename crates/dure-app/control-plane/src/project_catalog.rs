@@ -30,7 +30,7 @@ struct FileSnapshot {
     #[cfg(unix)]
     times: (i64, i64, i64, i64),
     #[cfg(windows)]
-    times: (u64, u64),
+    times: (u64, i64),
 }
 
 impl FileSnapshot {
@@ -42,8 +42,6 @@ impl FileSnapshot {
             device: entry.id().volume,
             inode: entry.id().file,
             size: metadata.len(),
-            // Only Unix exposes the change time. Windows also rechecks the
-            // access list on the handle and the final path after reading.
             #[cfg(unix)]
             times: (
                 metadata.mtime(),
@@ -52,7 +50,7 @@ impl FileSnapshot {
                 metadata.ctime_nsec(),
             ),
             #[cfg(windows)]
-            times: (metadata.creation_time(), metadata.last_write_time()),
+            times: (metadata.last_write_time(), entry.changed_unix_ms()),
         }
     }
 }

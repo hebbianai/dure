@@ -31,7 +31,7 @@ pub(crate) struct AskedFolders(Mutex<()>);
 pub(crate) struct AskedFolder {
     path: PathBuf,
     device: u64,
-    inode: u64,
+    inode: u128,
     owner: u32,
     group: u32,
     /// Whether its group and everybody else may write to it, as permission bits.
@@ -114,14 +114,18 @@ impl AskedFolder {
         }
         #[cfg(unix)]
         let (owner, group, writers) = (folder.uid(), folder.gid(), folder.mode() & 0o022);
-        // Windows has no uid, gid or mode to keep. Only take an account-private
-        // folder and require that same proof again when the answer arrives.
+        // Windows names nobody by such a number: it is this account's or not,
+        // and others may write to it or not.
         #[cfg(windows)]
-        let (owner, group, writers) = entry.owner_only().then_some((0, 0, 0))?;
+        let (owner, group, writers) = (
+            u32::from(!entry.is_this_accounts()),
+            0,
+            u32::from(entry.others_may_write()) << 1,
+        );
         Some(Self {
             path: path.into(),
             device: entry.id().volume,
-            inode: entry.id().file.try_into().ok()?,
+            inode: entry.id().file,
             owner,
             group,
             writers,

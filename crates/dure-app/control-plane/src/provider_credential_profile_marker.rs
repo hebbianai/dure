@@ -3,12 +3,12 @@ use std::ffi::CStr;
 #[cfg(unix)]
 use std::ffi::CString;
 use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use dure_app::{
@@ -172,34 +172,8 @@ pub(super) fn read_published_profile_generation(
     profile.validate().map_err(|_| error)?;
     Ok(Some(PublishedProfileGeneration {
         generation: profile.credential_generation,
-        since_unix_ms: changed_unix_ms(metadata),
+        since_unix_ms: entry.changed_unix_ms(),
     }))
-}
-
-/// A file's change time in Unix milliseconds, as the file system stamped it.
-/// File systems may stamp it from a coarser clock than `SystemTime::now`.
-#[cfg(unix)]
-pub(super) fn changed_unix_ms(metadata: &fs::Metadata) -> i64 {
-    metadata.ctime() * 1000 + metadata.ctime_nsec() / 1_000_000
-}
-
-/// Windows exposes creation and last-write times, not Unix ctime. Take
-/// the later so copying a marker with its write time or renewing it both
-/// start a new interval. An unreadable time can never predate a host.
-#[cfg(windows)]
-pub(super) fn changed_unix_ms(metadata: &fs::Metadata) -> i64 {
-    let stamp = || {
-        metadata
-            .created()
-            .ok()?
-            .max(metadata.modified().ok()?)
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis()
-            .try_into()
-            .ok()
-    };
-    stamp().unwrap_or(i64::MAX)
 }
 
 pub(super) fn publish_profile_generation(

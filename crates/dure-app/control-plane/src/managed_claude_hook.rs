@@ -58,8 +58,6 @@ pub enum HookFailure {
     InvalidFence,
     /// The published hook names no `hmux-runtime` to report to.
     RuntimeMissing,
-    #[cfg(windows)]
-    QuestionWaitUnsupported,
     /// The broker did not answer: its runtime could not run, or gave no answer.
     Unavailable,
     /// The report was not confirmed within the budget.
@@ -75,10 +73,6 @@ impl HookFailure {
             Self::InputUnavailable => "managed_hook_input_unavailable",
             Self::InvalidInput => "managed_hook_input_invalid",
             Self::InvalidFence => "managed_hook_fence_invalid",
-            #[cfg(windows)]
-            Self::QuestionWaitUnsupported => {
-                "Dure cannot wait for Claude hook answers on Windows yet."
-            }
             Self::RuntimeMissing => "managed_hook_runtime_missing",
             Self::Unavailable => "managed_hook_report_unavailable",
             Self::Timeout => "managed_hook_report_timeout",
@@ -389,8 +383,12 @@ async fn report_to_broker(
         .map(Path::to_path_buf)
         .ok_or(HookFailure::Unavailable)?;
     let reporter = hmux_client::ManagedClaudeHookReporter::new(runtime, directory);
+    // To wait for the answers, the broker takes this process over, which
+    // Windows can't do. The Host still learns of the question there, and the
+    // person answers it in the terminal.
     let question = event
         .as_object()
+        .filter(|_| cfg!(unix))
         .and_then(claude_answerable_question)
         .map(|_| ReportedQuestion {
             reporter: reporter.clone(),
@@ -398,12 +396,6 @@ async fn report_to_broker(
             event: event.clone(),
             sequence,
         });
-    // The broker takes over this process with exec. Never announce a
-    // question the hook cannot stay to answer.
-    #[cfg(windows)]
-    if question.is_some() {
-        return Err(HookFailure::QuestionWaitUnsupported);
-    }
     let reported = tokio::task::spawn_blocking(move || {
         reporter.report(fence, event, sequence, parent_process)
     })

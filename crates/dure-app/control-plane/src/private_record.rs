@@ -165,6 +165,8 @@ pub(crate) fn open_for_read(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         let before = private_parent(path)?;
+        // One an administrator's program left gets this account as its owner.
+        Entry::kept_at(path)?;
         let file = dure_private_files::open_without_following(path, OpenOptions::new().read(true));
         if private_parent(path)?.id() != before.id() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -175,7 +177,7 @@ pub(crate) fn open_for_read(path: &Path) -> io::Result<File> {
 
 #[cfg(any(windows, test))]
 fn private_parent(path: &Path) -> io::Result<Entry> {
-    let parent = Entry::at(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let parent = Entry::kept_at(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
     if !parent.metadata().is_dir() || parent.is_link() || !parent.owner_only() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -190,8 +192,21 @@ pub(crate) fn private_file(entry: &Entry) -> bool {
 }
 
 /// Preserve the underlying I/O error, including the system code.
+#[cfg(unix)]
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
     hmux_local_platform::private_storage::sync_directory(path).map_err(Into::into)
+}
+
+/// Hmux syncs only folders it made itself. One here may also have been made
+/// by hand, and keep others out by the list of the folder it is in.
+#[cfg(windows)]
+pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
+    let folder = dure_private_files::open_without_following(path, OpenOptions::new().write(true))?;
+    let entry = Entry::of(&folder)?;
+    if !entry.metadata().is_dir() || !entry.owner_only() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    folder.sync_all()
 }
 
 /// Preserve the original read after the caller's Unix checks.
@@ -218,20 +233,14 @@ pub(crate) fn read_checked(path: &Path, before: &Entry, limit: u64) -> io::Resul
     Ok(bytes)
 }
 
-/// Publish a private file in one rename. On Windows refuse an unsafe
-/// destination before replacing it, even when the caller only writes.
+/// Publish a private file in one rename. A link at `target`, or a file others
+/// may open, is replaced itself: nothing of it stays.
 pub(crate) fn replace(source: &Path, target: &Path) -> io::Result<()> {
     #[cfg(windows)]
     private_parent(target)?;
     #[cfg(windows)]
     if !private_file(&Entry::at(source)?) {
         return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    #[cfg(windows)]
-    match Entry::at(target) {
-        Ok(entry) if private_file(&entry) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        _ => return Err(io::ErrorKind::PermissionDenied.into()),
     }
     fs::rename(source, target)
 }
@@ -270,7 +279,16 @@ pub(crate) fn create_private_folders(path: &Path) -> io::Result<()> {
             .create(path)
     }
     #[cfg(windows)]
-    hmux_local_platform::private_storage::create_directory_all(path).map_err(Into::into)
+    {
+        // One made by hand keeps others out by the list of the folder it is
+        // in, which Hmux does not take for its own.
+        if Entry::kept_at(path)
+            .is_ok_and(|entry| entry.metadata().is_dir() && !entry.is_link() && entry.owner_only())
+        {
+            return Ok(());
+        }
+        hmux_local_platform::private_storage::create_directory_all(path).map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

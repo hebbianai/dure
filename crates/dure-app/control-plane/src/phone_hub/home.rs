@@ -585,13 +585,13 @@ impl HubHome {
 /// entries stay for each reader to interpret, including a missing app home.
 #[cfg(windows)]
 fn check_identity_files(directory: &Path) -> io::Result<()> {
-    match Entry::at(directory) {
+    match Entry::kept_at(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Ok(entry) if !entry.is_link() && entry.metadata().is_dir() && entry.owner_only() => {}
         _ => return Err(io::ErrorKind::PermissionDenied.into()),
     }
     for name in IDENTITY_FILES.into_iter().chain([RECORD]) {
-        match Entry::at(&directory.join(name)) {
+        match Entry::kept_at(&directory.join(name)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(entry) if private_record::private_file(&entry) => {}
             _ => return Err(io::ErrorKind::PermissionDenied.into()),

@@ -211,6 +211,23 @@ impl Entry {
         }
     }
 
+    /// When it last changed in any way, its access included, in milliseconds
+    /// from 1970 on, as the file system stamped it: that clock can lag behind
+    /// `SystemTime::now`.
+    #[must_use]
+    pub fn changed_unix_ms(&self) -> i64 {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.ctime() * 1000 + self.metadata.ctime_nsec() / 1_000_000
+        }
+        #[cfg(windows)]
+        {
+            const MILLISECONDS_TO_1970: i64 = 11_644_473_600_000;
+            self.facts.changed / 10_000 - MILLISECONDS_TO_1970
+        }
+    }
+
     /// Whether anyone but its owner and the system may change it, by its mode or
     /// its access list. Who owns it is a question of its own. On Windows the
     /// Administrators group and Windows' own installer don't count: they can
@@ -304,9 +321,11 @@ pub fn open_without_following(path: &Path, options: &mut OpenOptions) -> io::Res
         use std::os::windows::fs::OpenOptionsExt as _;
         /// Opens a link itself, which is then refused.
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        /// Lets a folder be opened too, as it can be elsewhere.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
         refuse_a_stream(path)?;
         let file = options
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)?;
         if file.metadata()?.file_type().is_symlink() {
             return Err(refused("the file is a link"));

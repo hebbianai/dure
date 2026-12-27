@@ -3025,7 +3025,9 @@ mod tests {
         loop {
             let file = fs::File::create(&probe).unwrap();
             file.set_modified(std::time::SystemTime::now()).unwrap();
-            let stamped = marker::changed_unix_ms(&file.metadata().unwrap());
+            let stamped = dure_private_files::Entry::of(&file)
+                .unwrap()
+                .changed_unix_ms();
             if u64::try_from(stamped).unwrap() >= unix_ms {
                 return;
             }
@@ -3864,8 +3866,9 @@ mod tests {
         };
         let id_alone = login("acc-profile-a", None);
         let changed_at_ms = || {
-            let metadata = fs::metadata(profile_generation_path(&profile_path)).unwrap();
-            u64::try_from(marker::changed_unix_ms(&metadata)).unwrap()
+            let entry =
+                dure_private_files::Entry::at(&profile_generation_path(&profile_path)).unwrap();
+            u64::try_from(entry.changed_unix_ms()).unwrap()
         };
 
         let first = register().await;

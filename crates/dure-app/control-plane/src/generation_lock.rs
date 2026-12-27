@@ -9,9 +9,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
 use crate::held_process::LocalFileIdentity;
-
 use crate::{ControlPlaneError, ensure_backend_root, owner_file, valid_generation};
 
 const STOPPED_POLL: Duration = Duration::from_millis(40);
