@@ -187,9 +187,10 @@ export function useUsageLimitDecision({
 			const login = first?.login ?? `${provider}:${currentCredentialId}`;
 			const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
 			// The cause can be read after its failure: what then counted as the
-			// whole account's limit was this model's.
+			// whole account's limit was this model's. The agent may go on with
+			// another model since, which this stop says nothing of.
 			const at = failureCreatedAtMs / 1000;
-			if (ofThisModel && model) keepToModel(login, model, at);
+			if (ofThisModel && limited) keepToModel(login, limited, at);
 			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
 			if (limited !== undefined) {
 				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
