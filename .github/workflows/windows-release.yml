@@ -117,5 +117,6 @@ jobs:
       body: >-
         The [Windows build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ needs.inputs.outputs.tag || 'the last release' }} did not finish. It builds the release's Windows
-        installer, installs it, starts the app, opens a terminal, uninstalls it, and updates the last nightly build to it. The release itself is not
+        installer, installs it, starts the app, opens a terminal, uninstalls it, and updates the last nightly
+        build to it. The release itself is not
         affected, and no Windows installer is published yet.

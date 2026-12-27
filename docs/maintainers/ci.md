@@ -248,7 +248,7 @@ label, a change to the desktop's code still gets the Windows compile check
 smoke, and those tests and lint.
 
 [Windows release build](../../.github/workflows/windows-release.yml) runs the same
-build and smoke for every release once its Release run has succeeded, from the
+build and smokes for every release once its Release run has succeeded, from the
 release's own commit. The release doesn't wait for it, and it takes no Mac: the
 checkout helpers come from the release's Linux supply, and the terminal core
 proof from the newest nightly Windows build with the same recipe. It publishes
