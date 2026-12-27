@@ -1384,7 +1384,7 @@ impl TerminalReplay {
         // before the submit empties it.
         let (submitted, write) = match write {
             SubmitWrite::Queueable if self.working_prompt() => {
-                (SubmittedInput::QueuedPrompt, SubmitWrite::Admitted)
+                (SubmittedInput::QueuedPrompt, SubmitWrite::Queueable)
             }
             SubmitWrite::Queueable => (SubmittedInput::Prompt, SubmitWrite::Admitted),
             _ => (self.submitted_input(write), write),

@@ -81,10 +81,10 @@ impl TerminalReplay {
         // Over a message that still stands, the cursor marks no line's start.
         let known = self.sent_message.take().and_then(|sent| sent.typed_at);
         let enter = match write {
-            SubmitWrite::Admitted | SubmitWrite::Queueable | SubmitWrite::Brief => {
-                HostEnter::Unwritten
-            }
-            SubmitWrite::Resubmit => HostEnter::Spent,
+            SubmitWrite::Admitted | SubmitWrite::Brief => HostEnter::Unwritten,
+            // A working program may still show text it has already queued.
+            // Keep the hold on that line even if the queue key was refused.
+            SubmitWrite::Queueable | SubmitWrite::Resubmit => HostEnter::Spent,
             SubmitWrite::OrdinaryEnter | SubmitWrite::OrdinaryText => return,
         };
         self.sent_message = Some(SentMessage {

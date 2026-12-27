@@ -1557,6 +1557,7 @@ impl TerminalReplay {
             && self.pending_controller_input
                 == PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
             && !self.person_enter_holds_keys()
+            && !self.message_left_on_line()
             && self.working_prompt();
         if self.person_input_holds_prompt() && !joins_queue {
             // While the program reports a dialog, the person's keys answer it,
