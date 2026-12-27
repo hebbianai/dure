@@ -22,6 +22,7 @@ const windows = process.platform === "win32";
 const realpathSync = windows ? resolvePath.native : resolvePath;
 const executableName = (name) => windows ? name + ".exe" : name;
 const MAX_METADATA_BYTES = 64 * 1024;
+export const INSTALL_SIGNATURE = "install.json.sig";
 const CHANNEL = /^[a-z0-9-]{1,64}$/;
 const BUILD_ID = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -64,7 +65,7 @@ function walkArtifact(root, visit, { metadataOnly = false } = {}) {
     if (name === "install.json") return;
     // The detached signature is added after staging, like install.json itself.
     // Only the backend uses it, and only after verifying the release signature.
-    if (name === "install.json.sig" && stat.isFile() && !executableBits(Number(stat.mode))) return;
+    if (name === INSTALL_SIGNATURE && stat.isFile() && !executableBits(Number(stat.mode))) return;
     if (stat.isSymbolicLink()) {
       visit({ name, kind: "link", target: readlinkSync(pathname), stat });
       return;
