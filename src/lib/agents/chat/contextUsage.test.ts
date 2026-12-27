@@ -46,14 +46,34 @@ describe("context usage", () => {
 		}
 	});
 
-	it("drops a reading across compaction, a model change or a session boundary", () => {
+	it("keeps context usage while the conversation rests and wakes", () => {
+		const exit = {
+			type: "lifecycle",
+			state: "session_exited",
+			detail: null,
+		} as const;
+		const ready = {
+			type: "lifecycle",
+			state: "session_ready",
+			detail: null,
+		} as const;
+		expect(contextUsage(conversation(reading, exit))?.percent).toBe(62);
+		expect(contextUsage(conversation(reading, exit, ready))?.percent).toBe(62);
+	});
+
+	it("drops a reading across compaction, a model change or a history boundary", () => {
 		for (const boundary of [
 			{ type: "conversation_summary", markdown: "" } as const,
 			evidence({}, "conversation_summary"),
 			evidence({ model: "luna", phase: "started" }, "turn_settings"),
 			evidence({ model: "luna", phase: "ran" }, "turn_settings"),
 			evidence({ model: "luna" }, "provider_session_initialized"),
-			{ type: "lifecycle", state: "session_ready", detail: null } as const,
+			{
+				type: "history_boundary",
+				reason: "provider_replay_gap",
+				requestedAfterProviderSequence: 2,
+				droppedThroughProviderSequence: 5,
+			} as const,
 		]) {
 			expect(contextUsage(conversation(reading, boundary))).toBeUndefined();
 			expect(

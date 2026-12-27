@@ -528,9 +528,9 @@ export function ChatComposer({
 					)}
 				</>
 			}
-			besideAction={!replacing && (
+			besideAction={
 				<ChatContextUsage session={session} selection={launchSelection?.presentation} />
-			)}
+			}
 			action={
 				canInterrupt && session.activeTurn ? (
 					<Button

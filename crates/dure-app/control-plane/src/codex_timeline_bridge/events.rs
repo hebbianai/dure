@@ -397,11 +397,7 @@ where
                     _ => AgentTimelineLifecycleStateV1::TurnFailed,
                 };
                 projection.compacting = None;
-                if state == AgentTimelineLifecycleStateV1::TurnCompleted {
-                    usage_boundary = Some("turn");
-                } else {
-                    projection.context_usage = None;
-                }
+                usage_boundary = Some("turn");
                 // A failed turn keeps why it failed as the shared reason token;
                 // the composer keys its recovery on this, never on prose.
                 let failure_reason = params.get("turn").and_then(turn_failure_reason);

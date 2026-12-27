@@ -1988,6 +1988,77 @@ describe("ChatComposer launch-selection controls", () => {
 		expect(mocks.launch.switchSelection).not.toHaveBeenCalled();
 	});
 
+	it("keeps context usage beyond the newest 128 rows until the conversation or evidence changes", () => {
+		const value = session("codex");
+		const page = value.page!;
+		const row = (sequence: number, kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: { ...page.rows[0]!.item, itemId: String(sequence), body: {
+				type: "provider_evidence", namespace: "provider.codex", kind, value: evidence,
+			} },
+		});
+		const model = (name: string) => ({ model: name, phase: "ran" });
+		const usage = row(2, "context_usage", { usedTokens: 1, capacityTokens: 2 });
+		const tail = Array.from({ length: 128 }, (_, index) => row(index + 3, "prompt_state", {}));
+		const pane = (rows: AgentTimelineRowV1[], timelineEpoch = "timeline-1", replacing = false) =>
+			<ChatComposer disabled={false} replacing={replacing} session={{ ...value, page: { ...page, rows,
+				binding: { ...page.binding, timelineEpoch },
+			} }} />;
+		const view = render(pane(tail));
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).toBeNull();
+		for (const boundary of [
+			row(134, "conversation_summary", {}),
+			row(134, "turn_settings", model("luna")),
+			row(134, "context_usage", {}),
+			null,
+		]) {
+			view.rerender(pane([row(1, "turn_settings", model("sol")), usage]));
+			expect(ring()).not.toBeNull();
+			view.rerender(pane([usage, ...tail.slice(0, 127)]));
+			view.rerender(pane(tail));
+			expect(ring()).not.toBeNull();
+			view.rerender(pane([sessionLifecycleRow(131, "session_exited", null)], "timeline-1", true));
+			view.rerender(pane([sessionLifecycleRow(132, "session_ready", null)]));
+			expect(ring()).not.toBeNull();
+			view.rerender(pane([row(133, "turn_settings", model("sol"))]));
+			expect(ring()).not.toBeNull();
+			view.rerender(boundary ? pane([boundary]) : pane([], "timeline-2"));
+			expect(ring()).toBeNull();
+			view.rerender(pane(tail));
+			expect(ring()).toBeNull();
+		}
+	});
+
+	it("keeps context usage for a Claude alias after the catalog leaves the page", () => {
+		const value = session("claude");
+		const page = value.page!;
+		const row = (kind: string, evidence: unknown): AgentTimelineRowV1 => ({
+			...page.rows[0]!, item: { ...page.rows[0]!.item, itemId: kind, body: {
+				type: "provider_evidence", namespace: "provider.claude", kind, value: evidence,
+			} },
+		});
+		const usage = row("context_usage", { usedTokens: 1, capacityTokens: 2, model: "claude-opus-5-5[1m]" });
+		const pane = (model: string, rows = [usage]) =>
+			<PaneChatComposer disabled={false} launch={{ ...mocks.launch, model }}
+				session={{ ...value, page: { ...page, rows } }} />;
+		const view = render(pane("opus"));
+		const ring = () => view.container.querySelector('[data-slot="chat-context"]');
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("claude-haiku-5"));
+		expect(ring()).toBeNull();
+		const catalog = row("provider_catalog", { models: [
+			{ value: "opus", resolvedModel: "claude-opus-5-5[1m]", displayName: "Opus" },
+			{ value: "haiku", resolvedModel: "claude-haiku-5", displayName: "Haiku" },
+		] });
+		view.rerender(pane("haiku", [catalog, usage]));
+		expect(ring()).toBeNull();
+		view.rerender(pane("opus", [catalog, usage]));
+		expect(ring()).not.toBeNull();
+		view.rerender(pane("opus"));
+		expect(ring()).not.toBeNull();
+	});
+
 	it("keeps context usage on its own Chat when two agents share one account", async () => {
 		const language = currentLang();
 		onTestFinished(() => setLang(language));

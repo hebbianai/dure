@@ -2449,6 +2449,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn context_usage_on_failed_or_interrupted_turns_requires_a_report() {
+        for (status, reported) in [("failed", true), ("interrupted", true), ("failed", false)] {
+            let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
+            let (bridge, _incoming) =
+                take_over((dir.path(), "ctx.sock"), &binding, &service, true, &[]).await;
+            if reported {
+                for tokens in [1, 45_000] {
+                    tell(
+                        &bridge,
+                        "thread/tokenUsage/updated",
+                        json!({"tokenUsage": {
+                            "last": {"totalTokens": tokens}, "modelContextWindow": 200_000,
+                        }}),
+                    )
+                    .await;
+                }
+            }
+            let turn = json!({"id":"provider-turn-1", "status":status, "items":[]});
+            tell(&bridge, "turn/completed", json!({"turn": turn})).await;
+            let readings = timeline_rows(&service, &binding)
+                .await
+                .into_iter()
+                .filter_map(|row| match row.item.body {
+                    AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                        if kind == "context_usage" =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                readings,
+                if reported {
+                    vec![json!({"usedTokens":45_000,"capacityTokens":200_000})]
+                } else {
+                    vec![]
+                },
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn context_usage_recomputed_inside_compaction_follows_the_summary_once() {
         let (dir, service, binding) = conversation_fixture("codex", "thread-history").await;
         let (bridge, _incoming) =

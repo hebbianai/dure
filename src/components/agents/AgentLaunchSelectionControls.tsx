@@ -340,6 +340,7 @@ export function useAgentLaunchSelectionOwner({
 			busy: busy || (turnRunning && nextTurn === undefined),
 			catalog: {
 				offered: catalogSource !== undefined,
+				resolvedModel: models.find((entry) => entry.value === launch.model)?.resolvedModel,
 				status: discovered.loading
 					? "loading"
 					: discovered.error

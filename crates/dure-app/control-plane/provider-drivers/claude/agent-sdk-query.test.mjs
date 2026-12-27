@@ -1811,7 +1811,7 @@ test("context usage pairs only the final main request with its own model window"
 		usage: { input_tokens: 987_000, output_tokens: 42 },
 	};
 	const controller = await createController(prepared, observed,
-		scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }));
+		scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch, initialization: { model: "opus" } }));
 	const request = (input, model = "opus", parent = null) => ({
 		type: "assistant", session_id: SESSION_ID, parent_tool_use_id: parent,
 		message: {
@@ -1830,10 +1830,11 @@ test("context usage pairs only the final main request with its own model window"
 		[request(5), ...compact, request(500)],
 		[request(6), request(-1)],
 		[request(7)],
+		[],
 	];
 	for (const [index, messages] of turns.entries()) {
 		beforeResult.splice(0, beforeResult.length, ...messages);
-		resultPatch.is_error = index === turns.length - 1;
+		resultPatch.is_error = index >= turns.length - 2;
 		const turn = controller.startTurn({ clientMessageId: `usage-${index}`, input: "go" });
 		if (resultPatch.is_error) await assert.rejects(turn, { reason: "provider_error" });
 		else await turn;
@@ -1844,7 +1845,74 @@ test("context usage pairs only the final main request with its own model window"
 		[
 			{ usedTokens: 124_000, capacityTokens: 200_000, model: "opus" },
 			{ usedTokens: 121_000, capacityTokens: 200_000, model: "opus" },
+			{ usedTokens: 120_507, capacityTokens: 200_000, model: "opus" },
 		],
+	);
+});
+
+const apiModel = "claude-opus-5-5";
+const extendedModel = apiModel + "[1m]";
+const windows = {
+	[extendedModel]: { contextWindow: 1_000_000 },
+	[apiModel]: { contextWindow: 200_000 },
+};
+function mainRequest(model = apiModel) {
+	return {
+		type: "assistant", session_id: SESSION_ID, parent_tool_use_id: null,
+		message: { id: "answer", model, content: [],
+			usage: { input_tokens: 100, cache_read_input_tokens: 800, output_tokens: 1 } },
+	};
+}
+
+test("context usage takes the initialized window, even with a plain subagent, and follows a model change", async () => {
+	const prepared = binding(45, null);
+	const observed = observations(prepared);
+	const beforeResult = [mainRequest(), { ...mainRequest(), parent_tool_use_id: "child" }];
+	const resultPatch = { modelUsage: windows };
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: extendedModel }, beforeResult, resultPatch,
+	}));
+	await controller.startTurn({ clientMessageId: "extended", input: "go" });
+	resultPatch.modelUsage = { [apiModel]: windows[apiModel] };
+	await controller.startTurn({ clientMessageId: "wrong-window", input: "go" });
+	await controller.takeTurnSettings({ model: "claude-haiku-5", effort: null });
+	resultPatch.modelUsage = { ...windows, "claude-haiku-5": { contextWindow: 100_000 } };
+	await controller.startTurn({ clientMessageId: "wrong-message", input: "go" });
+	beforeResult.splice(0, beforeResult.length, mainRequest("claude-haiku-5"));
+	await controller.startTurn({ clientMessageId: "changed", input: "go" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[
+			{ model: extendedModel, usedTokens: 901, capacityTokens: 1_000_000 },
+			{ model: "claude-haiku-5", usedTokens: 901, capacityTokens: 100_000 },
+		],
+	);
+});
+
+test("context usage takes the final delta of the same main request only", async () => {
+	const prepared = binding(46, null);
+	const observed = observations(prepared);
+	const stream = (event, parent = null) => ({
+		type: "stream_event", session_id: SESSION_ID, parent_tool_use_id: parent, event,
+	});
+	const start = (id) => ({ type: "message_start", message: { id } });
+	const delta = (output_tokens) => ({ type: "message_delta", usage: { output_tokens } });
+	const beforeResult = [
+		stream(start("answer")), mainRequest(), stream(start("child"), "tool"),
+		stream(delta(8000), "tool"), stream({ type: "message_stop" }, "tool"),
+		stream(delta(100)), stream(delta(9000), "tool"),
+		stream(start("other")), stream(delta(6000)),
+	];
+	const controller = await createController(prepared, observed, scriptedQuery(observed, {
+		assistantMessages: false, initialization: { model: apiModel }, beforeResult,
+		resultPatch: { modelUsage: windows },
+	}));
+	await controller.startTurn({ clientMessageId: "usage-stream", input: "go" });
+	await controller.close();
+	assert.deepEqual(
+		observed.events.filter(({ kind }) => kind === "context_usage").map(({ payload }) => payload),
+		[{ model: apiModel, usedTokens: 1000, capacityTokens: 200_000 }],
 	);
 });
 
@@ -1854,8 +1922,8 @@ test("context usage after a manual compaction uses only the reported post-compac
 	const beforeResult = compactionMessages("manual", RECORDED_SUMMARY);
 	beforeResult[0].compact_metadata.post_tokens = 11_000;
 	const controller = await createController(prepared, observed, scriptedQuery(observed, {
-		assistantMessages: false, beforeResult,
-		resultPatch: { modelUsage: { opus: { contextWindow: 200_000 } } },
+		assistantMessages: false, initialization: { model: "opus" }, beforeResult,
+		resultPatch: { modelUsage: { opus: { contextWindow: 200_000 }, small: { contextWindow: 80_000 } } },
 	}));
 	await controller.startTurn({ clientMessageId: "usage-compact", input: "/compact" });
 	await controller.close();

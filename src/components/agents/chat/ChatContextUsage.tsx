@@ -2,7 +2,12 @@ import { Titled } from "@/components/ui/tooltip";
 import { UsageRing } from "@/components/ui/usage-ring";
 import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
-import { contextUsage } from "@/lib/agents/chat/contextUsage";
+import {
+	contextUsage,
+	contextUsageKey,
+	type ContextUsage,
+} from "@/lib/agents/chat/contextUsage";
+import { useKeptObservation } from "./useObservedTurnSettings";
 import { t } from "@/lib/i18n";
 
 export function ChatContextUsage({
@@ -12,7 +17,10 @@ export function ChatContextUsage({
 	session: AgentChatSessionView;
 	selection?: AgentLaunchSelectionPresentationV1;
 }) {
-	const usage = contextUsage(session, selection);
+	const usage = useKeptObservation<ContextUsage>(
+		contextUsageKey(session),
+		(previous) => contextUsage(session, selection, previous),
+	);
 	if (!usage) return null;
 	const label = t("agents.chat.contextUsed", { percent: usage.percent });
 	const detail = t("agents.chat.contextTokens", {

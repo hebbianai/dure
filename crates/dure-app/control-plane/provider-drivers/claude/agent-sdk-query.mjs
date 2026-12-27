@@ -608,25 +608,26 @@ function validateSpawnedProcess(value) {
 
 // A result totals all requests, including tools and subagents. Only the
 // last main assistant message describes the context still in the window.
-function requestUsage({ model, usage }) {
-	if (!usage) return;
-	const { cache_creation_input_tokens = 0, cache_read_input_tokens = 0 } = usage;
+function requestTokens({ usage, final }) {
 	const parts = [
-		usage.input_tokens, usage.output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
+		final?.input_tokens ?? usage?.input_tokens,
+		final?.output_tokens ?? usage?.output_tokens,
+		final?.cache_creation_input_tokens ?? usage?.cache_creation_input_tokens ?? 0,
+		final?.cache_read_input_tokens ?? usage?.cache_read_input_tokens ?? 0,
 	];
-	if (!parts.every((n) => Number.isSafeInteger(n) && n >= 0)) return;
-	const usedTokens = parts.reduce((sum, n) => sum + n, 0);
-	if (Number.isSafeInteger(usedTokens)) return { model, usedTokens };
+	if (parts.every((n) => Number.isSafeInteger(n) && n >= 0)) {
+		return parts.reduce((sum, n) => sum + n, 0);
+	}
 }
 
 function contextUsage(request, models) {
-	if (!request || !models || typeof models !== "object" || Array.isArray(models)) return;
-	const names = Object.keys(models);
-	const model = request.model ?? (names.length === 1 ? names[0] : undefined);
-	if (typeof model !== "string" || !model.trim() || !Object.hasOwn(models, model)) return;
+	if (!request?.model || !models || typeof models !== "object" || Array.isArray(models)) return;
+	const { model } = request;
+	const usedTokens = request.usedTokens ?? requestTokens(request);
+	if (!Number.isSafeInteger(usedTokens) || usedTokens < 0 || !Object.hasOwn(models, model)) return;
 	const capacityTokens = models[model]?.contextWindow;
 	if (!Number.isSafeInteger(capacityTokens) || capacityTokens <= 0) return;
-	return { model, capacityTokens, usedTokens: request.usedTokens };
+	return { model, capacityTokens, usedTokens };
 }
 
 function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
@@ -1001,6 +1002,7 @@ export function createClaudeAgentSdkQueryFactory({
 					);
 					if (activeTurn && message.parent_tool_use_id === null) {
 						activeTurn.finalAssistantTextBlock = null;
+						activeTurn.mainMessageId = streamMessageId;
 					}
 					break;
 				}
@@ -1067,7 +1069,14 @@ export function createClaudeAgentSdkQueryFactory({
 					}
 					break;
 				}
+				case "message_delta":
+					if (message.parent_tool_use_id === null && activeTurn?.mainMessageId &&
+						activeTurn.lastRequest?.id === activeTurn.mainMessageId) {
+						activeTurn.lastRequest.final = event.usage;
+					}
+					break;
 				case "message_stop":
+					if (activeTurn && message.parent_tool_use_id === null) activeTurn.mainMessageId = null;
 					streamMessageId = null;
 					break;
 				default:
@@ -1083,6 +1092,8 @@ export function createClaudeAgentSdkQueryFactory({
 		// with, or the pick made since.
 		let turnEffort = binding.effort ?? null;
 		let turnModel = binding.model ?? null;
+		// The session names the window, including [1m]. The API message omits it.
+		let mainModel;
 		// The settings a pick has sent the session, and whether the session has
 		// yet to answer for the last of them: it is then sent them all again,
 		// by the next pick and when its next turn starts.
@@ -1097,7 +1108,10 @@ export function createClaudeAgentSdkQueryFactory({
 				turnSettingsTimeoutMs,
 				"turn_settings_timeout",
 			);
-			if (request === turnSettingsRequests) turnSettingsOwed = false;
+			if (request === turnSettingsRequests) {
+				turnSettingsOwed = false;
+				if (settings.model) mainModel = settings.model;
+			}
 		};
 		// A session that has yet to answer for a pick is sent all it was told,
 		// ahead of what its next turn says to Claude.
@@ -1192,6 +1206,7 @@ export function createClaudeAgentSdkQueryFactory({
 					),
 					providerSessionId,
 				});
+				mainModel = snapshot.model;
 				emit("provider_session_initialized", snapshot);
 				initialized = true;
 				// The provider owns which models and efforts exist; publish its
@@ -1302,7 +1317,7 @@ export function createClaudeAgentSdkQueryFactory({
 				if (activeTurn) {
 					const usedTokens = message.compact_metadata?.post_tokens;
 					activeTurn.lastRequest = Number.isSafeInteger(usedTokens) && usedTokens >= 0
-						? { usedTokens, model: activeTurn.lastRequest?.model }
+						? { usedTokens, model: mainModel }
 						: undefined;
 				}
 			}
@@ -1371,7 +1386,10 @@ export function createClaudeAgentSdkQueryFactory({
 				// earlier retried failure must not label an unrelated stop. The
 				// turn's failure carries it with Claude's words, not this message.
 				if (activeTurn && parentToolUseId === null) {
-					activeTurn.lastRequest = requestUsage(providerMessage);
+					activeTurn.lastRequest = typeof providerMessage.model === "string" &&
+						providerMessage.model.split("[", 1)[0] === mainModel?.split("[", 1)[0]
+						? { id: providerMessageId, model: mainModel, usage: providerMessage.usage }
+						: undefined;
 					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}
@@ -1487,7 +1505,7 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				activeTurn = undefined;
 				if (reportedTask !== undefined) holdReportedTask();
-				const usage = !summary.isError && contextUsage(turn.lastRequest, message.modelUsage);
+				const usage = contextUsage(turn.lastRequest, message.modelUsage);
 				if (usage && fitsSharedClaudeSdkHostEvent("context_usage", usage)) {
 					try {
 						emit("context_usage", usage);

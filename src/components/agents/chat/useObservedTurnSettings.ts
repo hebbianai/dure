@@ -17,14 +17,24 @@ export function useObservedTurnSettings(
 		() => observedTurnSettings(rows ? { rows } : undefined),
 		[rows],
 	);
-	const kept = useRef<{
-		runtime: string;
-		settings: ObservedTurnSettings | null;
-	} | null>(null);
-	if (runtime === null) return null;
-	if (observed !== undefined) {
-		kept.current = { runtime, settings: observed };
-		return observed;
-	}
-	return kept.current?.runtime === runtime ? kept.current.settings : null;
+	return (
+		useKeptObservation<ObservedTurnSettings | null>(runtime, (previous) =>
+			observed === undefined ? previous : observed,
+		) ?? null
+	);
+}
+
+/** A page can lose an observation as newer rows arrive. Give the reader its
+ * last value only while it still belongs to the same runtime or conversation. */
+export function useKeptObservation<T>(
+	key: string | null,
+	read: (previous: T | undefined) => T | undefined,
+) {
+	const kept = useRef<{ key: string; value: T | undefined } | null>(null);
+	if (key === null) return;
+	const value = read(
+		kept.current?.key === key ? kept.current.value : undefined,
+	);
+	kept.current = { key, value };
+	return value;
 }
