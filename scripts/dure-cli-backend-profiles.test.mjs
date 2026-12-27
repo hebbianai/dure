@@ -1091,7 +1091,8 @@ describe("Dure backend profiles", () => {
         },
         capabilities: ["sessions.read"],
       },
-      deadlineMs: 500,
+      // On Windows a program is started for each request.
+      deadlineMs: windows ? 5_000 : 500,
     });
     writeCatalog(root, catalog([profile]));
     let observedRequest;
