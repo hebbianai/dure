@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "Taille du texte",
 	"settings.nav.rings": "Anneaux d’utilisation",
 	"settings.nav.serverMessages": "Autorisations de messagerie du serveur",
+	"settings.nav.keyword.portForwarding": "Redirection de port",
 	"settings.nav.keyword.agentPane": "Volet d’agent par défaut",
 	"settings.nav.keyword.activeAccount": "Compte actif",
 	"settings.nav.keyword.permissionPrompts": "Invites de permission ignorées",

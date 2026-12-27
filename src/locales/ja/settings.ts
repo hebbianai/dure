@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "文字サイズ",
 	"settings.nav.rings": "使用量リング",
 	"settings.nav.serverMessages": "サーバーのメッセージ権限",
+	"settings.nav.keyword.portForwarding": "ポートフォワーディング",
 	"settings.nav.keyword.agentPane": "エージェントペインの既定形式",
 	"settings.nav.keyword.activeAccount": "アクティブアカウント",
 	"settings.nav.keyword.permissionPrompts": "権限確認のスキップ",

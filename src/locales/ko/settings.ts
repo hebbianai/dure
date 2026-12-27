@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "글자 크기",
 	"settings.nav.rings": "사용량 링",
 	"settings.nav.serverMessages": "서버 메시지 권한",
+	"settings.nav.keyword.portForwarding": "포트 포워딩",
 	"settings.nav.keyword.agentPane": "기본 에이전트 pane",
 	"settings.nav.keyword.activeAccount": "활성 계정",
 	"settings.nav.keyword.permissionPrompts": "권한 확인 생략",

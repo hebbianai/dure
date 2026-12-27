@@ -13,6 +13,7 @@ export const settingsEnglishTranslations = {
 	"settings.nav.textSize": "Text size",
 	"settings.nav.rings": "Usage rings",
 	"settings.nav.serverMessages": "Server message permissions",
+	"settings.nav.keyword.portForwarding": "Port forwarding",
 	"settings.nav.keyword.agentPane": "Default agent pane",
 	"settings.nav.keyword.activeAccount": "Active account",
 	"settings.nav.keyword.permissionPrompts": "Permission prompts skipped",

@@ -10,6 +10,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.textSize": "文字大小",
 	"settings.nav.rings": "用量环",
 	"settings.nav.serverMessages": "服务器消息权限",
+	"settings.nav.keyword.portForwarding": "端口转发",
 	"settings.nav.keyword.agentPane": "默认智能体窗格",
 	"settings.nav.keyword.activeAccount": "活动账户",
 	"settings.nav.keyword.permissionPrompts": "跳过权限确认",
