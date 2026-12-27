@@ -48,7 +48,7 @@ pub(crate) use observer_webview_lifecycle::{
 };
 pub(crate) use runtime::{
     resolve_independent_pairing_cli, resolve_runtime as resolve_runtime_executable,
-    supports_pairing_host_ids,
+    pairing_capabilities, PairingCapabilities,
 };
 pub(crate) use product_catalog::product_discovery_root_path;
 use wire::observer::{

@@ -2,15 +2,15 @@
 //! alone never establishes completion or authorizes recovery of browser input.
 
 use super::{BackendDispatchError, OperationIdV1};
+use crate::private_record;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dure_app::{OperationReceiptStateV1, OperationReceiptV1};
 use dure_browser_engine::runtime::capture::{CapturedFile, MAX_ARTIFACT_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
@@ -219,16 +219,9 @@ fn failure() -> BackendDispatchError {
 }
 
 fn open(path: &Path, limit: usize) -> std::io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o077 != 0
-        || metadata.len() > limit as u64
-    {
+    let file = private_record::open_for_read(path)?;
+    let entry = dure_private_files::Entry::of(&file)?;
+    if !private_record::private_file(&entry) || entry.metadata().len() > limit as u64 {
         return Err(std::io::Error::other("invalid browser result file"));
     }
     Ok(file)
@@ -236,11 +229,11 @@ fn open(path: &Path, limit: usize) -> std::io::Result<File> {
 
 fn publish(path: &Path, bytes: &[u8]) -> Result<(), BackendDispatchError> {
     let parent = path.parent().ok_or_else(failure)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| failure())?;
+    let mut temporary = tempfile::Builder::new()
+        .make_in(parent, dure_private_files::create_private_file)
+        .map_err(|_| failure())?;
     temporary.write_all(bytes).map_err(|_| failure())?;
     temporary.as_file().sync_all().map_err(|_| failure())?;
     temporary.persist_noclobber(path).map_err(|_| failure())?;
-    File::open(parent)
-        .and_then(|file| file.sync_all())
-        .map_err(|_| failure())
+    private_record::sync_directory(parent).map_err(|_| failure())
 }

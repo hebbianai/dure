@@ -50,6 +50,7 @@
 //! destructive edit, so a crash mid-fleet leaves every possibly-touched server
 //! nameable by `hmux pair revoke` rather than holding an unrevocable key.
 
+mod access;
 pub(crate) mod authorized_keys;
 mod connection;
 pub(crate) mod devices;
@@ -96,6 +97,12 @@ pub(crate) enum PairCommand {
     /// List paired devices and where their keys were installed.
     List(PairListArgs),
 
+    /// Show direct SSH access for paired phones from the local registry.
+    Access(access::ListArgs),
+
+    /// Add or remove a paired phone's key on one SSH server.
+    SetAccess(access::ChangeArgs),
+
     /// Pair with no network between the phone and this laptop.
     ///
     /// `start` needs one round trip: the phone dials this laptop to prove a
@@ -130,6 +137,8 @@ pub(crate) fn execute(command: PairCommand, json: bool) -> CommandResult {
         PairCommand::Start(args) => start(args, json),
         PairCommand::Offline(args) => offline::run(args, json),
         PairCommand::List(args) => list(&args, json),
+        PairCommand::Access(args) => access::list(args),
+        PairCommand::SetAccess(args) => access::change(args),
         PairCommand::Revoke(args) => revoke(args, json),
         PairCommand::ApplyAuthorizedKey => apply_authorized_key_stdio(false),
         PairCommand::RemoveAuthorizedKey => apply_authorized_key_stdio(true),
@@ -720,7 +729,13 @@ fn complete_pairing<I: AuthorizedKeyInstaller>(
             Some(deadline),
         );
         let (installed, failure) = match outcome {
-            HostInstallResult::Installed => (true, None),
+            HostInstallResult::Installed => (
+                true,
+                device.hosts[index]
+                    .failure
+                    .as_ref()
+                    .map(|_| "unmanaged".to_string()),
+            ),
             HostInstallResult::Failed(error) => (false, Some(error)),
         };
         // The phone pins only a server its key was installed on. The record
@@ -791,6 +806,7 @@ fn install_host<I: AuthorizedKeyInstaller>(
     installer: &I,
     deadline: Option<&dyn PairingDeadline>,
 ) -> HostInstallResult {
+    let request = ApplyRequest::pairing(entry, registry.recorded_options(entry));
     let mut record_identity = |fingerprint: &str| {
         device.hosts[host_index].host_key_fingerprint = Some(fingerprint.to_owned());
         registry.persist(device).map_err(|error| {
@@ -811,24 +827,23 @@ fn install_host<I: AuthorizedKeyInstaller>(
         .and_then(|_| {
             installer.install(
                 host,
-                entry,
+                &request,
                 deadline.map(PairingDeadline::instant),
                 &mut record_identity,
             )
         });
-    let result = match installation {
-        Ok(true) => HostInstallResult::Installed,
-        Ok(_) => HostInstallResult::Failed(format!(
-            "{} did not confirm that the pairing key is installed",
-            host.name
-        )),
-        Err(error) => HostInstallResult::Failed(error),
-    };
     let record = &mut device.hosts[host_index];
-    record.installed = matches!(result, HostInstallResult::Installed);
-    record.failure = match &result {
-        HostInstallResult::Installed => None,
-        HostInstallResult::Failed(error) => Some(error.clone()),
+    record.installed = installation.is_ok();
+    let result = match installation {
+        Ok(kind) => {
+            record.failure =
+                (kind == installer::Installation::Unmanaged).then(|| devices::UNMANAGED.to_owned());
+            HostInstallResult::Installed
+        }
+        Err(error) => {
+            record.failure = Some(error.clone());
+            HostInstallResult::Failed(error)
+        }
     };
     if let Err(error) = registry.persist(device) {
         // The pre-mutation record already contains the endpoint pin and exact
@@ -888,6 +903,13 @@ fn report_answer(answer: &PairedAnswer, json: bool) -> CommandResult {
                 host.host,
                 host.port
             )?,
+            Some(failure) if host.installed && failure == "unmanaged" => cli_println!(
+                "  Unmanaged  {} ({}@{}:{}) — a separate entry uses this phone's key",
+                host.name,
+                host.user,
+                host.host,
+                host.port
+            )?,
             Some(failure) => cli_println!(
                 "  FAILED     {} ({}@{}:{}) — {failure}",
                 host.name,
@@ -918,9 +940,8 @@ pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
     );
     // Why a server's recorded key cannot be checked now, for each one that
     // may hold the device's key.
-    let unchecked = |host: &PairedHostRecord| {
-        let may_hold_the_key = host.installed || host.host_key_fingerprint.is_some();
-        (!args.no_key_check && may_hold_the_key && !host.this_laptop)
+    let unchecked = |device: &PairedDevice, host: &PairedHostRecord| {
+        (!args.no_key_check && !host.this_laptop && device.may_hold_key(host))
             .then(|| {
                 installer
                     .recorded_key(
@@ -946,7 +967,7 @@ pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
                 .zip(value["hosts"].as_array_mut().into_iter().flatten())
             {
                 value["key_unchecked"] =
-                    unchecked(host).map_or(serde_json::Value::Null, Into::into);
+                    unchecked(device, host).map_or(serde_json::Value::Null, Into::into);
             }
         }
         cli_println!(
@@ -972,6 +993,9 @@ pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
             device.fingerprint
         )?;
         for host in &device.hosts {
+            if host.failure.is_none() && !device.may_hold_key(host) {
+                continue;
+            }
             cli_println!(
                 "    {}  {}@{}:{}{}",
                 if host.installed {
@@ -987,7 +1011,7 @@ pub(crate) fn list(args: &PairListArgs, json: bool) -> CommandResult {
                     .map(|failure| format!(" — {failure}"))
                     .unwrap_or_default()
             )?;
-            if let Some(reason) = unchecked(host) {
+            if let Some(reason) = unchecked(device, host) {
                 cli_println!(
                     "               {reason}. `hmux pair revoke` says how to remove this key by hand"
                 )?;
@@ -1029,29 +1053,54 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         .map(inventory::load_configured_hosts)
         .transpose()?;
 
+    let request = ApplyRequest::pairing(
+        &device.authorized_keys_entry,
+        registry.recorded_options(&device.authorized_keys_entry),
+    );
     let mut results = Vec::new();
     let mut unreachable = 0usize;
     for record in &device.hosts {
         // The pin is recorded before anything is sent, so a server that
         // failed without one was never sent the key.
-        if !record.this_laptop && !record.installed && record.host_key_fingerprint.is_none() {
-            results.push((record, Ok(None)));
+        if !record.this_laptop && !device.may_hold_key(record) {
+            results.push((record, false, Ok(None)));
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
+        let replacement = registry
+            .surviving_pairing(&device, &host, record.host_key_fingerprint.as_deref())
+            .map(|other| ApplyRequest {
+                version: installer::ACCESS_VERSION,
+                entry: other.authorized_keys_entry.clone(),
+                replace_only: true,
+                recorded_options: registry.recorded_options(&other.authorized_keys_entry),
+            });
         // Every recorded host is attempted, including ones whose install
         // failed: "the install failed" and "the install succeeded and the
         // report was lost" are indistinguishable from here, and the cost of a
         // removal that finds nothing is one wasted ssh.
-        match installer.revoke(
-            &host,
-            &device.authorized_keys_entry,
-            record.host_key_fingerprint.as_deref(),
-        ) {
-            Ok(receipt) => results.push((record, Ok(Some(receipt)))),
+        let shared_pin = device
+            .key()
+            .filter(|_| replacement.is_some() && !record.this_laptop)
+            .and_then(|key| registry.phone_host(key, &host, &[]))
+            .filter(|found| found.exact && found.record.installed)
+            .and_then(|found| found.record.host_key_fingerprint.clone());
+        let pin = shared_pin
+            .as_deref()
+            .or(record.host_key_fingerprint.as_deref());
+        match installer.revoke(&host, &request, pin, replacement.as_ref()) {
+            Ok(receipt) => {
+                // Only the v2 receipt confirms replacement. The v1 fallback
+                // removed the old server's separate per-pairing line.
+                let shared = replacement.is_some() && receipt.version == installer::ACCESS_VERSION;
+                if shared && let (Some(key), Some(pin)) = (device.key(), shared_pin) {
+                    registry.keep_shared_pin(key, &host, &pin)?;
+                }
+                results.push((record, shared, Ok(Some(receipt))));
+            }
             Err(error) => {
                 unreachable += 1;
-                results.push((record, Err(error)));
+                results.push((record, false, Err(error)));
             }
         }
     }
@@ -1062,13 +1111,13 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             serde_json::to_string_pretty(&serde_json::json!({
                 "schemaVersion": 1,
                 "deviceId": device.device_id,
-                "hosts": results.iter().map(|(record, outcome)| serde_json::json!({
+                "hosts": results.iter().map(|(record, shared, outcome)| serde_json::json!({
                     "id": record.id,
                     "name": record.name,
                     "host": record.host,
                     "port": record.port,
                     "user": record.user,
-                    "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "removed": !shared && outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
                     "skipped": matches!(outcome, Ok(None)),
                     "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
                     "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
@@ -1079,10 +1128,12 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         )?;
     } else {
         cli_println!("Revoking {} ({})", device.device_name, device.device_id)?;
-        for (record, outcome) in &results {
+        for (record, shared, outcome) in &results {
             match outcome {
                 Ok(receipt) => {
-                    let action = if receipt.as_ref().is_some_and(|r| r.installed) {
+                    let action = if *shared {
+                        "Shared "
+                    } else if receipt.as_ref().is_some_and(|r| r.installed) {
                         "Removed"
                     } else {
                         "Absent "
@@ -1121,6 +1172,15 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         }
         return Ok(());
     }
+    // A partial revoke must not keep claiming a shared key after its
+    // other pairing retires. Retry only the endpoints that failed.
+    let mut retry = device.clone();
+    retry.hosts = results
+        .into_iter()
+        .filter(|(_, _, result)| result.is_err())
+        .map(|(host, _, _)| host.clone())
+        .collect();
+    registry.persist(&retry)?;
     Err(CliError(format!(
         "Could not remove the key from {unreachable} server(s). The record is kept so you can retry. Pass --forget-unreachable to drop it anyway."
     ))
@@ -1172,25 +1232,11 @@ fn revocation_host(
 }
 
 fn same_revocation_endpoint(record: &PairedHostRecord, current: &InventoryHost) -> bool {
-    let same_target = match (
-        &current.target,
-        record.this_laptop,
-        &record.ssh_config_alias,
-    ) {
-        (HostTarget::ThisLaptop, true, None) => true,
-        (HostTarget::Remote(SshInvocation::Explicit), false, None) => true,
-        (
-            HostTarget::Remote(SshInvocation::ConfigAlias(current_alias)),
-            false,
-            Some(recorded_alias),
-        ) => current_alias == recorded_alias,
-        _ => false,
-    };
     current.id == record.id
         && current.host == record.host
         && current.port == record.port
         && current.user == record.user
-        && same_target
+        && record.same_route(current)
 }
 
 /// `hmux pair apply-authorized-key` — the far side of the ssh hop.
@@ -1209,38 +1255,21 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .map_err(|refusal| CliError(refusal.detail().into()))?;
     let request: ApplyRequest = serde_json::from_str(raw.trim())
         .map_err(|error| CliError(format!("could not parse the request: {error}")))?;
-    if request.version != installer::APPLY_PROTOCOL_VERSION {
+    if !matches!(
+        request.version,
+        installer::APPLY_PROTOCOL_VERSION | installer::ACCESS_VERSION
+    ) {
         return Err(CliError(format!(
-            "this hmux speaks pairing apply version {}",
-            installer::APPLY_PROTOCOL_VERSION
+            "this hmux speaks pairing apply versions {} and {}",
+            installer::APPLY_PROTOCOL_VERSION,
+            installer::ACCESS_VERSION
         ))
         .into());
     }
-    let ApplyRequest {
-        version: _,
-        entry: line,
-    } = request;
-    // A line without both options is not an entry this feature produced, and
-    // writing it would mean an ssh hop could append arbitrary authorized_keys
-    // content through a program whose name says it installs pairing keys.
-    // Shape-matched against the exact line `AuthorizedKeyEntry::build` emits,
-    // not merely searched for the words: a comment field containing the text
-    // "restrict" must not be enough to get an unrestricted key written by a
-    // program whose name says it installs restricted ones.
-    if line.contains('\n')
-        || line.contains('\r')
-        || !line.starts_with("command=\"")
-        || !line.contains("\",restrict ")
-    {
-        return Err(CliError(
-            "refusing an authorized_keys line that is not a single restricted forced-command entry"
-                .into(),
-        )
-        .into());
-    }
-    let (receipt, legacy_host_key_fingerprint) = if remove {
+    let version = request.version;
+    let (mut receipt, legacy_host_key_fingerprint) = if remove {
         (
-            installer::revoke_locally(&home, &line).map_err(CliError)?,
+            installer::revoke_locally(&home, &request).map_err(CliError)?,
             None,
         )
     } else {
@@ -1250,10 +1279,19 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
             .ok()
             .map(|fingerprint| fingerprint.display);
         (
-            installer::apply_locally(&home, &line).map_err(CliError)?,
+            installer::apply_locally(&home, &request).map_err(CliError)?,
             published_pin,
         )
     };
+    if version == installer::APPLY_PROTOCOL_VERSION {
+        if remove && receipt.unmanaged == Some(true) {
+            return Err(CliError(devices::UNMANAGED.into()).into());
+        }
+        if receipt.unmanaged != Some(true) {
+            receipt.unmanaged = None;
+        }
+    }
+    receipt.version = version;
     cli_println!(
         "{}",
         installer::serialize_wire_receipt(&receipt, legacy_host_key_fingerprint.as_deref())

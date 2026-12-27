@@ -2922,6 +2922,9 @@ fn describe(
         personal_answers: catalog
             .personal
             .is_some_and(|served| served.readable() && served.answers),
+        messages_replace_v1: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.messages_replace_v1),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
     }
@@ -3081,6 +3084,10 @@ pub struct HubProbe {
     pub secret_v1: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub secret_until_v1: bool,
+    /// It says which message is a newer version of which, to a question that
+    /// names that (`HubPersonal::messages_replace_v1`, #4573).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub messages_replace_v1: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3774,6 +3781,7 @@ mod tests {
             secret_v1: false,
             secret_until_v1: false,
             answers: true,
+            messages_replace_v1: true,
         };
         let before: dure_hub_protocol::catalog::HubCatalog =
             serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
@@ -3800,6 +3808,12 @@ mod tests {
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
             assert_eq!(
                 value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
+            // Named since the same version as the answers here.
+            assert_eq!(
+                value.get("messages_replace_v1").cloned(),
                 answers,
                 "{personal:?}"
             );

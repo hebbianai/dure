@@ -43,6 +43,36 @@ describe("logChange", () => {
 	});
 });
 
+describe("the log's place", () => {
+	afterEach(() => document.body.replaceChildren());
+
+	it("holds a message where it is though it is drawn again under older ones", () => {
+		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {} });
+		document.body.append(frame.root);
+		const rows = (...keys: string[]) => keys.map((key) => ({
+			key,
+			draw: () => {
+				const row = document.createElement("div");
+				row.dataset.seq = key.split(":")[0];
+				// Every row is 100 high, from where the log is scrolled to.
+				row.getBoundingClientRect = () => {
+					const at = [...frame.list.children].indexOf(row) * 100 - frame.scroll.scrollTop;
+					return { top: at, bottom: at + 100 } as DOMRect;
+				};
+				return row;
+			},
+		}));
+		frame.showRows(rows("8:a", "9:a"));
+		frame.scroll.scrollTop = 150;
+		frame.hold(9);
+		frame.keepPlace(() => frame.showRows(rows("6:a", "7:a", "8:a", "9:b")));
+		expect(frame.scroll.scrollTop).toBe(350);
+		// Not to the end while it is held.
+		frame.followEnd();
+		expect(frame.scroll.scrollTop).toBe(350);
+	});
+});
+
 describe("the composer", () => {
 	afterEach(() => document.body.replaceChildren());
 

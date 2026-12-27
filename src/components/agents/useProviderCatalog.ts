@@ -1,5 +1,9 @@
 import { useRef, useState } from "react";
-import type { ObservedProviderCatalogV1 } from "@/lib/agents/providerModels";
+import {
+	type ObservedProviderCatalogV1,
+	type ProviderCatalogFailureReason,
+	providerCatalogFailureReason,
+} from "@/lib/agents/providerModels";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 
 /** Discovery is an explicit menu action, never a pane-mount side effect. */
@@ -8,7 +12,7 @@ export function useProviderCatalog(source?: ProviderCatalogSource) {
 		key: string;
 		catalog?: ObservedProviderCatalogV1;
 		loading: boolean;
-		error: boolean;
+		failure?: ProviderCatalogFailureReason;
 	}>();
 	const request = useRef(0);
 	const inFlight = useRef<{
@@ -23,18 +27,22 @@ export function useProviderCatalog(source?: ProviderCatalogSource) {
 		setSnapshot({
 			key: source.key,
 			catalog: current?.catalog,
+			failure: current?.failure,
 			loading: true,
-			error: false,
 		});
 		const pending = (async () => {
 			try {
 				const catalog = await source.load();
 				if (sequence === request.current)
-					setSnapshot({ key: source.key, catalog, loading: false, error: false });
+					setSnapshot({ key: source.key, catalog, loading: false });
 				return catalog;
-			} catch {
+			} catch (error) {
 				if (sequence === request.current)
-					setSnapshot({ key: source.key, loading: false, error: true });
+					setSnapshot({
+						key: source.key,
+						loading: false,
+						failure: providerCatalogFailureReason(error),
+					});
 			}
 		})();
 		inFlight.current = { key: source.key, promise: pending };
@@ -47,7 +55,8 @@ export function useProviderCatalog(source?: ProviderCatalogSource) {
 		refresh,
 		catalog: current?.catalog,
 		loading: current?.loading ?? false,
-		error: current?.error ?? false,
+		error: !current?.loading && current?.failure !== undefined,
+		failure: current?.failure,
 		onOpenChange: (open: boolean) => {
 			if (open) void refresh();
 		},

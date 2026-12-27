@@ -245,7 +245,17 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("error");
 		reportsError(now);
-		useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } });
+		useAgentAttention.setState({
+			recoveryWaits: {},
+			recoveryLimits: {
+				"agent-helper": {
+					agentId: "agent-helper",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: at,
+				},
+			},
+		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
 		cleanup();

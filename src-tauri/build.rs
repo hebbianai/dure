@@ -132,7 +132,7 @@ fn main() {
     emit_backend_runtime_rerun_paths(&repository_root);
     println!(
         "cargo:rerun-if-changed={}",
-        repository_root.join("plugins/beads").display()
+        repository_root.join("plugins/core").display()
     );
     println!("cargo:rerun-if-changed=src");
     let window_focus_qa = InlinedPlugin::new()
