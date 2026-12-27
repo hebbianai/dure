@@ -6140,6 +6140,78 @@ describe("페어링한 컴퓨터", () => {
     });
   });
 
+  function interrupted(name: string): HubProbeSession & { session_name: string } {
+    const session = serverAgentSession();
+    return { ...session, box_id: "this-laptop", box_label: "Laptop", session_name: name, session_id: name,
+      lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      presentation: { agentId: name, displayState: "exited" },
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } };
+  }
+
+  async function openEndedRow(root: HTMLElement, name: string) {
+    const row = () => [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")]
+      .find((item) => item.textContent?.includes(name));
+    if (!row()) {
+      pick(root, ".work-search").click();
+      await settle();
+    }
+    row()?.click();
+    await vi.waitFor(() => expect(root.querySelector(".agent-chat-screen")?.textContent).toContain(name));
+  }
+
+  it.each([
+    ["resumed", "other agent"], ["removed", "other agent"], ["resumed", "home"], ["removed", "home"],
+  ])("a late phone resume (%s) leaves the current screen open: %s", async (outcome, destination) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    const other = interrupted("Another agent");
+    hubCatalogSessions = [first, other];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    let finish!: (value: unknown) => void;
+    resumeAnswer = () => new Promise((resolve) => { finish = resolve; });
+    pick(root, ".chat__closed button").click();
+    await settle();
+    expect(root.querySelector(".chat__closed button")?.getAttribute("aria-busy")).toBe("true");
+    if (destination === "home") {
+      pick(root, ".agent-chat-screen .session__header button").click();
+      await settle();
+    } else {
+      await openEndedRow(root, other.session_name);
+    }
+    hubCatalogSessions = [other, { ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+    finish({ outcome, session_id: "replacement" });
+    await settle();
+    if (destination === "home") expect(root.querySelector(".workspace--detail")).toBeNull();
+    else expect(root.querySelector(".workspace--detail .agent-chat-screen")?.textContent).toContain(other.session_name);
+    expect(invocations.some((item) => item.command === "attach_hub_session")).toBe(false);
+  });
+
+  it.each([true, false])("a phone resume reads a lagging catalog just once more: arrives %s", async (arrives) => {
+    hubRows = [hubRow()];
+    const first = interrupted("Interrupted");
+    hubCatalogSessions = [first];
+    const root = await launch();
+    await openEndedRow(root, first.session_name);
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
+    resumeAnswer = async () => {
+      if (arrives) lateCatalog = () => {
+        hubCatalogSessions = [{ ...serverAgentSession(), box_id: first.box_id, box_label: first.box_label, session_id: "replacement" }];
+      };
+      return { outcome: "resumed", session_id: "replacement" };
+    };
+    pick(root, ".chat__closed button").click();
+    await vi.waitFor(() => expect(reads()).toBe(before + 2));
+    await settle();
+    if (arrives) {
+      expect(invocations.find((item) => item.command === "attach_hub_session")?.args.session).toMatchObject({ session_id: "replacement" });
+    } else {
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+    }
+    expect(reads()).toBe(before + 2);
+  });
+
   it.each(["resumed", "already_resumed", "removed", "refused", "failed"])("follows a phone resume after a lost answer: %s", async (outcome) => {
     hubRows = [hubRow()];
     const session = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop",
@@ -6161,8 +6233,17 @@ describe("페어링한 컴퓨터", () => {
       hubCatalogSessions = outcome === "removed" ? [] : [{ ...session, session_id: "replacement", terminal_epoch: "new" }];
       return { outcome, session_id: "replacement" };
     };
+    const reads = () => invocations.filter((item) => item.command === "hub_open").length;
+    const before = reads();
     button().click();
-    if (outcome === "failed" || outcome === "refused") {
+    if (outcome === "refused") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeRefused"));
+      expect(root.querySelector(".chat__closed button")).toBeNull();
+      expect(reads()).toBe(before + 1);
+      return;
+    }
+    if (outcome === "failed") {
       await settle();
       expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
       expect(button().disabled).toBe(false);

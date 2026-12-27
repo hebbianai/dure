@@ -2,9 +2,11 @@ use super::phone_hub_chat_tests::hosted;
 use super::runtime_native_rehost_tests::ready_hmux_session_json;
 use super::*;
 use crate::phone_hub::test_support::Phone;
+use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
 use dure_phone_hub::host::THIS_BOX_ID;
+use dure_phone_hub::session_resume::SessionResumes as _;
 
 const CONVERSATION: &str = "019f0000-0000-7000-8000-000000004267";
 const AGENT: &str = "coordinator-1";
@@ -77,29 +79,34 @@ pub(super) async fn ended(
     (root, destination, state, launcher)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() {
-    use dure_hub_protocol::catalog::HubCatalogEntry;
-    use dure_phone_hub::session_resume::SessionResumes as _;
-    let (_root, _dest, state, _) = ended("codex", advanced()).await;
-    let backend = Arc::new(state);
-    let mut row = super::project_move_tests::source_inspection(
+fn ended_row() -> Value {
+    super::project_move_tests::source_inspection(
         "codex",
         "exited",
         Some(json!({
             "box_id":THIS_BOX_ID,"box_label":"Here","capabilities":[],"last_conversation":true,
             "failure":{"terminal_epoch":target().terminal_epoch,"code":"provider_exited","occurred_unix_ms":"1000"}
         })),
-    );
-    let offer = |state: &Arc<ServiceState>, value: &Value| {
-        let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(state));
-        let mut row: HubCatalogEntry = serde_json::from_value(value.clone()).unwrap();
-        tokio::task::spawn_blocking(move || {
-            side.offer(&mut [&mut row]);
-            row.resume_session
-        })
-    };
-    assert!(offer(&backend, &row).await.unwrap());
+    )
+}
+
+async fn offered(state: &Arc<ServiceState>, value: &Value) -> bool {
+    let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(state));
+    let mut row: HubCatalogEntry = serde_json::from_value(value.clone()).unwrap();
+    tokio::task::spawn_blocking(move || {
+        side.offer(&mut [&mut row]);
+        row.resume_session
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() {
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let backend = Arc::new(state);
+    let mut row = ended_row();
+    assert!(offered(&backend, &row).await);
     let (_root, _dest, chat, _) = super::project_move_tests::setup_provider_running(
         vec![],
         "codex",
@@ -108,9 +115,9 @@ async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() 
         CONVERSATION,
     )
     .await;
-    assert!(!offer(&Arc::new(chat), &row).await.unwrap());
+    assert!(!offered(&Arc::new(chat), &row).await);
     row["runner_instance"] = json!("other-instance");
-    assert!(!offer(&backend, &row).await.unwrap());
+    assert!(!offered(&backend, &row).await);
     row["runner_instance"] = json!("coordinator-instance");
     let agent = AgentIdV1::new(AGENT).unwrap();
     let mut authority = backend
@@ -126,7 +133,7 @@ async fn phone_resume_requires_one_terminal_binding_with_a_known_conversation() 
         .upsert_agent_checkpoint_binding_authority(&authority)
         .await
         .unwrap();
-    assert!(!offer(&backend, &row).await.unwrap());
+    assert!(!offered(&backend, &row).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -265,4 +272,223 @@ async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_f
     assert_eq!(ask(&phone).await, ResumeOutcome::Removed);
     assert!(launcher.requests().is_empty());
     backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_refuses_a_session_that_does_not_belong_to_the_agent() {
+    let (_root, _dest, state, launcher) = ended("codex", advanced()).await;
+    let (backend, phone) = hosted(state).await;
+    let request = HubRequest::ResumeSessionV1 {
+        target: ResumeSession {
+            session_id: "unrelated-session".into(),
+            ..target()
+        },
+    };
+    assert_eq!(
+        phone.ask::<ResumeOutcome>(request).await,
+        ResumeOutcome::Refused
+    );
+    assert!(launcher.requests().is_empty());
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
+    let (_root, _dest, state, launcher) =
+        ended("codex", LaunchOutcome::Reject("start_failed")).await;
+    launcher.outcomes.lock().unwrap().push_back(advanced());
+    let (backend, phone) = hosted(state).await;
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let failed = backend
+        .store
+        .active_agent_runtime_transition(&agent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failed.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+    );
+    assert_eq!(
+        ask(&phone).await,
+        ResumeOutcome::Failed,
+        "replay the rejected press"
+    );
+    assert_eq!(launcher.requests().len(), 1);
+    assert!(offered(&backend, &ended_row()).await);
+    let mut stale = ended_row();
+    stale["terminal_epoch"] = json!("other");
+    assert!(!offered(&backend, &stale).await);
+    let mismatched = HubRequest::ResumeSessionV1 {
+        target: ResumeSession {
+            terminal_epoch: "other".into(),
+            action_id: "stale".into(),
+            ..target()
+        },
+    };
+    assert_eq!(
+        phone.ask::<ResumeOutcome>(mismatched).await,
+        ResumeOutcome::Refused
+    );
+    assert_eq!(launcher.requests().len(), 1);
+    let retry = HubRequest::ResumeSessionV1 {
+        target: ResumeSession {
+            action_id: "next".into(),
+            ..target()
+        },
+    };
+    assert_eq!(
+        phone.ask::<ResumeOutcome>(retry.clone()).await,
+        ResumeOutcome::Resumed {
+            session_id: NEW.into()
+        }
+    );
+    assert_eq!(
+        phone.ask::<ResumeOutcome>(retry).await,
+        ResumeOutcome::AlreadyResumed {
+            session_id: NEW.into()
+        }
+    );
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 2);
+    assert_eq!(
+        launches[1].provider_conversation_ref.as_deref(),
+        Some(CONVERSATION)
+    );
+    assert_eq!(launches[0].working_directory, launches[1].working_directory);
+    assert_eq!(
+        launches[0].provider_arguments,
+        launches[1].provider_arguments
+    );
+    assert!(!offered(&backend, &ended_row()).await);
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
+    let (_root, _dest, state, launcher) =
+        ended("codex", LaunchOutcome::Fail("retryable_launch_failed")).await;
+    let (backend, phone) = hosted(state).await;
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    let active = backend
+        .store
+        .active_agent_runtime_transition(&AgentIdV1::new(AGENT).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        active.state,
+        dure_app::AgentRuntimeTransitionStateV1::SourceStopped
+    );
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    assert!(!offered(&backend, &ended_row()).await);
+    assert_eq!(launcher.requests().len(), 1);
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_refuses_a_recorded_close_even_if_the_host_reports_a_failure() {
+    let (_root, _dest, state, launcher) = ended("codex", advanced()).await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    super::agent_stake_tests::stop_and_keep(&state, &agent).await;
+    assert!(matches!(
+        crate::agent_runtime_projection::read_locked(&state, &agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed { .. }
+    ));
+    let (backend, phone) = hosted(state).await;
+    assert!(!offered(&backend, &ended_row()).await);
+    assert_eq!(ask(&phone).await, ResumeOutcome::Refused);
+    assert!(launcher.requests().is_empty());
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_keeps_the_account_change_waiting_for_rest() {
+    use dure_app::{
+        AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestChoiceV1, AgentRuntimeAtRestPickV1,
+        AgentRuntimeAtRestPutV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
+    };
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let now = now_ms().unwrap();
+    let pending = state
+        .store
+        .put_agent_runtime_at_rest_change(&AgentRuntimeAtRestPutV1 {
+            change: AgentRuntimeAtRestChangeV1 {
+                agent_id: agent.clone(),
+                change_id: dure_app::agent_runtime_at_rest_change_id("waiting"),
+                asked_revision: 1,
+                choice: AgentRuntimeAtRestChoiceV1 {
+                    account: Some(AgentRuntimeAtRestPickV1 { id: None }),
+                    ..Default::default()
+                },
+                shares_conversations: false,
+                asked_at_ms: now,
+                deadline_ms: now + 60000,
+                cause: None,
+                tries: 0,
+            },
+            replaces: None,
+            fingerprint: "waiting".into(),
+            reason_code: "agent_busy".into(),
+        })
+        .await
+        .unwrap();
+    let (backend, phone) = hosted(state).await;
+    assert_eq!(
+        ask(&phone).await,
+        ResumeOutcome::Resumed {
+            session_id: NEW.into()
+        }
+    );
+    assert_eq!(
+        backend
+            .store
+            .agent_runtime_at_rest_row(&agent)
+            .await
+            .unwrap(),
+        Some(AgentRuntimeAtRestRowV1::Change(pending))
+    );
+    assert_eq!(
+        backend
+            .store
+            .agent_checkpoint_binding_authority(&agent)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .credential_reference_id
+            .as_deref(),
+        Some("move-account")
+    );
+    backend.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_one_owner_lookup_for_a_hundred_ended_sessions() {
+    use crate::phone_hub::resumes::LOOKUPS;
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let state = Arc::new(state);
+    let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+    let mut rows: Vec<HubCatalogEntry> = (0..100)
+        .map(|n| {
+            let mut row = ended_row();
+            if n != 0 {
+                row["session_id"] = json!(format!("unbound-{n}"));
+            }
+            serde_json::from_value(row).unwrap()
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        LOOKUPS.set(0);
+        side.offer(&mut rows.iter_mut().collect::<Vec<_>>());
+        assert_eq!(LOOKUPS.get(), 1);
+        assert!(rows[0].resume_session);
+        assert!(rows[1..].iter().all(|row| !row.resume_session));
+    })
+    .await
+    .unwrap();
 }

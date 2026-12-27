@@ -59,6 +59,7 @@ struct ClaudeAgent {
     root: TempDir,
     state: ServiceState,
     deliverer: FakePromptDeliverer,
+    launcher: FakeLauncher,
     agent_id: AgentIdV1,
     /// When its next session starts.
     started: u64,
@@ -66,7 +67,7 @@ struct ClaudeAgent {
 
 async fn claude_agent(scheduled: bool, deliveries: Vec<DeliveryOutcome>) -> ClaudeAgent {
     let agent_id = AgentIdV1::new("restore-notice-agent").unwrap();
-    let (root, mut state, _launcher, deliverer, _) = fixture_with_source_launch_authority(
+    let (root, mut state, launcher, deliverer, _) = fixture_with_source_launch_authority(
         Vec::new(),
         deliveries,
         Vec::new(),
@@ -139,6 +140,7 @@ async fn claude_agent(scheduled: bool, deliveries: Vec<DeliveryOutcome>) -> Clau
         root,
         state,
         deliverer,
+        launcher,
         agent_id,
         started,
     }
@@ -350,6 +352,7 @@ async fn publish_restore(
         deliverer,
         agent_id,
         started,
+        ..
     } = claude_agent(scheduled, deliveries).await;
     let (request, _) = record_rehost(&state, stop, started);
     let body = completed_rehost_body(&agent_id, &request);
@@ -452,6 +455,7 @@ async fn publish_resume(
         deliverer,
         agent_id,
         started,
+        ..
     } = agent;
     write_ready_hmux_session_with_created_ms(&state, &target(), CONVERSATION, Some(started));
     let body = json!({
@@ -582,6 +586,32 @@ async fn a_resume_with_no_record_of_what_it_replaced_tells_nobody() {
 }
 
 #[tokio::test]
+async fn phone_resume_publishes_the_desktops_unpublished_session_without_another_start() {
+    use dure_hub_protocol::session_resume::ResumeOutcome;
+    let (agent, _) = unpublished_restore(vec![DeliveryOutcome::Succeed]).await;
+    let mut request = super::super::phone_resume_tests::target();
+    request.agent_id = agent.agent_id.as_str().into();
+    for _ in 0..2 {
+        let result = crate::phone_hub::resumes::resume(
+            &agent.state,
+            &request,
+            "phone",
+            &dure_phone_hub::permission::PhonePermission::always(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            ResumeOutcome::AlreadyResumed {
+                session_id: TARGET_SESSION.into()
+            }
+        );
+    }
+    assert!(agent.launcher.requests().is_empty());
+    assert_told_once(&agent.deliverer.requests());
+}
+
+#[tokio::test]
 async fn a_restored_session_a_supervisor_publishes_is_told_what_it_may_have_missed() {
     // The supervisor that finds the Agent bound to the ended session
     // publishes the new one.
@@ -675,6 +705,7 @@ async fn a_session_that_replaced_a_running_one_is_not_told_for_an_end_before_it(
         deliverer,
         agent_id,
         started,
+        ..
     } = claude_agent(true, vec![DeliveryOutcome::Succeed]).await;
     let (restore, mut lineage) = record_rehost(
         &state,

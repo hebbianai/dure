@@ -2,25 +2,57 @@
 //! conversation, settings and account for the existing ended-session restart.
 use super::chats::BackendChats;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked, read_unwaited};
-use crate::agent_runtime_session_lookup::session_agent;
 use crate::agent_runtime_transition_apply::deferred::{
-    EndedConversationV1, HibernateBodyV1, hibernate_locked,
+    EndedConversationV1, HibernateBodyV1, hibernate_locked, retry_ended_locked,
 };
 use crate::{BackendDispatchError, ServiceState};
-use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentStartCauseV1};
+use dure_app::{
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1,
+    AgentRuntimeTransitionStateV1, AgentSpawnParentV1, AgentStartCauseV1,
+};
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::session_resume::{SessionResumes, unexpected_exit};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::time::Duration;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl SessionResumes for BackendChats {
     fn offer(&self, rows: &mut [&mut HubCatalogEntry]) {
         let Ok(state) = self.backend() else { return };
         let _ = self.wait(Duration::from_secs(1), async {
-            for row in rows {
-                if let Some(agent) = owner(&state, row).await {
+            let sessions: Vec<_> = rows
+                .iter()
+                .map(|row| AgentSpawnParentV1 {
+                    workspace_id: row.workspace_id.clone(),
+                    session_id: row.session_id.clone(),
+                })
+                .collect();
+            #[cfg(test)]
+            LOOKUPS.set(LOOKUPS.get() + 1);
+            let Ok(recorded) = state.store.recorded_session_agents(&sessions).await else {
+                return;
+            };
+            // History includes old bindings. Only a unique owner with the
+            // very generation in the catalog can make an offer.
+            let mut owners = BTreeMap::new();
+            for (session, agent) in recorded {
+                owners
+                    .entry((session.workspace_id, session.session_id))
+                    .and_modify(|owner| *owner = None)
+                    .or_insert(Some(agent));
+            }
+            for (row, session) in rows.iter_mut().zip(sessions) {
+                if let Some(Some(agent)) = owners.get(&(session.workspace_id, session.session_id))
+                    && matches_row(&state, row, agent).await
+                {
                     row.presentation.get_or_insert_default().agent_id = Some(agent.as_str().into());
                     row.resume_session = true;
                 }
@@ -38,32 +70,95 @@ impl SessionResumes for BackendChats {
         let device = device.to_owned();
         self.run_full(
             "agent_runtime.hibernate",
-            Duration::from_secs(18),
+            dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE,
             Asks::Writes(permission),
             move |state| async move { Ok(json!(resume(&state, &target, &device, &paired).await?)) },
         )
         .ok()
         .and_then(|answer| serde_json::from_value(answer).ok())
-        .unwrap_or(ResumeOutcome::Failed)
+        .unwrap_or_else(|| {
+            if permission.holds() {
+                ResumeOutcome::Failed
+            } else {
+                ResumeOutcome::Refused
+            }
+        })
     }
 }
 
-async fn owner(state: &ServiceState, row: &HubCatalogEntry) -> Option<AgentIdV1> {
-    let agent = session_agent(state, &row.session_id, &row.workspace_id).await?;
-    let (
+struct Source<'a> {
+    selection: &'a AgentRuntimeSelectionV1,
+    authority: &'a AgentCheckpointBindingAuthorityV1,
+    conversation: &'a str,
+    repair: Option<&'a AgentRuntimeTransitionRecordV1>,
+}
+
+/// The catalog and the locked press use the same eligibility check.
+fn source(observed: &AgentRuntimeObservedV1) -> Result<Source<'_>, ResumeOutcome> {
+    let (selection, binding, repair) = match observed {
         AgentRuntimeObservedV1::Stable {
             selection,
             authority,
-        },
-        false,
-    ) = read_unwaited(state, &agent).await.ok()?
+        } => (selection.as_ref(), authority.as_ref(), None),
+        AgentRuntimeObservedV1::Transitioning {
+            transition,
+            source_close: None,
+        } if !transition.is_dormant() => {
+            if transition.state != AgentRuntimeTransitionStateV1::RepairRequired {
+                return Err(ResumeOutcome::Failed);
+            }
+            let intent = &transition.intent;
+            if transition.replacement_authority.is_some()
+                || transition.target_authority.is_some()
+                || intent.workspace_move.is_some()
+                || !intent.keeps_source_login()
+                || intent.target_interaction_profile != AgentInteractionProfileV1::NativeCli
+            {
+                return Err(ResumeOutcome::Refused);
+            }
+            (
+                &intent.source,
+                &intent.source_authority,
+                Some(transition.as_ref()),
+            )
+        }
+        _ => return Err(ResumeOutcome::Refused),
+    };
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = binding else {
+        return Err(ResumeOutcome::Refused);
+    };
+    let conversation = authority
+        .binding
+        .provider_conversation_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or(ResumeOutcome::Refused)?;
+    if repair.is_some_and(|record| {
+        record.intent.provider_conversation_ref.as_option() != Some(conversation)
+    }) {
+        return Err(ResumeOutcome::Refused);
+    }
+    Ok(Source {
+        selection,
+        authority,
+        conversation,
+        repair,
+    })
+}
+
+async fn matches_row(state: &ServiceState, row: &HubCatalogEntry, agent: &AgentIdV1) -> bool {
+    let Ok((observed, false)) = read_unwaited(state, agent).await else {
+        return false;
+    };
+    let Ok(Source {
+        selection,
+        authority,
+        ..
+    }) = source(&observed)
     else {
-        return None;
+        return false;
     };
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &*authority else {
-        return None;
-    };
-    (authority.binding.session_id == row.session_id
+    authority.binding.session_id == row.session_id
         && authority.runtime_workspace_id == row.workspace_id
         && authority.runner_principal == row.runner_principal
         && authority.runner_instance == row.runner_instance
@@ -71,17 +166,11 @@ async fn owner(state: &ServiceState, row: &HubCatalogEntry) -> Option<AgentIdV1>
         && authority.host_instance_id == row.host_instance_id
         && authority.terminal_epoch == row.terminal_epoch
         && selection.provider_id.as_str() == row.provider_id
-        && authority
-            .binding
-            .provider_conversation_id
-            .as_ref()
-            .is_some_and(|id| !id.trim().is_empty())
         && row
             .presentation
             .as_ref()
             .and_then(|p| p.agent_id.as_deref())
-            .is_none_or(|id| id == agent.as_str()))
-    .then_some(agent)
+            .is_none_or(|id| id == agent.as_str())
 }
 
 pub(crate) async fn resume(
@@ -99,45 +188,55 @@ pub(crate) async fn resume(
     if super::personal_ops::removed(state, &agent).await? {
         return Ok(ResumeOutcome::Removed);
     }
-    let AgentRuntimeObservedV1::Stable {
+    if !permission.holds() {
+        return Ok(ResumeOutcome::Refused);
+    }
+    let session = AgentSpawnParentV1 {
+        workspace_id: target.workspace_id.clone(),
+        session_id: target.session_id.clone(),
+    };
+    if crate::agent_spawn_parents::session_agent(&state.store, &session)
+        .await?
+        .as_ref()
+        != Some(&agent)
+    {
+        return Ok(ResumeOutcome::Refused);
+    }
+    let observed = read_locked(state, &agent).await?;
+    let Source {
         selection,
         authority,
-    } = read_locked(state, &agent).await?
-    else {
-        return Ok(ResumeOutcome::Refused);
+        conversation,
+        repair,
+    } = match source(&observed) {
+        Ok(source) => source,
+        Err(outcome) => return Ok(outcome),
     };
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &*authority else {
-        return Ok(ResumeOutcome::Refused);
-    };
-    if authority.binding.session_id != target.session_id {
+    if authority.binding.session_id != target.session_id && repair.is_none() {
         return Ok(ResumeOutcome::AlreadyResumed {
             session_id: authority.binding.session_id.clone(),
         });
     }
-    let Some(conversation) = authority.binding.provider_conversation_id.clone() else {
-        return Ok(ResumeOutcome::Refused);
-    };
-    if authority.runtime_workspace_id != target.workspace_id
+    if authority.binding.session_id != target.session_id
+        || authority.runtime_workspace_id != target.workspace_id
         || authority.terminal_epoch != target.terminal_epoch
-        || session_agent(state, &target.session_id, &target.workspace_id)
-            .await
-            .as_ref()
-            != Some(&agent)
         || !permission.holds()
-        || !state.is_mutation_authority()
     {
         return Ok(ResumeOutcome::Refused);
+    }
+    if !state.is_mutation_authority() {
+        return Ok(ResumeOutcome::Failed);
     }
 
     // Tauri may already have created the replacement, before apply_resume
     // had a chance to publish its completed Hmux receipt.
     let published = crate::agent_runtime_native_rehost::request::publish_swept_successor_locked(
-        state, &selection, authority,
+        state, selection, authority,
     )
     .await?;
     if !published {
         let Some(inspection) =
-            crate::agent_final_response::inspect_terminal(state, &selection, authority).await?
+            crate::agent_final_response::inspect_terminal(state, selection, authority).await?
         else {
             return Ok(ResumeOutcome::Refused);
         };
@@ -149,24 +248,28 @@ pub(crate) async fn resume(
             return Ok(ResumeOutcome::Refused);
         }
         let attempt = json!(["phone-resume", device, target.action_id]).to_string();
-        hibernate_locked(
-            state,
-            &attempt,
-            HibernateBodyV1 {
-                schema_version: 1,
-                agent_id: agent.clone(),
-                expected_source_revision: selection.revision,
-                expected_idle: None,
-                wake_after_stop: true,
-                scheduled_work_holds: false,
-                stop_background_work: false,
-                ended_conversation: Some(EndedConversationV1 {
-                    id: Some(conversation),
-                }),
-            },
-            AgentStartCauseV1::Request,
-        )
-        .await?;
+        if let Some(current) = repair {
+            retry_ended_locked(state, &attempt, current).await?;
+        } else {
+            hibernate_locked(
+                state,
+                &attempt,
+                HibernateBodyV1 {
+                    schema_version: 1,
+                    agent_id: agent.clone(),
+                    expected_source_revision: selection.revision,
+                    expected_idle: None,
+                    wake_after_stop: true,
+                    scheduled_work_holds: false,
+                    stop_background_work: false,
+                    ended_conversation: Some(EndedConversationV1 {
+                        id: Some(conversation.to_owned()),
+                    }),
+                },
+                AgentStartCauseV1::Request,
+            )
+            .await?;
+        }
     }
     if let AgentRuntimeObservedV1::Stable { authority, .. } = read_locked(state, &agent).await?
         && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &*authority

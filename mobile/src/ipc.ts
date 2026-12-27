@@ -11,6 +11,7 @@ import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
 import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
+import type { EndedSessionOffers } from "./sessionResume";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationRefusal } from "./conversationRefusalWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
@@ -503,7 +504,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
+export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers, EndedSessionOffers {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
@@ -524,7 +525,10 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
    * chat's line above the composer. Missing from older computers.
    */
   background_work?: boolean;
-  /** A chat-owned agent (#562) opens on its chat, without a terminal. Missing from older phones. */
+  /**
+   * A chat-owned agent (#562): it opens on its chat and has no terminal to
+   * attach. Missing from phones' older Rust halves.
+   */
   agent_chat?: boolean;
   /**
    * The computer tells this row's chat when what it shows changes: a
@@ -543,10 +547,6 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
-  /** The computer reads this ended session's last conversation, read only (#844). */
-  last_conversation?: boolean;
-  /** This computer offers Resume for this exact terminal generation. */
-  resume_session?: boolean;
   /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
   mark_read?: boolean;
   box_id: string;

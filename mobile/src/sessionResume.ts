@@ -3,9 +3,18 @@ import { invoke } from "./invokeCommand";
 import type { RemoteSession } from "./sessions";
 import type { TalkAskApp } from "./talkAsk";
 
+export interface EndedSessionOffers {
+  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
+  last_conversation?: boolean;
+  /** This computer offers Resume for this exact terminal generation. */
+  resume_session?: boolean;
+}
+
 type ResumeAnswer =
   | { outcome: "resumed" | "already_resumed"; session_id: string }
-  | { outcome: "removed" | "refused" | "failed" };
+  | { outcome: "removed" }
+  | { outcome: "refused" }
+  | { outcome: "failed" };
 
 export interface ResumeNavigation {
   trackScreen(): () => boolean;
@@ -22,7 +31,7 @@ export function resumeAction(
   asks: TalkAskApp,
 ) {
   let press: string | undefined;
-  return async () => {
+  return async (): Promise<"refused" | undefined> => {
     const here = navigation.trackScreen();
     press ??= newActionId();
     const answer = await invoke<ResumeAnswer>("hub_resume_session", {
@@ -32,17 +41,32 @@ export function resumeAction(
         terminal_epoch: session.terminal_epoch, agent_id: agentId, action_id: press,
       },
     });
-    if (answer.outcome === "failed" || answer.outcome === "refused") {
+    if (answer.outcome === "refused") {
+      // The answer is final even if refreshing the list fails.
+      void navigation.refresh().catch(() => {});
+      return "refused";
+    }
+    if (answer.outcome === "failed") {
       press = undefined;
       throw new Error("resume failed");
     }
-    await navigation.refresh();
-    if (!here()) return;
-    if (answer.outcome === "removed") return navigation.leave();
-    const hub = asks.listing().hubs.find((row) => row.hubId === id && row.reachable);
-    const current = hub && "session_id" in answer && hub.sessions.find((row) =>
-      row.box_id === boxId && row.session_id === answer.session_id && !row.agent_chat);
-    if (!hub || !current) throw new Error("resumed session unavailable");
-    asks.open({ kind: "hub", hubId: id, hubLabel: hub.hubLabel, reachable: true, session: current });
+    // A completed start can reach the phone before its catalog row does.
+    for (let read = 0; read < 2; read++) {
+      if (!here()) return;
+      await navigation.refresh();
+      if (!here()) return;
+      if (answer.outcome === "removed") {
+        navigation.leave();
+        return;
+      }
+      const hub = asks.listing().hubs.find((row) => row.hubId === id && row.reachable);
+      const current = hub?.sessions.find((row) =>
+        row.box_id === boxId && row.session_id === answer.session_id && !row.agent_chat);
+      if (hub && current) {
+        asks.open({ kind: "hub", hubId: id, hubLabel: hub.hubLabel, reachable: true, session: current });
+        return;
+      }
+    }
+    throw new Error("resumed session unavailable");
   };
 }

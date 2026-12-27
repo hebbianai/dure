@@ -267,6 +267,7 @@ export const ko: Record<string, string> = {
   "sessions.recovery.ended": "세션이 끝났지만 대화는 안전해요.",
   "terminal.recovery.resume": "세션 재개",
   "terminal.recovery.resuming": "세션을 다시 여는 중…",
+  "terminal.recovery.resumeRefused": "이 세션은 휴대폰에서 재개할 수 없어요. 컴퓨터에서 확인하세요.",
   "terminal.recovery.resumeFailed": "이번엔 안 됐어요 — 다시 시도해도 안전해요.",
   "chat.ended": "이 세션은 종료되었습니다",
   "chat.restingWake": "컴퓨터에서 깨울 수 있어요",

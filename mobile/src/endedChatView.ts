@@ -38,7 +38,7 @@ export interface EndedChatOptions {
   readonly restingSinceMs?: number;
   /** Opens Work, or returns why the conversation could not open. */
   readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
-  readonly resume?: () => Promise<void>;
+  readonly resume?: () => Promise<"refused" | undefined>;
   readonly now?: () => number;
 }
 
@@ -152,7 +152,10 @@ function closedLine(
       button.textContent = t("terminal.recovery.resuming");
       state.textContent = t("sessions.recovery.ended");
       try {
-        await resume();
+        if (await resume() === "refused") {
+          state.textContent = t("terminal.recovery.resumeRefused");
+          button.remove();
+        }
       } catch {
         state.textContent = t("terminal.recovery.resumeFailed");
         button.textContent = t("terminal.recovery.resume");

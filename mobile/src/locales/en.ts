@@ -612,6 +612,7 @@ export const en: Record<string, string> = {
   "sessions.recovery.ended": "Session ended. The conversation is safe.",
   "terminal.recovery.resume": "Resume session",
   "terminal.recovery.resuming": "Reopening the session…",
+  "terminal.recovery.resumeRefused": "This session can't be resumed from the phone. Look at it on the computer.",
   "terminal.recovery.resumeFailed": "That did not work — it is safe to try again.",
   "chat.ended": "This session ended",
   "chat.restingWake": "Wake it on the computer",

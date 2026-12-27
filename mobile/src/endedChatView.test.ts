@@ -81,6 +81,23 @@ describe("an ended agent's last conversation", () => {
     }
   });
 
+  it.each([
+    ["en", "This session can't be resumed from the phone. Look at it on the computer."],
+    ["ko", "이 세션은 휴대폰에서 재개할 수 없어요. 컴퓨터에서 확인하세요."],
+  ])("removes the button after a final refusal in %s", async (language, refused) => {
+    const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    try {
+      const { container } = open({ resume: async () => "refused" as const });
+      const line = container.querySelector(".chat__closed")!;
+      line.querySelector("button")!.click();
+      await flush();
+      expect(line.textContent).toBe(refused);
+      expect(line.querySelector("button")).toBeNull();
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
   it("reads the conversation once it is shown, and only once", async () => {
     const { options, container } = open();
     expect(options.fetch).not.toHaveBeenCalled();
