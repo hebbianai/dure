@@ -4,6 +4,7 @@ import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
 import { recoveryAnswers, useUsageLimitDecision } from "@/components/agents/chat/useUsageLimitDecision";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
@@ -45,6 +46,7 @@ export function useWorkFailedTurnSwitch(
 	});
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
+		backendProfileId: agentManagerBackendProfileId(agent),
 		provider: agent.provider,
 		currentCredentialId: switcher?.currentAccount?.id,
 		model: model ?? limit?.model,
