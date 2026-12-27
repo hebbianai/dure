@@ -52,7 +52,7 @@ struct Runtime {
     overtakes_second: Mutex<Option<&'static [u8]>>,
 }
 
-impl HeldPromptRuntime for Runtime {
+impl HostWriterRuntime for Runtime {
     fn admission_signal(&self) -> &AgentPromptAdmissionSignal {
         &self.signal
     }
@@ -69,7 +69,7 @@ impl HeldPromptRuntime for Runtime {
         self.exiting.load(Ordering::Acquire)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &InputIntent,
         input_effect: ControllerInputEffect,

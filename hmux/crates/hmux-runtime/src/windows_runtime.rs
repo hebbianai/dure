@@ -1811,7 +1811,7 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
-impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
+impl held_fresh_prompt::HostWriterRuntime for WindowsServerState {
     fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
         &self.agent_prompt_admission
     }
@@ -1828,13 +1828,13 @@ impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
         self.stopping.load(Ordering::Acquire)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
         admission: &crate::input_transaction::InputAdmission,
     ) -> Option<crate::input_transaction::InputTransactionOutcome> {
-        self.try_write_held_prompt(intent, input_effect, admission)
+        self.try_write_for_sender(intent, input_effect, admission)
             .ok()
             .flatten()
     }
@@ -1890,11 +1890,11 @@ impl WindowsServerState {
         Ok(transaction)
     }
 
-    /// Writes the brief the Host holds (`held_fresh_prompt`) in the order of
-    /// every structured write, so it never lands inside a reply to the
-    /// provider's output, and keeps the exit from being published before what
+    /// Writes what the Host itself types for a sender (`held_fresh_prompt`,
+    /// `resubmit`) in the order of every structured write, so it never lands
+    /// inside a reply to the provider's output, and keeps the exit from being published before what
     /// it changed. `None` once the Host exits.
-    fn try_write_held_prompt(
+    fn try_write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
@@ -1924,11 +1924,16 @@ impl WindowsServerState {
         Ok(Some(transaction.outcome))
     }
 
-    fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
-        let runtime_state = {
+    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
+        let (runtime_state, resubmit_due) = {
             let mut host = lock(&self.host)?;
-            host.expire_agent_runtime_state(&self.fence, now)?
+            let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
+            (runtime_state, host.claim_resubmit(&self.fence, now)?)
         };
+        if resubmit_due {
+            resubmit::start_writer(self);
+        }
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();

@@ -227,6 +227,12 @@ impl PromptFrame {
         }
     }
 
+    /// Whether this prompt is one `message_line` can read.
+    fn shows_messages(&self) -> bool {
+        matches!(self.boundary, FrameBoundary::RuleBelow(_))
+            && !self.marker.iter().all(RowCell::is_blank)
+    }
+
     /// What `screen` shows of a message at this prompt, whose text may take
     /// several rows: the marker stands before the first, blanks as wide before
     /// each other one, and the rule runs below the last, where the cursor
@@ -240,7 +246,7 @@ impl PromptFrame {
         let FrameBoundary::RuleBelow(rule) = &self.boundary else {
             return None;
         };
-        if self.marker.iter().all(RowCell::is_blank)
+        if !self.shows_messages()
             || drawn_rule(screen.below.as_deref()?) != Some(rule)
             || !(screen.after_cursor().iter().all(RowCell::is_blank)
                 || screen.suggestion_follows_cursor())
@@ -735,8 +741,19 @@ impl LineView {
         if self.text_undrawn {
             return None;
         }
-        let frame = self.prompt.frame.as_ref().or(typed_at)?;
-        frame.message_line(screen, row_at)
+        self.message_prompt(typed_at)?.message_line(screen, row_at)
+    }
+
+    /// Whether a message sent at the known prompt, or else at the one it was
+    /// `typed_at`, can be told from other text there.
+    #[must_use]
+    pub(super) fn shows_messages(&self, typed_at: Option<&PromptFrame>) -> bool {
+        self.message_prompt(typed_at)
+            .is_some_and(PromptFrame::shows_messages)
+    }
+
+    fn message_prompt<'a>(&'a self, typed_at: Option<&'a PromptFrame>) -> Option<&'a PromptFrame> {
+        self.prompt.frame.as_ref().or(typed_at)
     }
 
     /// The text the line showed once the program had drawn the last key, if

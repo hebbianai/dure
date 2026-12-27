@@ -17,11 +17,12 @@ lead's `dure enter`, `dure send`, `dure send-keys … Enter` (#887) and
 open dialog are refused with nothing written: the dialog stays open and the
 account keeps its permission mode.
 
-At the end a lead's `dure send` names two picture files on lines of their own
-(#4487). Claude 2.1.358 reads the files before it puts the message on its line,
-and drops the Enter that arrives meanwhile. The Host writes that Enter again,
-so the message starts one turn, and a second `dure send` waits for that instead
-of joining the message on the line.
+At the end a lead's `dure send` names two large picture files on lines of their
+own (#4487). Claude 2.1.358 reads the files before it puts the message on its
+line, and drops the Enter that arrives meanwhile. The Host writes that Enter
+again, so the message starts one turn. A second `dure send`, 0 to 1000 ms after
+the first, waits for that instead of joining the message on the line or going
+before it (#4546). So do two messages of plain text.
 
 Run with run-hmux-tests.mjs (DURE_QA_HMUX_BIN and DURE_QA_HMUX_RUNTIME) with
 `claude` on PATH. Claude talks to a local stand-in for the Messages API, so no
@@ -57,8 +58,8 @@ WORKSPACE = 'claude-dialog-answer-workspace'
 API_KEY = 'qa-no-real-provider-access'
 OFFER = 'Make auto mode your default'
 BRIEF = 'You are the release-tools worker. Say hi.'
-PICTURES_MESSAGE = 'Compare these screens:'
-NEXT_MESSAGE = 'Then report the result.'
+# How long after the first of two messages the second is sent.
+DISTANCES_MS = (0, 200, 500, 1000)
 FENCE_KEYS = ('workspace_id', 'session_id', 'runner_principal', 'runner_instance',
               'channel_epoch', 'host_instance_id', 'terminal_epoch')
 
@@ -73,12 +74,13 @@ def wait(predicate, what, timeout=30):
     raise AssertionError(what)
 
 
-def write_picture(path, width=800, height=500):
+def write_picture(path, width=2500, height=2500):
+    """A picture of noise, about 18 MB, which Claude takes over a second to read."""
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     path.write_bytes(b'\x89PNG\r\n\x1a\n'
                      + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
-                     + chunk(b'IDAT', zlib.compress(bytes((1 + 3 * width) * height)))
+                     + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + os.urandom(3 * width) for _ in range(height)), 0))
                      + chunk(b'IEND', b''))
 
 
@@ -314,46 +316,58 @@ def main(through_shell):
         pictures = [project / 'before.png', project / 'after.png']
         for picture in pictures:
             write_picture(picture)
-        prompts_before = len(Messages.prompts)
-        lines = [PICTURES_MESSAGE, *map(str, pictures), 'Name', 'each', 'difference', 'you', 'see.']
-        first_send = dure('send', AGENT, '\n'.join(lines))
-        time.sleep(1.5)
-        left = {'firstSend': first_send, 'promptsMeanwhile': len(Messages.prompts) - prompts_before, **snapshot()}
-        next_send = {}
-        next_sender = threading.Thread(
-            target=lambda: next_send.update(dure('send', AGENT, NEXT_MESSAGE)), daemon=True)
-        next_sender.start()
 
         def last_user_message(prompt):
             return json.dumps([message for message in json.loads(prompt) if message['role'] == 'user'][-1])
 
-        def turns_with(text):
-            return [last for prompt in Messages.prompts[prompts_before:]
-                    if text in (last := last_user_message(prompt))]
+        def sends_two(kind, distance_ms):
+            """Two messages, the second sent `distance_ms` after the first; what became of each."""
+            first, following = (f'{kind} {distance_ms}: {part}' for part in ('compare these', 'then report'))
+            lines = [first, *map(str, pictures), 'Name', 'each', 'difference.'] if kind == 'pictures' else [first]
+            prompts_before = len(Messages.prompts)
+            sends = [{}, {}]
 
-        deadline = time.monotonic() + 15
-        while not turns_with(PICTURES_MESSAGE) and time.monotonic() < deadline:
-            time.sleep(.05)
-        report('working')
-        report('waiting')
-        next_sender.join(40)
-        deadline = time.monotonic() + 5
-        while not turns_with(NEXT_MESSAGE) and time.monotonic() < deadline:
-            time.sleep(.05)
-        with_pictures, following = turns_with(PICTURES_MESSAGE), turns_with(NEXT_MESSAGE)
-        steps['messageWithPictures'] = {
-            **left, 'nextSend': next_send, 'turns': len(with_pictures), 'nextTurns': len(following),
-            'pictures': with_pictures[0].count('"type": "image"') if with_pictures else 0,
-            'joined': any(NEXT_MESSAGE in turn for turn in with_pictures)}
+            def send(index, text):
+                time.sleep(index * distance_ms / 1000)
+                sends[index].update(dure('send', AGENT, text))
+
+            senders = [threading.Thread(target=send, args=(index, text), daemon=True)
+                       for index, text in enumerate(('\n'.join(lines), following))]
+            for sender in senders:
+                sender.start()
+
+            def turns():
+                return [last_user_message(prompt) for prompt in Messages.prompts[prompts_before:]]
+
+            # Claude's own reports: each prompt it takes, and the end of its turn.
+            reported = 0
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline and not (
+                    reported >= 2 and not any(sender.is_alive() for sender in senders)):
+                if reported < len(turns()):
+                    report('working')
+                    report('waiting')
+                    reported += 1
+                time.sleep(.05)
+            seen = turns()
+            with_first = [turn for turn in seen if first in turn]
+            return {'kind': kind, 'distanceMs': distance_ms, 'sends': sends, 'turns': len(seen),
+                    'firstTurns': len(with_first), 'nextTurns': sum(following in turn for turn in seen),
+                    'joined': any(following in turn for turn in with_first),
+                    'pictures': with_first[0].count('"type": "image"') if with_first else 0}
+
+        steps['twoMessages'] = [sends_two(kind, distance) for kind in ('pictures', 'text')
+                                for distance in DISTANCES_MS]
 
         failures = []
-        message = steps['messageWithPictures']
-        if message['firstSend']['exit'] or message['promptsMeanwhile']:
-            failures.append('the message with pictures was not left on the line, so this run shows nothing')
-        if message['turns'] != 1 or message['pictures'] != 2:
-            failures.append('the message with pictures did not start exactly one turn with both of them')
-        if message['nextSend'].get('exit') != 0 or message['nextTurns'] != 1 or message['joined']:
-            failures.append('the next message did not wait for a turn of its own')
+        for two in steps['twoMessages']:
+            case = f"two messages ({two['kind']}, {two['distanceMs']} ms apart)"
+            if any(sent.get('exit') != 0 for sent in two['sends']):
+                failures.append(f'{case}: one was refused')
+            if (two['firstTurns'], two['nextTurns'], two['joined']) != (1, 1, False):
+                failures.append(f'{case} did not start a turn each')
+            if two['kind'] == 'pictures' and two['pictures'] != 2:
+                failures.append(f'{case}: the first came without both pictures')
         if steps['dialogOpen']['attention'] != 'none':
             failures.append('a provider report announced the dialog')
         lead = steps['leadWhileDialogOpen']

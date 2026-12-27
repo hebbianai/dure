@@ -43,7 +43,6 @@ pub(crate) enum InputAdmission {
     /// The Host's own Enter for a sender whose Enter the program never read
     /// (`resubmit`), admitted only while the text still waits on that Enter
     /// alone (`SessionHost::resubmit_admitted`).
-    #[cfg(unix)]
     Resubmit,
 }
 
@@ -272,7 +271,6 @@ impl InputAdmission {
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_) => SubmitWrite::Admitted,
-            #[cfg(unix)]
             Self::Resubmit => SubmitWrite::Resubmit,
         }
     }
@@ -298,7 +296,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -388,7 +385,6 @@ impl InputAdmission {
                 expected_draft_revision,
             } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
-            #[cfg(unix)]
             Self::Resubmit => (!host.resubmit_admitted(fence)?)
                 .then_some(OperationReceiptReason::AgentRuntimeChanged),
             Self::Ordinary | Self::AgentPrompt(_) | Self::QuestionAnswers(_) => None,
@@ -433,7 +429,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -449,7 +444,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => None,
-            #[cfg(unix)]
             Self::Resubmit => None,
         }
     }
@@ -477,7 +471,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => false,
-            #[cfg(unix)]
             Self::Resubmit => false,
         }
     }
@@ -589,7 +582,6 @@ impl InputAdmission {
             | Self::AttentionResponse(_)
             | Self::QuestionAnswers(_)
             | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
-            #[cfg(unix)]
             Self::Resubmit => AgentPromptAdmission::Eligible,
         })
     }

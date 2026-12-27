@@ -24,17 +24,29 @@
 //!
 //! While the message stands, it holds other senders back as a person's unsent
 //! text does: also after the Host's Enter, and once a key left it to the
-//! person. The Windows Host writes no Enter of its own, so there it holds them
-//! until the person sends or clears it.
+//! person.
 //!
-//! The prompt shows empty until large pictures are read, so the Host goes on
-//! looking until it has been empty for `MESSAGE_TAKEN`, or until a key: what
-//! then stands there is the person's text, which their draft holds.
+//! Before the message shows, nothing on the screen says what became of it, and
+//! another one written then would not stay a message of its own (#4546).
+//! Claude Code 2.1.358 submits two that arrive together as one, and shows an
+//! empty prompt for up to 1.8 s while it reads two pictures of 18 MB: a second
+//! message sent then went before the first. So other senders also wait until
+//! the program has taken the message (`sent_message_untaken`): its prompt
+//! emptied after it showed the message, or it was not busy at the Enter and has
+//! reported work since, or that Enter was acknowledged (`turnless_submit`).
+//! The first two follow an ordinary message within milliseconds. Where none is
+//! seen, such as after a command that opened a panel during a turn, they wait
+//! `MESSAGE_TAKEN`. A prompt the Host cannot read this way holds nobody.
+//!
+//! The Host goes on looking for the message until its prompt has been empty
+//! for `MESSAGE_TAKEN`, or until a key: what then stands there is the person's
+//! text, which their draft holds.
 use std::time::{Duration, Instant};
 
 use super::TerminalReplay;
 use super::agent_runtime::SubmitWrite;
 use super::line_reading::{LineAnchor, MessageLine, PromptFrame, SteadyLooks};
+use crate::local_protocol::ProgramStatusState;
 
 /// How long the message must have stood at the prompt before the Host takes
 /// its Enter for one the program dropped.
@@ -54,6 +66,16 @@ pub(super) struct SentMessage {
     line: Option<MessageLine>,
     /// Since when every such frame showed the message standing there.
     stands_since: Option<Instant>,
+    /// Whether any such frame showed it: a prompt that shows empty after that
+    /// says the program has taken it.
+    shown: bool,
+    /// When its Enter reached the program.
+    at: Instant,
+    /// How often the program had reported itself busy by then, unless it was
+    /// busy: work, or a turn, that follows is then this message's.
+    busy_reports_while_free: Option<u64>,
+    /// Whether the provider was to report the turn it starts.
+    awaits_report: bool,
     empty_looks: SteadyLooks,
     enter: HostEnter,
 }
@@ -90,6 +112,12 @@ impl TerminalReplay {
             typed_at: known.or_else(|| typed_at.and_then(PromptFrame::around)),
             line: None,
             stands_since: None,
+            // The Host's own Enter is for a message that showed.
+            shown: write == SubmitWrite::Resubmit,
+            at: Instant::now(),
+            busy_reports_while_free: (self.program_state() != Some(ProgramStatusState::Working))
+                .then(|| self.program_status.busy_reports()),
+            awaits_report: self.provider_reports_turns(),
             empty_looks: SteadyLooks::default(),
             enter,
         });
@@ -123,6 +151,7 @@ impl TerminalReplay {
         });
         if let Some(sent) = &mut self.sent_message {
             sent.line = line;
+            sent.shown |= matches!(line, Some(MessageLine::Text { .. }));
             sent.stands_since = match line {
                 Some(MessageLine::Text { .. }) => sent.stands_since.or(Some(now)),
                 Some(MessageLine::Empty) | None => None,
@@ -146,6 +175,27 @@ impl TerminalReplay {
         self.sent_message
             .as_ref()
             .is_some_and(|sent| sent.stands_since.is_some())
+    }
+
+    /// Whether another sender's message written at `now` might join the last
+    /// one or go before it: that one stands on the line, or the program has not
+    /// shown yet that it took it.
+    pub(super) fn sent_message_untaken(&self, now: Instant) -> bool {
+        self.sent_message.as_ref().is_some_and(|sent| {
+            let taken_up = sent.busy_reports_while_free.is_some_and(|reports| {
+                reports != self.program_status.busy_reports()
+                    || (sent.awaits_report
+                        && self
+                            .pending_controller_input
+                            .unacknowledged_submit()
+                            .is_none())
+            });
+            let gone = sent.shown && sent.line == Some(MessageLine::Empty);
+            sent.stands_since.is_some()
+                || (!(gone || taken_up)
+                    && now.saturating_duration_since(sent.at) < MESSAGE_TAKEN
+                    && self.line_view.shows_messages(sent.typed_at.as_ref()))
+        })
     }
 
     /// Claims the Host's own Enter for a message left on the line, if it is

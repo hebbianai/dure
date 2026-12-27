@@ -404,8 +404,8 @@ fn a_send_waits_behind_an_unread_enter_only_so_long() {
 /// after its Code Mode question, added a send written within a moment of the
 /// brief to the brief's line and sent both as one prompt (#2361). A send
 /// waits until the program reports work, the provider the turn, or the Enter
-/// settles as one that started no turn, and only so long. A sender's own
-/// Enter at rest keeps no later sender back.
+/// settles as one that started no turn, and only so long. Another sender's
+/// message is waited for as `left_message` says.
 #[test]
 fn a_send_waits_until_a_resting_program_takes_the_brief_up() {
     let work = |replay: &mut TerminalReplay| draws(replay, WORKING);
@@ -457,5 +457,6 @@ fn a_send_waits_until_a_resting_program_takes_the_brief_up() {
         .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
         .unwrap();
     assert!(replay.has_pending_controller_input());
+    draws(&mut replay, WORKING);
     assert!(!replay.input_reserved_for_person(), "a sender's own Enter");
 }

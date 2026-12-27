@@ -670,8 +670,11 @@ fn a_message_waits_for_a_report_where_the_host_knows_no_prompt() {
     assert!(!holds(&replay));
 }
 
+/// Another sender may wait until the program took that message
+/// (`left_message`), but not because its Enter opened something.
 #[test]
-fn a_senders_own_enter_holds_no_other_sender() {
+fn a_senders_own_enter_opens_nothing_that_holds_the_keys() {
+    let holds = |replay: &TerminalReplay| replay.input_reserved_within(DraftGuardScope::OverDraft);
     let mut replay = at_prompt();
     replay
         .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)

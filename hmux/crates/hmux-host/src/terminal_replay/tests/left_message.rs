@@ -246,6 +246,91 @@ fn a_message_left_on_the_line_holds_other_senders() {
     }
 }
 
+fn holds_senders(replay: &TerminalReplay, now: Instant) -> bool {
+    let held = replay.sent_message_untaken(now);
+    if held {
+        assert!(replay.input_reserved_for_person_at(now));
+    }
+    held
+}
+
+/// Claude 2.1.358 submits two messages that arrive together as one (#4546), so
+/// the next waits until the first showed on the line and left it.
+#[test]
+fn the_next_message_waits_until_the_line_let_the_last_one_go() {
+    for status in [IDLE, WORKING] {
+        let mut replay = at_its_prompt(status);
+        assert!(!holds_senders(&replay, Instant::now()));
+        submits(&mut replay, SubmitWrite::Admitted);
+        assert!(holds_senders(&replay, Instant::now()), "nothing drawn yet");
+        shows(&mut replay, EMPTY);
+        assert!(
+            holds_senders(&replay, Instant::now()),
+            "a frame from before the message, or pictures still being read"
+        );
+        shows(&mut replay, &["Compare these."]);
+        assert!(holds_senders(&replay, Instant::now()));
+        shows(&mut replay, EMPTY);
+        assert!(!holds_senders(&replay, Instant::now()));
+        assert!(!replay.input_reserved_within(DraftGuardScope::Whole));
+    }
+}
+
+/// The message may leave the line before the Host sees a frame with it.
+#[test]
+fn a_program_at_rest_that_goes_to_work_took_the_message() {
+    let mut replay = at_its_prompt(IDLE);
+    submits(&mut replay, SubmitWrite::Admitted);
+    draws(&mut replay, WORKING);
+    assert!(!holds_senders(&replay, Instant::now()));
+
+    let mut reported = at_its_prompt(IDLE);
+    submits(&mut reported, SubmitWrite::Admitted);
+    reported
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!holds_senders(&reported, Instant::now()), "its turn");
+
+    let mut busy = at_its_prompt(WORKING);
+    submits(&mut busy, SubmitWrite::Admitted);
+    draws(&mut busy, WORKING);
+    assert!(
+        holds_senders(&busy, Instant::now()),
+        "work it was at already says nothing"
+    );
+}
+
+/// The Host's own Enter is for a message that showed: once the prompt is
+/// empty, that message is gone, however soon.
+#[test]
+fn the_next_message_waits_for_the_hosts_own_enter_too() {
+    let mut replay = left_on_the_line(WORKING);
+    submits(&mut replay, SubmitWrite::Resubmit);
+    assert!(holds_senders(&replay, Instant::now()));
+    shows(&mut replay, EMPTY);
+    assert!(!holds_senders(&replay, Instant::now()));
+}
+
+/// Where the Host never sees what became of the message, the wait ends, and a
+/// prompt it cannot read holds nobody.
+#[test]
+fn a_message_the_host_cannot_follow_holds_the_next_one_briefly_or_not_at_all() {
+    let mut panel = at_its_prompt(IDLE);
+    submits(&mut panel, SubmitWrite::Admitted);
+    draws(&mut panel, "\x1b[H\x1b[2J  Status\r\n".as_bytes());
+    let sent = Instant::now();
+    assert!(holds_senders(&panel, sent));
+    assert!(!holds_senders(&panel, sent + MESSAGE_TAKEN));
+
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    let (mut unruled, _) = provider_ready(replay);
+    draws(&mut unruled, "\x1b[H\x1b[2J❯ ".as_bytes());
+    submits(&mut unruled, SubmitWrite::Admitted);
+    assert!(!holds_senders(&unruled, Instant::now()));
+}
+
 /// The Host's Enter is pressed after the text, where no line starts: the next
 /// message is found at the same prompt once the first began its turn.
 #[test]
