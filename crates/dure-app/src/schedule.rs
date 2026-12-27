@@ -249,6 +249,9 @@ pub enum ScheduleBlockReasonV1 {
     Question,
     FolderTrust,
     StartFailed,
+    /// A later version's reason, read back after a downgrade.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A decision survives a restart. The Host's turn count or the Chat's
@@ -266,7 +269,7 @@ pub enum ScheduleProgressV1 {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct ScheduleAutoPauseV1 {
     pub reason: ScheduleBlockReasonV1,
     pub at_ms: i64,
@@ -613,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn schedule_pause_requires_a_closed_reason_and_a_disabled_schedule() {
+    fn schedule_pause_requires_a_disabled_schedule_and_reads_a_later_reason() {
         let mut record = serde_json::to_value(request()).unwrap();
         record.as_object_mut().unwrap().remove("expectedRevision");
         record.as_object_mut().unwrap().remove("idempotencyKey");
@@ -633,8 +636,13 @@ mod tests {
                 .is_err()
         );
         record["enabled"] = false.into();
-        record["autoPause"]["reason"] = "unknown".into();
-        assert!(serde_json::from_value::<ScheduleRecordV1>(record).is_err());
+        record["autoPause"]["reason"] = "a_later_reason".into();
+        let later: ScheduleRecordV1 = serde_json::from_value(record).unwrap();
+        assert!(later.validate().is_ok());
+        assert_eq!(
+            later.auto_pause.unwrap().reason,
+            ScheduleBlockReasonV1::Unknown
+        );
     }
 
     /// A stored request's digest is of these bytes, and every client reads

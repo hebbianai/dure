@@ -215,6 +215,21 @@ describe("dure schedule", () => {
       .toBe(`run — Blocked: ${words}; inspect with dure runs show spawn-1`);
   });
 
+  it.each(["unknown", "a_later_reason", "constructor"])("still lists schedules and runs for the reason %s", async (reason) => {
+    const ask = (action) => collectScheduleCommand({
+      action,
+      backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: ["schedule.progress_v1"] } } },
+      requestBackend: async () => ({ backend: { id: "local" }, result: action === "list"
+        ? { schemaVersion: 1, complete: true, schedules: [{ schemaVersion: 1, scheduleId: "daily", revision: 2, name: "Daily",
+          enabled: false, expression: "0 9 * * *", timezone: "UTC", createdAtMs: 1, updatedAtMs: 2, autoPause: { reason, atMs: 2 },
+          runTemplate: { projectId: "dure", providerId: "codex", prompt: "Review", permissionMode: "default" } }] }
+        : { schemaVersion: 1, occurrences: [{ schemaVersion: 2, scheduleId: "daily", scheduleRevision: 1, trigger: { kind: "manual" },
+          idempotencyKey: "run", launchState: "started", operationId: "spawn", createdAtMs: 1, updatedAtMs: 1, blockedReason: reason }] } }),
+    });
+    expect(formatScheduleCommand(await ask("list"))).toContain("made no progress (reason unknown to this version of Dure). Off since");
+    expect(formatScheduleCommand(await ask("occurrences"))).toContain("Blocked: reason unknown to this version of Dure");
+  });
+
   it("names the usage limit behind a terminal input dialog", () => {
     const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "usage_limit",
       runtime: { state: "observed", attention: "input_required" } };

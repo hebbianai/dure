@@ -1,7 +1,7 @@
 use dure_app::{
     AgentIdV1, DomainStoreErrorV1, OperationIdV1, SCHEDULE_OCCURRENCE_SCHEMA_VERSION_V2,
-    ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2, ScheduleProgressV1,
-    ScheduleTargetV1, ScheduleTriggerV1,
+    ScheduleBlockReasonV1, ScheduleIdV1, ScheduleLaunchStateV1, ScheduleOccurrenceRecordV2,
+    ScheduleProgressV1, ScheduleTargetV1, ScheduleTriggerV1,
 };
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use std::collections::BTreeSet;
@@ -202,7 +202,9 @@ impl SqliteDomainStore {
             LEFT JOIN workflow_dispatches d ON d.dispatch_id = o.dispatch_id
             WHERE o.schedule_id = ?1 AND s.enabled AND s.deleted_at_ms IS NULL
               AND o.progress_json IS NOT NULL
-              AND o.schedule_revision >= COALESCE(s.progress_since_revision, 1)
+              -- A pause beside a schedule that is on: an older backend turned it on.
+              AND o.schedule_revision >= CASE WHEN s.auto_pause_json IS NULL
+                THEN COALESCE(s.progress_since_revision, 1) ELSE s.revision END
               AND o.scheduled_for_ms >= COALESCE((
                 SELECT scheduled_for_ms FROM schedule_occurrences
                 WHERE schedule_id = ?1 AND scheduled_for_ms IS NOT NULL AND updated_at_ms <= ?2
@@ -235,13 +237,18 @@ impl SqliteDomainStore {
         let update = sqlx::query(
             r#"UPDATE schedule_occurrences SET progress_json = ?1
              WHERE idempotency_key = ?2 AND state = ?3
-              AND (json_extract(progress_json, '$.kind') = 'undecided' OR (?4 AND progress_json IS NOT NULL))"#,
+              AND progress_json IS NOT NULL AND ?4"#,
         )
         .bind(progress_json(progress)?)
         .bind(&run.idempotency_key)
         .bind(run.launch_state.as_str())
-        .bind(progress == ScheduleProgressV1::Progressed)
-        .execute(&self.pool).await.map_err(|e| map_sqlx("record_schedule_progress", e))?;
+        .bind(
+            progress == ScheduleProgressV1::Progressed
+                || run.progress == Some(ScheduleProgressV1::Undecided),
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| map_sqlx("record_schedule_progress", e))?;
         if update.rows_affected() == 0 {
             return Err(storage(
                 "schedule_launch_outcome_conflict",
@@ -478,12 +485,19 @@ fn progress_json(progress: ScheduleProgressV1) -> Result<String, DomainStoreErro
     serde_json::to_string(&progress).map_err(|e| serialization("schedule progress", e))
 }
 
+/// A decision that only a later version knows reads as undecided.
 fn progress_from_row(row: &SqliteRow) -> Result<Option<ScheduleProgressV1>, DomainStoreErrorV1> {
-    row.try_get::<Option<String>, _>("progress_json")
-        .map_err(|e| corrupt_row("schedule_occurrences", e))?
-        .map(|json| serde_json::from_str(&json))
-        .transpose()
-        .map_err(|e| serialization("schedule progress", e))
+    let json: Option<String> = row
+        .try_get("progress_json")
+        .map_err(|e| corrupt_row("schedule_occurrences", e))?;
+    Ok(json.map(|json| match serde_json::from_str(&json) {
+        Ok(ScheduleProgressV1::Blocked {
+            reason: ScheduleBlockReasonV1::Unknown,
+            ..
+        })
+        | Err(_) => ScheduleProgressV1::Undecided,
+        Ok(progress) => progress,
+    }))
 }
 
 fn from_row(

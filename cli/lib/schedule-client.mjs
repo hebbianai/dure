@@ -25,8 +25,13 @@ const BLOCK_REASONS = {
   start_failed: "agent failed to start",
 };
 
+// A later backend can name a reason this client has no words for.
 function validReason(reason) {
-  return typeof reason === "string" && Object.hasOwn(BLOCK_REASONS, reason);
+  return typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason);
+}
+
+function reasonWords(reason) {
+  return Object.hasOwn(BLOCK_REASONS, reason) ? BLOCK_REASONS[reason] : "reason unknown to this version of Dure";
 }
 const READS_A_SCHEDULE = new Set(["list", "show", "delete", "occurrences", "run_once", "inspect"]);
 
@@ -573,7 +578,7 @@ function pauseLine(schedule, source) {
   if (!schedule.autoPause || schedule.deletedAtMs !== undefined) return "";
   const { reason, atMs } = schedule.autoPause;
   const resume = `dure schedule set ${schedule.scheduleId} --expected-revision ${schedule.revision} --enabled --backend ${source.profileId}`;
-  return `\n${schedule.scheduleId} paused itself after 3 runs made no progress (${BLOCK_REASONS[reason]}). Off since ${new Date(atMs).toISOString()}. Resume with ${resume}`;
+  return `\n${schedule.scheduleId} paused itself after 3 runs made no progress (${reasonWords(reason)}). Off since ${new Date(atMs).toISOString()}. Resume with ${resume}`;
 }
 
 /** A schedule's PROJECT, PROVIDER and WORKSPACE cells. One that sends to an
@@ -644,7 +649,7 @@ export function occurrenceStatus(occurrence) {
       return `Blocked: ${limit}${runStatus(occurrence, status)}`;
     }
     const inspect = isScheduleChatRuntime(occurrence.runtime) ? inspectRun(occurrence) : "";
-    return `Blocked: ${BLOCK_REASONS[occurrence.blockedReason]}${inspect}`;
+    return `Blocked: ${reasonWords(occurrence.blockedReason)}${inspect}`;
   }
   return runStatus(occurrence, status);
 }

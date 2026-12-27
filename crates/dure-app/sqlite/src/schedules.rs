@@ -1,6 +1,7 @@
 use dure_app::{
-    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAutoPauseV1, ScheduleDeleteRequestV1,
-    ScheduleIdV1, SchedulePutRequestV1, ScheduleRecordV1, ScheduleTargetV1,
+    DomainStoreErrorV1, SCHEDULE_SCHEMA_VERSION_V1, ScheduleAutoPauseV1, ScheduleBlockReasonV1,
+    ScheduleDeleteRequestV1, ScheduleIdV1, SchedulePutRequestV1, ScheduleRecordV1,
+    ScheduleTargetV1,
 };
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::SqliteRow;
@@ -106,7 +107,9 @@ pub(crate) async fn put(
                 updated_at_ms = excluded.updated_at_ms,
                 auto_pause_json = excluded.auto_pause_json,
                 progress_since_revision = CASE WHEN (excluded.enabled AND NOT schedules.enabled) OR ?12
-                    THEN excluded.revision ELSE schedules.progress_since_revision END,
+                    THEN excluded.revision
+                    WHEN schedules.enabled AND schedules.auto_pause_json IS NOT NULL
+                    THEN schedules.revision ELSE schedules.progress_since_revision END,
                 deleted_at_ms = NULL
             "#,
         )
@@ -292,6 +295,12 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
     let run_template_json: String = row
         .try_get("run_template_json")
         .map_err(|error| corrupt_row("schedules", error))?;
+    let enabled: bool = row
+        .try_get("enabled")
+        .map_err(|error| corrupt_row("schedules", error))?;
+    let updated_at_ms: i64 = row
+        .try_get("updated_at_ms")
+        .map_err(|error| corrupt_row("schedules", error))?;
     let record = ScheduleRecordV1 {
         schema_version: to_u16(&row, "schema_version", "schedules")?,
         schedule_id: ScheduleIdV1::new(
@@ -303,9 +312,7 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         name: row
             .try_get("name")
             .map_err(|error| corrupt_row("schedules", error))?,
-        enabled: row
-            .try_get("enabled")
-            .map_err(|error| corrupt_row("schedules", error))?,
+        enabled,
         expression: row
             .try_get("expression")
             .map_err(|error| corrupt_row("schedules", error))?,
@@ -317,18 +324,22 @@ fn schedule_from_row(row: SqliteRow) -> Result<ScheduleRecordV1, DomainStoreErro
         created_at_ms: row
             .try_get("created_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
-        updated_at_ms: row
-            .try_get("updated_at_ms")
-            .map_err(|error| corrupt_row("schedules", error))?,
+        updated_at_ms,
         deleted_at_ms: row
             .try_get("deleted_at_ms")
             .map_err(|error| corrupt_row("schedules", error))?,
         auto_pause: row
             .try_get::<Option<String>, _>("auto_pause_json")
             .map_err(|error| corrupt_row("schedules", error))?
-            .map(|json| serde_json::from_str(&json))
-            .transpose()
-            .map_err(|error| serialization("schedule pause", error))?,
+            // An older backend turns a paused schedule on and leaves the pause.
+            .filter(|_| !enabled)
+            // A later version's pause still says that the schedule is off.
+            .map(|json| {
+                serde_json::from_str(&json).unwrap_or(ScheduleAutoPauseV1 {
+                    reason: ScheduleBlockReasonV1::Unknown,
+                    at_ms: updated_at_ms,
+                })
+            }),
     };
     record.validate().map_err(invalid_contract)?;
     Ok(record)

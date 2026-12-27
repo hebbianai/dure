@@ -765,6 +765,101 @@ async fn three_failures(state: &ServiceState, id: &str) {
     }
 }
 
+/// v0.3.84 may write to this store. It turns a paused schedule on and leaves
+/// the pause, which it doesn't know, beside it.
+#[tokio::test]
+async fn a_schedule_that_an_older_backend_turned_on_again_is_read_changed_and_counted_anew() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    three_failures(&state, "daily").await;
+    three_failures(&state, "other").await;
+    tick(&state, 13 * MINUTE).await.unwrap();
+    assert!(shown(&state, "daily").await.get("autoPause").is_some());
+    sqlx::query(
+        "UPDATE schedules SET schema_version = 1, revision = 3, enabled = 1, \
+         updated_at_ms = ?, deleted_at_ms = NULL WHERE schedule_id = 'daily'",
+    )
+    .bind(14 * MINUTE)
+    .execute(&database(&state).await)
+    .await
+    .unwrap();
+
+    let body = json!({"schemaVersion":1,"maxItems":10});
+    let list = read(&state, "schedule.list", body, true).await;
+    assert_eq!(list["schedules"].as_array().unwrap().len(), 2);
+    let on = shown(&state, "daily").await;
+    assert_eq!(on["enabled"], true);
+    assert!(on.get("autoPause").is_none());
+    tick(&state, 15 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+
+    let mut request = schedule("daily");
+    request.name = "Renamed".into();
+    request.expected_revision = 3;
+    request.idempotency_key = "rename".into();
+    state
+        .store
+        .put_schedule(&request, 16 * MINUTE)
+        .await
+        .unwrap();
+    tick(&state, 17 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+
+    for minute in 18..=20 {
+        failed(&state, "daily", minute, "refused").await;
+    }
+    tick(&state, 30 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], false);
+}
+
+#[tokio::test]
+async fn what_a_later_version_stored_hides_neither_the_schedule_nor_its_runs() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    three_failures(&state, "daily").await;
+    let store = database(&state).await;
+    for (key, later) in [
+        (
+            "run-daily-2",
+            r#"{"kind":"blocked","reason":"later","turn":0}"#,
+        ),
+        ("run-daily-3", r#"{"kind":"later","why":1}"#),
+    ] {
+        sqlx::query("UPDATE schedule_occurrences SET progress_json = ? WHERE idempotency_key = ?")
+            .bind(later)
+            .bind(key)
+            .execute(&store)
+            .await
+            .unwrap();
+    }
+    let body = json!({"schemaVersion":1,"maxItems":10});
+    let runs = read(&state, "schedule.occurrences", body.clone(), true).await;
+    assert_eq!(runs["occurrences"].as_array().unwrap().len(), 3);
+    for key in ["run-daily-2", "run-daily-3"] {
+        assert_eq!(reason(&state, key).await, Value::Null, "{key}");
+    }
+
+    // This version judges them itself.
+    tick(&state, 13 * MINUTE).await.unwrap();
+    assert_eq!(reason(&state, "run-daily-2").await, "start_failed");
+    assert_eq!(shown(&state, "daily").await["enabled"], false);
+
+    for (later, at_ms) in [
+        (r#"{"reason":"later","atMs":60000,"until":1}"#, MINUTE),
+        (r#"{"because":"later"}"#, 13 * MINUTE),
+    ] {
+        sqlx::query("UPDATE schedules SET auto_pause_json = ?")
+            .bind(later)
+            .execute(&store)
+            .await
+            .unwrap();
+        let list = read(&state, "schedule.list", body.clone(), true).await;
+        assert_eq!(list["schedules"][0]["enabled"], false);
+        assert_eq!(
+            list["schedules"][0]["autoPause"],
+            json!({"reason":"unknown","atMs":at_ms})
+        );
+    }
+}
+
 #[tokio::test]
 async fn pre_migration_rows_cannot_pause_a_repaired_schedule() {
     let (_root, state, _, _) = fixture(vec![]).await;
