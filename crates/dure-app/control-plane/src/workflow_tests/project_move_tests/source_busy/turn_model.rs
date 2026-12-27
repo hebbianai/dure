@@ -252,12 +252,33 @@ async fn compaction_start_pass_follows_unmanaged_terminals_without_a_view() {
 
 #[tokio::test]
 async fn compaction_restart_recognizes_the_typed_notice_in_claudes_record() {
-    terminal_restart(&[5, 3, 1]).await;
-    terminal_restart(&[10, 8, 6, 4, 2]).await;
+    terminal_restart(AgentInteractionProfileV1::NativeCli, &[5, 3, 1]).await;
+    terminal_restart(AgentInteractionProfileV1::NativeCli, &[10, 8, 6, 4, 2]).await;
 }
 
-async fn terminal_restart(ages: &[i64]) {
+#[tokio::test]
+async fn compaction_chat_recovers_a_receipt_from_its_former_terminal() {
+    terminal_restart(AgentInteractionProfileV1::StructuredProtocol, &[5, 3, 1]).await;
+}
+
+#[tokio::test]
+async fn compaction_startup_limits_cold_reads_as_well_as_binding() {
     let (root, _destination, state) = claude_agent(None).await;
+    append_records(
+        root.path(),
+        &[json!({"type":"system","subtype":"compact_boundary",
+        "timestamp":chrono::DateTime::from_timestamp_millis(crate::now_ms().unwrap()).unwrap().to_rfc3339(),"compactMetadata":{"durationMs":20}})],
+    );
+    crate::agent_compaction::checks::check_cold_permit(
+        &state,
+        AgentIdV1::new("coordinator-1").unwrap(),
+    )
+    .await;
+}
+
+async fn terminal_restart(mode: AgentInteractionProfileV1, ages: &[i64]) {
+    let (root, _destination, mut state, _) = setup_provider_mode(Vec::new(), "claude", mode).await;
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
     let now = crate::now_ms().unwrap();
     for &hours in ages {
         let at = chrono::DateTime::from_timestamp_millis(now - hours * 3_600_000)
@@ -343,4 +364,21 @@ async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view(
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(attempts(), after);
     worker.abort();
+}
+
+#[tokio::test]
+async fn compaction_an_open_question_starts_no_pause() {
+    let (_root, _destination, mut state) = claude_agent(None).await;
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"activity":"working","attention":"input_required","attention_id":"question-1"}),
+        false,
+        None,
+    );
+    crate::agent_compaction::checks::check_no_terminal_pause(
+        &state,
+        &AgentIdV1::new("coordinator-1").unwrap(),
+    )
+    .await;
 }

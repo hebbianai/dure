@@ -338,19 +338,15 @@ impl AgentInbox {
                     workspace_id: session.workspace_id.clone(),
                     session_id: session.session_id.clone(),
                 };
-                if !inspect(state, &target).await.is_ok_and(|now| {
-                    now.is_agent_working()
-                        && now.agent_runtime_state.is_some_and(|runtime| {
-                            runtime.is_turn_running()
-                                && runtime.attention
-                                    == crate::hmux_session_inspection::AgentRuntimeAttention::None
-                        })
-                }) {
-                    return Advice::Wait;
+                if !inspect(state, &target)
+                    .await
+                    .is_ok_and(|now| now.agent_runtime_state.as_ref().is_some_and(accepts_advice))
+                {
+                    return Advice::WaitForChange;
                 }
                 let typed = matches!(self, Self::Terminal(_)).then(|| message.ids.input_id.clone());
                 if self.deliver(state, message).await.is_err() {
-                    return Advice::Wait;
+                    return Advice::RetryTerminal;
                 }
                 if typed.is_some_and(|key| state.typed_messages.attempt(&key) != Attempt::Accepted)
                 {
@@ -937,12 +933,23 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .is_some_and(|code| code == "interaction_id_exists"))
 }
 
+pub(super) fn accepts_advice(runtime: &crate::hmux_session_inspection::AgentRuntimeState) -> bool {
+    use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeLifecycle};
+    runtime.lifecycle == AgentRuntimeLifecycle::Running
+        && runtime.is_turn_running()
+        && runtime.attention == AgentRuntimeAttention::None
+}
+
 /// Only a confirmed refusal allows a new ID. A lost acknowledgement
 /// must not cause a duplicate or tell the person the agent heard it.
 pub(crate) enum Advice {
     Accepted,
     Unknown,
     Refused(AgentTurnIdV1),
+    /// No delivery was attempted. Wait for a change in the recipient.
+    WaitForChange,
+    /// A running terminal could take advice, but delivery failed.
+    RetryTerminal,
     Wait,
 }
 
@@ -952,7 +959,12 @@ impl Advice {
         match receipt.state {
             Effect::Accepted => Self::Accepted,
             Effect::Failed
-                if !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()) =>
+                if !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref())
+                    && receipt
+                        .provider_receipt
+                        .as_ref()
+                        .and_then(|r| r["errorCode"].as_str())
+                        != Some(crate::agent_conversation::STEER_UNANSWERED) =>
             {
                 Self::Refused(receipt.intent.turn_id.clone())
             }

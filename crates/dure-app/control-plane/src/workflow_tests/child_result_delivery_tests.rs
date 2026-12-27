@@ -1,3 +1,4 @@
+mod compaction;
 mod login_wait;
 mod stops;
 

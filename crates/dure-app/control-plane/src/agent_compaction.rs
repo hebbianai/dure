@@ -29,6 +29,7 @@ use worker::bound;
 pub(super) use worker::run_loop;
 
 pub(super) const OPERATION: &str = "agent_runtime.compaction.v1";
+const HISTORY: i64 = 26 * 3_600_000;
 const PAGE: &str = follow::COMPACTION_PAGE;
 const COMMAND: &str = "/compact Summarize briefly: the goal, decisions made, open tasks and files changed. Leave out the history, tool output and finished steps. Don't carry an earlier summary forward in full.";
 
@@ -86,7 +87,7 @@ impl Episode {
                 self.refused = Some(turn);
                 self.settled = number >= 3;
             }
-            Advice::Wait => {}
+            Advice::Wait | Advice::WaitForChange | Advice::RetryTerminal => {}
         }
     }
 
@@ -217,11 +218,18 @@ enum Change {
     Ended,
 }
 
+struct Waiting {
+    recipient: AgentIdV1,
+    // A state change arrived too early. The next eligible Host pass
+    // after this instant will release it without another change or timer.
+    deferred: Option<i64>,
+}
+
 #[derive(Default)]
 struct Pending {
     agents: Mutex<BTreeMap<AgentIdV1, Change>>,
     ready: Notify,
-    waiting: Mutex<BTreeMap<AgentIdV1, AgentIdV1>>,
+    waiting: Mutex<BTreeMap<AgentIdV1, Waiting>>,
 }
 
 impl Pending {
@@ -229,17 +237,23 @@ impl Pending {
     /// a new input. There is no queue entry to wake a resting recipient.
     fn changed(&self, id: &AgentIdV1) {
         self.mark(id, Change::State);
-        self.retry(id);
+        self.retry(id, true);
     }
 
-    fn retry(&self, id: &AgentIdV1) {
+    fn retry(&self, id: &AgentIdV1, changed: bool) {
         for (subject, target) in self
             .waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
+            .iter_mut()
         {
-            if target == id {
+            if &target.recipient == id
+                && (changed
+                    || target
+                        .deferred
+                        .is_some_and(|at| now_ms().is_ok_and(|now| now >= at)))
+            {
+                target.deferred = None;
                 self.mark(subject, Change::Retry);
             }
         }
@@ -249,7 +263,13 @@ impl Pending {
         self.waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone(), recipient.clone());
+            .insert(
+                id.clone(),
+                Waiting {
+                    recipient: recipient.clone(),
+                    deferred: None,
+                },
+            );
     }
 
     fn forget(&self, id: &AgentIdV1) {
@@ -262,7 +282,10 @@ impl Pending {
     fn mark(&self, id: &AgentIdV1, change: Change) {
         let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = agents.entry(id.clone()).or_insert(change);
-        *entry = change.max(*entry);
+        *entry = match (*entry, change) {
+            (Change::Bind, Change::Retry) | (Change::Retry, Change::Bind) => Change::State,
+            _ => change.max(*entry),
+        };
         self.ready.notify_one();
     }
 }
@@ -312,9 +335,7 @@ impl Track {
 struct TerminalState {
     generation: String,
     conversation: Option<String>,
-    lifecycle: crate::hmux_session_inspection::AgentRuntimeLifecycle,
-    running: bool,
-    attention: crate::hmux_session_inspection::AgentRuntimeAttention,
+    ready: bool,
     turns: String,
 }
 
@@ -333,9 +354,7 @@ impl Compactions {
         let current = TerminalState {
             generation: reading.terminal_epoch().into(),
             conversation: reading.authority.binding.provider_conversation_id.clone(),
-            lifecycle: reading.runtime.lifecycle,
-            running: reading.runtime.is_turn_running(),
-            attention: reading.runtime.attention,
+            ready: crate::agent_inbox::accepts_advice(&reading.runtime),
             turns: reading.reported["turn_completed_count"]
                 .as_str()
                 .unwrap_or_default()
@@ -346,11 +365,12 @@ impl Compactions {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id.clone(), current.clone());
-        if previous.as_ref() == Some(&current) {
-            return;
+        let changed = previous.as_ref() != Some(&current);
+        if current.ready {
+            self.pending.retry(id, changed);
         }
-        if previous.is_some() {
-            self.pending.retry(id);
+        if !changed {
+            return;
         }
         if previous.is_none_or(|p| {
             p.generation != current.generation || p.conversation != current.conversation
@@ -431,6 +451,14 @@ impl Track {
             *self = Self::default();
             self.conversation = conversation.clone();
         }
+        if chat.is_some() && self.chat.is_none() {
+            state
+                .compactions
+                .terminals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+        }
         self.live = live;
         self.chat = chat;
         if self.follow.is_some() || selection.provider_id.as_str() != "claude" {
@@ -487,8 +515,9 @@ impl Track {
                 return false;
             };
             prior = previous;
+            prior.retain(|p| (now - HISTORY..=now).contains(&p.at));
         }
-        let replay_from = prior
+        let mut replay_from = prior
             .iter()
             .map(|p| p.at - WINDOW)
             .min()
@@ -497,40 +526,58 @@ impl Track {
             .day_start
             .unwrap_or(now)
             .min(now - WINDOW)
-            .max(now - 26 * 3_600_000);
+            .max(now - HISTORY);
         let mut changed = false;
         if !self.path.as_os_str().is_empty() {
             let reader = self.reader.clone();
             let path = self.path.clone();
             let start = since.min(replay_from);
-            let terminal = cold && self.chat.is_none();
+            let chat = self.chat.is_some();
             let result = tokio::task::spawn_blocking(move || {
                 let mut reader = reader.lock().unwrap_or_else(PoisonError::into_inner);
                 let read = reader.read(&path, start)?;
-                if terminal && !reader.stops.is_empty() {
-                    // Search back through connected windows only on a cold
-                    // read. Reader::read extends the same bounded tail.
+                // A Chat conversation may have run in a terminal when it
+                // heard the advice, before its inbox existed.
+                if cold && !reader.stops.is_empty() {
                     let mut edge = start;
-                    while reader.advice_at.is_none_or(|at| at - WINDOW < edge)
+                    while (!chat || edge > now - HISTORY)
+                        && reader.advice_at.is_none_or(|at| at - WINDOW < edge)
                         && reader.stops.iter().any(|s| s.end <= edge + 2 * WINDOW)
                     {
                         // Even when the first block contained the whole
                         // episode, the reader set older stops aside. Bring
                         // them back to the receipt's window in one read.
                         edge = reader.advice_at.map_or(edge - WINDOW, |at| at - WINDOW);
+                        if chat {
+                            edge = edge.max(now - HISTORY);
+                        }
                         let extension = reader.read(&path, edge)?;
                         if extension.bytes == 0 && reader.advice_at.is_none() {
                             break;
                         }
                     }
                 }
-                Ok::<_, std::io::Error>(read.changed)
+                Ok::<_, std::io::Error>((read.changed, reader.advice_at))
             })
             .await;
-            let Ok(Ok(news)) = result else {
+            let Ok(Ok((news, typed))) = result else {
                 return false;
             };
             changed = news;
+            if cold
+                && let Some(at) = typed
+                && at <= now
+                && (!chat || at >= now - HISTORY)
+            {
+                replay_from = replay_from.min(at - WINDOW);
+                prior.push(notice::Prior {
+                    at,
+                    started: at,
+                    agent: true,
+                    number: 1,
+                    outcome: Advice::Accepted,
+                });
+            }
         }
         let mut earlier = Vec::new();
         if (changed || refresh || cold)
@@ -549,18 +596,6 @@ impl Track {
             self.episode
                 .update(&self.conversation, &reader.stops, &times, now);
             if cold {
-                if self.chat.is_none()
-                    && let Some(at) = reader.advice_at
-                    && at <= now
-                {
-                    prior.push(notice::Prior {
-                        at,
-                        started: at,
-                        agent: true,
-                        number: 1,
-                        outcome: Advice::Accepted,
-                    });
-                }
                 // A receipt takes precedence over another attempt that the
                 // previous backend made later in the same episode.
                 prior.sort_by_key(|p| (matches!(p.outcome, Advice::Accepted), p.at));
@@ -626,28 +661,39 @@ async fn report_current(
     state_change: bool,
 ) -> bool {
     let track = slot.lock().await;
+    let pending = &state.compactions.pending;
     let Some(delivery) = track.delivery(id, now, state_change) else {
+        if state_change
+            && let Some(at) = track.episode.retry_after
+            && now < at
+            && let Some(waiting) = pending
+                .waiting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_mut(id)
+        {
+            waiting.deferred = Some(at);
+        }
         return false;
     };
     let key = track.episode.key.clone();
     let number = track.episode.attempts + 1;
     let agent = delivery.agent;
     drop(track);
-    state.compactions.pending.forget(id);
-    let (outcome, terminal) = delivery.send(state, id).await;
+    pending.forget(id);
+    let outcome = delivery.send(state, id).await;
     let mut track = slot.lock().await;
     if track.episode.key != key {
         return false;
     }
     let episode = &mut track.episode;
-    episode.record(agent, number, outcome);
+    match outcome {
+        Advice::WaitForChange => episode.retry_after = Some(0),
+        Advice::RetryTerminal => episode.retry_after = Some(now + 300_000),
+        _ => episode.record(agent, number, outcome),
+    }
     if episode.settled {
-        state.compactions.pending.forget(id);
-    } else if terminal {
-        if agent {
-            state.compactions.pending.wait_for(id, id);
-        }
-        episode.retry_after = Some(now + 300_000);
+        pending.forget(id);
     }
     episode.settled
 }
@@ -668,7 +714,7 @@ pub(super) async fn read(
     let request: Request = serde_json::from_value(body.clone())
         .ok()
         .filter(|r: &Request| {
-            r.schema_version == 1 && (now - 26 * 3_600_000..=now + 60_000).contains(&r.day_start_ms)
+            r.schema_version == 1 && (now - HISTORY..=now + 60_000).contains(&r.day_start_ms)
         })
         .ok_or_else(|| BackendDispatchError::terminal("agent_runtime_inspect_request_invalid"))?;
     let id = &request.agent_id;
@@ -694,16 +740,16 @@ pub(super) async fn read(
     let reader = track.reader.lock().unwrap_or_else(PoisonError::into_inner);
     let reading = measure(&reader.stops, now, request.day_start_ms);
     let episode = &track.episode;
-    let arrivals = track.messages.times();
+    let count = track.messages.count();
     let line = episode.line(now);
-    if reading.today_count > 0 || reading.count > 0 || !arrivals.is_empty() {
+    if reading.today_count > 0 || reading.count > 0 || count > 0 {
         // Keep the original flag exclusive to the original action. A v1
         // client with no load copy must never offer to compact for volume.
         let next = [
             episode.long,
             episode.often,
             episode.messages,
-            arrivals.first().map_or(0, |t| t + WINDOW),
+            track.messages.next_expiry(),
             reader
                 .stops
                 .iter()
@@ -729,7 +775,7 @@ pub(super) async fn read(
             value["long"] = json!(reading.long_until.is_some());
         }
         if track.chat.is_some() {
-            value["messageCount"] = json!(arrivals.len());
+            value["messageCount"] = json!(count);
             value["senders"] = json!(track.messages.breakdown());
         }
         value["toldAgent"] = json!(episode.told_agent);
@@ -941,3 +987,7 @@ pub(super) async fn verify_unblocked_for_test(state: &ServiceState, id: &AgentId
     .await
     .expect("another agent can report while the first terminal is blocked");
 }
+
+#[cfg(test)]
+#[path = "agent_compaction_tests.rs"]
+pub(super) mod checks;

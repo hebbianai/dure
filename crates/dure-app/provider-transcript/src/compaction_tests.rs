@@ -191,3 +191,26 @@ fn only_a_main_user_notice_at_the_start_of_a_prompt_is_a_receipt() {
         assert_eq!(reader.advice_at, expected);
     }
 }
+
+#[test]
+fn a_queued_human_prompt_or_paste_can_carry_the_typed_advice() {
+    let notice = format!("Dure · helper\n\n{ADVICE_OPENING}you compacted 6 times.");
+    let paste =
+        format!("\n\n<pasted_content id=\"49de\">\n{notice}\n</pasted_content id=\"49de\">\n");
+    for prompt in [json!(notice), json!([{"type":"text","text":paste}])] {
+        let mut line = json!({"type":"attachment","timestamp":boundary()["timestamp"],
+            "isSidechain":false,"attachment":{"type":"queued_command","commandMode":"prompt",
+            "origin":{"kind":"human"},"prompt":prompt}});
+        let mut reader = Reader::default();
+        reader.append(format!("{line}\n").as_bytes());
+        assert_eq!(reader.advice_at, Some(END));
+        line["isSidechain"] = json!(true);
+        assert_eq!(typed_advice(&line), None);
+        line["isSidechain"] = json!(false);
+        line["attachment"]["origin"]["kind"] = json!("task-notification");
+        assert_eq!(typed_advice(&line), None);
+    }
+    let user =
+        json!({"type":"user","message":{"content":paste},"timestamp":boundary()["timestamp"]});
+    assert_eq!(typed_advice(&user), Some(END));
+}

@@ -416,10 +416,10 @@ async fn delivery_tail_counts_acceptance_once_even_if_opened_while_prepared() {
         .record_agent_turn_intent(&input("test"), PERSON)
         .await
         .unwrap();
-    let (cursor, pending) = store.delivered_inputs(&binding, 0, 0).await.unwrap();
+    let (cursor, pending, _) = store.delivered_inputs(&binding, 0, 0).await.unwrap();
     assert!(pending.is_empty());
     started(&store, "test", AgentTurnEffectStateV1::Accepted).await;
-    let (after, accepted) = store.delivered_inputs(&binding, cursor, 0).await.unwrap();
+    let (after, accepted, _) = store.delivered_inputs(&binding, cursor, 0).await.unwrap();
     assert_eq!(accepted.len(), 1);
     assert_eq!(accepted[0].at_ms, 150);
     assert!(accepted[0].person);

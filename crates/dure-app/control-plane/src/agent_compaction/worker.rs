@@ -56,16 +56,18 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     }
 }
 
-async fn process(
+pub(super) async fn process(
     state: &ServiceState,
     id: AgentIdV1,
     change: Change,
     binding: &tokio::sync::Semaphore,
 ) -> AgentIdV1 {
+    let permit;
     let slot = if change >= Change::Bind {
-        let _permit = binding.acquire().await.expect("binding slots stay open");
+        permit = Some(binding.acquire().await.expect("binding slots stay open"));
         bound(state, &id, true, change == Change::Ended).await
     } else {
+        permit = None;
         state.compactions.existing(&id)
     };
     let Some(slot) = slot else {
@@ -81,6 +83,7 @@ async fn process(
     let changed = track
         .update(state, &id, now, change != Change::Append)
         .await;
+    drop(permit);
     if changed || change == Change::Ended {
         state.agent_runtime_changes.announce(&id);
     }

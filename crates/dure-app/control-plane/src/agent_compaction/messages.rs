@@ -14,6 +14,8 @@ enum Source {
 
 #[derive(Default)]
 pub(super) struct Messages {
+    #[cfg(test)]
+    pub(super) rows_read: usize,
     cursor: i64,
     arrivals: Vec<(i64, i64, Source)>,
     names: BTreeMap<AgentIdV1, String>,
@@ -36,11 +38,15 @@ impl Messages {
         now: i64,
         since: i64,
     ) -> Option<(bool, Vec<i64>)> {
-        let (cursor, deliveries) = state
+        let (cursor, deliveries, _rows) = state
             .store
-            .delivered_inputs(binding, self.cursor, since.min(now - 2 * WINDOW))
+            .delivered_inputs(binding, self.cursor, since)
             .await
             .ok()?;
+        #[cfg(test)]
+        {
+            self.rows_read += _rows;
+        }
         let before = (self.arrivals.len(), self.arrivals.last().map(|r| r.0));
         self.arrivals
             .retain(|(seq, at, _)| *seq <= self.cursor && *at > now - WINDOW);
@@ -108,6 +114,10 @@ impl Messages {
         self.arrivals.len()
     }
 
+    pub fn next_expiry(&self) -> i64 {
+        self.arrivals.first().map_or(0, |(_, at, _)| at + WINDOW)
+    }
+
     /// The difference from messageCount belongs to others. A batch of
     /// children has no single sender, and no known number of other senders
     /// can be inferred from unregistered messages.
@@ -170,9 +180,9 @@ fn source(input: &DeliveredInput) -> Option<Source> {
     })
 }
 pub(super) fn description(senders: &[Sender], count: usize) -> String {
-    let mut parts: Vec<_> = senders
+    let (top, rest) = senders.split_at(senders.len().min(2));
+    let mut parts: Vec<_> = top
         .iter()
-        .take(2)
         .map(|s| {
             format!(
                 "{} from {}",
@@ -181,12 +191,12 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
             )
         })
         .collect();
-    if count > senders.iter().map(|s| s.count).sum::<usize>() {
-        let rest = count - senders.iter().take(2).map(|s| s.count).sum::<usize>();
-        parts.push(format!("{rest} from others"));
-    } else if senders.len() > 2 {
-        let rest = &senders[2..];
-        let n = rest.iter().map(|s| s.count).sum::<usize>();
+    let remaining = count - top.iter().map(|s| s.count).sum::<usize>();
+    if remaining > rest.iter().map(|s| s.count).sum::<usize>() {
+        parts.push(format!("{remaining} from others"));
+    } else if let [Sender { name: None, .. }] = rest {
+        parts.push(format!("{remaining} from the person"));
+    } else if !rest.is_empty() {
         let who = if rest.iter().any(|s| s.name.is_none()) {
             "senders"
         } else if rest.len() == 1 {
@@ -194,11 +204,7 @@ pub(super) fn description(senders: &[Sender], count: usize) -> String {
         } else {
             "agents"
         };
-        if let [Sender { name: None, .. }] = rest {
-            parts.push(format!("{n} from the person"));
-        } else {
-            parts.push(format!("{n} from {} other {who}", rest.len()));
-        }
+        parts.push(format!("{remaining} from {} other {who}", rest.len()));
     }
     match parts.pop() {
         Some(last) if !parts.is_empty() => format!("{} and {last}", parts.join(", ")),

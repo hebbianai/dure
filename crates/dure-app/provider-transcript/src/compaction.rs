@@ -8,14 +8,12 @@ pub const ADVICE_OPENING: &str = "Dure: you may have too much to do. In the last
 /// The terminal inbox types a title and the message. A quotation elsewhere
 /// in a prompt, a tool result or a sidechain isn't a delivery.
 fn typed_advice(record: &Value) -> Option<i64> {
-    if record["type"] != "user" || record["isSidechain"] == true {
+    if record["isSidechain"] == true {
         return None;
     }
-    let content = &record["message"]["content"];
-    let text = content.as_str().or_else(|| {
-        let first = content.as_array()?.first()?;
-        (first["type"] == "text").then_some(first["text"].as_str()?)
-    })?;
+    let (crate::ConversationTurnRole::User, text) = crate::claude_turn(record)? else {
+        return None;
+    };
     let body = if let Some(titled) = text.strip_prefix("Dure · ") {
         let (title, body) = titled.split_once("\n\n")?;
         if title.contains('\n') {
@@ -23,7 +21,7 @@ fn typed_advice(record: &Value) -> Option<i64> {
         }
         body
     } else {
-        text
+        &text
     };
     body.starts_with(ADVICE_OPENING)
         .then(|| timestamp(record))?
@@ -275,7 +273,9 @@ impl Reader {
                 {
                     if let Some(stop) = stop("claude", &record) {
                         self.stops.push(stop);
-                    } else if let Some(at) = typed_advice(&record) {
+                    } else if line.contains(ADVICE_OPENING)
+                        && let Some(at) = typed_advice(&record)
+                    {
                         self.advice_at = self.advice_at.max(Some(at));
                     } else if record["type"] == "assistant"
                         && record["isSidechain"] != true

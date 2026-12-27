@@ -78,10 +78,10 @@ pub(super) async fn previous(
     chat: Option<&dure_app::AgentInteractionBindingV1>,
 ) -> Result<Vec<Prior>, ()> {
     let prefix = notice_prefix(id, conversation);
-    let manager = crate::agent_manager::manager_of(&state.store, id)
+    let managing = if let Some(manager) = crate::agent_manager::manager_of(&state.store, id)
         .await
-        .map_err(|_| ())?;
-    let managing = if let Some(manager) = manager {
+        .map_err(|_| ())?
+    {
         state
             .agent_conversations
             .service()
@@ -101,11 +101,19 @@ pub(super) async fn previous(
             .await
             .map_err(|_| ())?
         {
-            let suffix = key.strip_prefix(&prefix).ok_or(())?;
+            // A steer returned to the queue keeps the attempt number. Use
+            // its full journal key for the lookup, including the queue suffix.
+            let Some(suffix) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            let suffix = suffix.strip_suffix("-queued").unwrap_or(suffix);
             let (start, number) = suffix.split_once('-').unwrap_or((suffix, "1"));
-            let started = start.parse().map_err(|_| ())?;
-            let number = number.parse().map_err(|_| ())?;
-            let input = dure_app::AgentClientMessageIdV1::new(key).map_err(|_| ())?;
+            let (Ok(started), Ok(number @ 1..=3)) = (start.parse(), number.parse()) else {
+                continue;
+            };
+            let Ok(input) = dure_app::AgentClientMessageIdV1::new(key) else {
+                continue;
+            };
             let Some(dure_app::AgentInputReceiptV1::Turn { receipt }) = state
                 .agent_conversations
                 .kept(session, &input)
@@ -135,34 +143,36 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub async fn send(self, state: &ServiceState, id: &AgentIdV1) -> (Advice, bool) {
+    pub async fn send(self, state: &ServiceState, id: &AgentIdV1) -> Advice {
         let recipient = if self.agent {
             id.clone()
         } else {
             let Ok(Some(_)) = crate::agent_manager::run_parent(&state.store, id).await else {
-                return (Advice::Wait, false);
+                return Advice::Wait;
             };
             let Ok(Some(manager)) = crate::agent_manager::manager_of(&state.store, id).await else {
-                return (Advice::Wait, false);
+                return Advice::Wait;
             };
-            state.compactions.pending.wait_for(id, &manager);
-            if !matches!(
-                crate::run_links::child_runtime(state, &manager).await,
-                Ok(crate::run_links::ChildRuntime::Chat(_)
-                    | crate::run_links::ChildRuntime::Terminal(..))
-            ) {
-                return (Advice::Wait, true);
-            }
             manager
         };
+        state.compactions.pending.wait_for(id, &recipient);
+        if state
+            .compactions
+            .terminals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&recipient)
+            .is_some_and(|t| !t.ready)
+        {
+            return Advice::WaitForChange;
+        }
         let target = ChildParent::Agent {
             agent_id: recipient,
             session: None,
         };
         let Ok(Some(inbox)) = AgentInbox::of(state, &target).await else {
-            return (Advice::Wait, true);
+            return Advice::WaitForChange;
         };
-        let terminal = matches!(inbox, AgentInbox::Terminal(_) | AgentInbox::Session(_));
         let message = InboxMessage {
             ids: self.ids,
             title: format!("Dure · {}", id.as_str()),
@@ -171,10 +181,7 @@ impl Delivery {
             hearing: Hearing::NextStep,
             chat_notice: None,
         };
-        (
-            inbox.advise(state, message, self.refused.as_ref()).await,
-            terminal,
-        )
+        inbox.advise(state, message, self.refused.as_ref()).await
     }
 }
 
