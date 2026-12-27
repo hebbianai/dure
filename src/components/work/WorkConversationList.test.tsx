@@ -483,7 +483,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		render(<WorkConversationList />);
 		expect(words("failed")).toBe(t("agents.chat.lifecycle.turn_failed"));
 		expect(words("rests")).toBe("rests says");
-		expect(dotTone("failed")).toBe("danger");
+		const failedRow = screen.getByText("failed").closest("li");
+		expect(failedRow?.querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone).toBe("danger");
 		expect(dotTone("rests")).toBeUndefined();
 		expect(screen.getAllByRole("button", { name: t("common.resumeContinue") })).toHaveLength(2);
 	});

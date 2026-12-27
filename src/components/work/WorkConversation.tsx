@@ -14,7 +14,9 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useApprovedPlanPermissionSelection } from "@/components/agents/chat/useApprovedPlanPermissionSelection";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { exitedOnItsOwn } from "@/lib/agents/needsPerson";
 import { type AgentLaunchSelectionSurface, presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
@@ -567,7 +569,8 @@ function WorkEndedSession({ agent, paneId, firstMessage, belowTranscript }: {
 	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	const fileContext = useWorkAgentFileContext(agent);
 	const { restingSinceMs } = recovery;
-	const failed = useAgentAttention((facts) => facts.restingAfterFailure[agent.id] === true);
+	const crashed = exitedOnItsOwn(useNeedsPerson().get(agent.id));
+	const failed = useAgentAttention((facts) => facts.restingAfterFailure[agent.id] === true) && !crashed;
 	const line = restingSinceMs !== undefined && (
 		<span>
 			{failed && (
