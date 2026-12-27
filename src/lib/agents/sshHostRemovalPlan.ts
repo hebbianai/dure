@@ -8,6 +8,7 @@ import {
 } from "@/lib/agents/sshHostRemovalScope";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
+	backendProfileIds,
 	type HostBackend,
 	hostBackend,
 	hostNamedByBackend,
@@ -252,6 +253,16 @@ export async function messagesStoppedWithHost(
 	});
 }
 
+/** The other rows of its backend (`together`) stay switched off without it. */
+function forgetCommandMessagesOff(profileId: string, together: ReadonlySet<string>) {
+	const { notifyPrefs, setNotifyPrefs } = useStore.getState();
+	const off = notifyPrefs.commandMessagesOff;
+	if (!off.some((id) => together.has(id))) return;
+	const left = new Set([...off, ...together]);
+	left.delete(profileId);
+	setNotifyPrefs({ commandMessagesOff: [...left] });
+}
+
 /** Takes the removed Host's backend profile out of this computer's backend
  * profiles, with its link to the Host, as the catalog says now; the backend
  * on the host keeps running. The rows of the other Hosts whose messages stop
@@ -263,12 +274,13 @@ export async function forgetSshHostBackendProfile(
 	const profileId = await hostBackendProfileId(plan.hostId, plan.scope.host);
 	if (profileId === undefined) return undefined;
 	const stopped = await messagesStoppedWith(profileId);
+	const together = backendProfileIds(
+		profileId,
+		await listDureBackendProfilesIfAny().catch(() => []),
+	);
 	const outcome = await removeDureBackendProfile(profileId);
-	if (outcome.kind !== "refused" || outcome.code === "backend_profiles_selection_not_found") {
-		const { notifyPrefs, setNotifyPrefs } = useStore.getState();
-		if (notifyPrefs.commandMessagesOff.includes(profileId))
-			setNotifyPrefs({ commandMessagesOff: notifyPrefs.commandMessagesOff.filter((id) => id !== profileId) });
-	}
+	if (outcome.kind !== "refused" || outcome.code === "backend_profiles_selection_not_found")
+		forgetCommandMessagesOff(profileId, together);
 	if (outcome.kind !== "refused") {
 		forgetMessagesStopped([profileId]);
 		if (stopped)
