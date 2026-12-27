@@ -450,6 +450,9 @@ fn main() {
         Command::McpStdioRelay(_) | Command::McpMemoryRelay(_) => {
             (tokio::runtime::Builder::new_current_thread(), true)
         }
+        // Its client keeps its input open for the next request, also after the
+        // backend has gone. The relay has ended by then.
+        Command::Gateway(_) => (tokio::runtime::Builder::new_multi_thread(), true),
         _ => (tokio::runtime::Builder::new_multi_thread(), false),
     };
     let runtime = builder.enable_all().build().expect("control-plane runtime");

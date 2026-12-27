@@ -19,6 +19,7 @@
 //! that asked; its report or refusal is the answer.
 
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
+use crate::dure_backend_transport::DureBackendTransportState;
 use hebbian_bounded_process::CommandSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,8 +51,11 @@ const INSTALL_PROGRESS: Progress = Progress {
 };
 const REMOVAL_PROGRESS: Progress = Progress {
     kind: "dure.backend.remove.progress",
-    stages: &["settings", "service", "phones", "backend", "files"],
+    stages: &["settings", "service", "phones", "backend", BACKEND_STOPPED_STAGE],
 };
+/// The removal's step that begins once the backend has stopped. It waits for
+/// what still runs from the release there, this app's own links included.
+const BACKEND_STOPPED_STAGE: &str = "files";
 const MAX_MESSAGE_CHARS: usize = 2_048;
 const INSTALL_API: Reports = Reports {
     api_version: "dure.backend-install/v1",
@@ -381,6 +385,7 @@ pub(crate) async fn dure_backend_removal_plan(
 /// plan that `token` stands for said, and then its profiles out here.
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_remove(
+    app: tauri::AppHandle,
     profile_id: String,
     token: String,
     on_stage: Channel<BackendUpdateStage>,
@@ -391,6 +396,7 @@ pub(crate) async fn dure_backend_remove(
             "that isn't the token of a removal's plan",
         ));
     }
+    let removed = profile_id.clone();
     run_action(
         BackendAction::RemoveBackend,
         profile_id,
@@ -399,6 +405,15 @@ pub(crate) async fn dure_backend_remove(
             let mut command = command.clone();
             command.args(["--plan", &token]);
             whole_report(BackendAction::RemoveBackend, &command, |stage| {
+                if stage.stage == BACKEND_STOPPED_STAGE {
+                    let (app, removed) = (app.clone(), removed.clone());
+                    tauri::async_runtime::spawn(async move {
+                        use tauri::Manager as _;
+                        if let Some(transport) = app.try_state::<DureBackendTransportState>() {
+                            transport.end_links_of_removed_backend(&removed).await;
+                        }
+                    });
+                }
                 // A window that closed stops listening; the removal goes on.
                 let _ = on_stage.send(stage);
             })

@@ -40,7 +40,7 @@ pub use dure_backend_client::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::State;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{broadcast, Mutex, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 /// Removes the temporary SSH folders earlier runs left, of backend connections
@@ -62,6 +62,8 @@ const SUBSCRIBE_CAPABILITY: &str = "agent_conversation.subscribe.v7";
 
 const MAX_QUEUE_COUNT: usize = 32;
 const MAX_QUEUE_KIB: usize = 2 * 1024;
+/// Removals of backends a waiting request may fall behind on.
+const MAX_REMOVED_NOTICES: usize = 16;
 
 struct CachedConnection {
     selected: SelectedProfile,
@@ -97,6 +99,8 @@ pub struct DureBackendTransportState {
     queue_bytes: Arc<Semaphore>,
     connections: StdMutex<BTreeMap<(String, Line), ConnectionCell>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
+    /// The profile of each backend that a removal has just stopped.
+    removed: broadcast::Sender<String>,
     proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
@@ -109,6 +113,7 @@ impl Default for DureBackendTransportState {
             queue_bytes: Arc::new(Semaphore::new(MAX_QUEUE_KIB)),
             connections: StdMutex::new(BTreeMap::new()),
             subscriptions: Arc::new(subscription::ActiveSubscriptions::default()),
+            removed: broadcast::channel(MAX_REMOVED_NOTICES).0,
             proven: proven_servers::ProvenServers::default(),
             config: RuntimeConfig::default(),
             recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::disabled(),
@@ -214,6 +219,17 @@ impl<'a> SupportedOperation<'a> {
     }
 }
 
+/// Waits until the backend of `profile_id` is one that a removal has stopped.
+async fn backend_removed(notices: &mut broadcast::Receiver<String>, profile_id: &str) {
+    loop {
+        match notices.recv().await {
+            Ok(removed) if removed == profile_id => return,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
 async fn retire_connection(cached: &mut Option<CachedConnection>) {
     if let Some(cached) = cached.take() {
         cached.connection.close().await;
@@ -262,6 +278,18 @@ impl DureBackendTransportState {
         for cell in cells {
             retire_connection(&mut *cell.lock().await).await;
         }
+    }
+
+    /// Ends this app's own links to the backend of `profile_id`, which a
+    /// removal has just stopped (#2245). What serves them on the server runs
+    /// from the release that the removal deletes next, and an older one ends
+    /// only with its link. Nothing there answers any more, so a request still
+    /// waiting on one ends too.
+    pub(crate) async fn end_links_of_removed_backend(&self, profile_id: &str) {
+        // No receiver: no request waits.
+        let _ = self.removed.send(profile_id.to_owned());
+        self.end_links_of_withdrawn_profiles(&[profile_id.to_owned()])
+            .await;
     }
 
     /// The host key each server proved to this app, by its profile, as that
@@ -519,6 +547,7 @@ impl DureBackendTransportState {
         {
             retire_connection(&mut cached).await;
         }
+        let mut removed = self.removed.subscribe();
         let mut last_error = None;
         let mut connected_before = false;
         let mut not_proved = false;
@@ -558,11 +587,23 @@ impl DureBackendTransportState {
                 }
                 return Err(not_wanted());
             }
-            let exchange = cached
+            let connection = &mut cached
                 .as_mut()
                 .expect("connection was initialized")
-                .connection
-                .exchange(&request_source, deadline);
+                .connection;
+            let exchange = async {
+                tokio::select! {
+                    biased;
+                    response = connection.exchange(&request_source, deadline) => (response, false),
+                    () = backend_removed(&mut removed, &selected.profile.id) => (
+                        Err(DureBackendTransportError::new(
+                            "backend_transport_unavailable",
+                            "the backend was removed while the request waited",
+                        )),
+                        true,
+                    ),
+                }
+            };
             let response = match operation.wanted.filter(|_| fresh) {
                 None => Some(exchange.await),
                 Some(wanted) => tokio::select! {
@@ -571,7 +612,7 @@ impl DureBackendTransportState {
                     response = exchange => Some(response),
                 },
             };
-            let Some(response) = response else {
+            let Some((response, was_removed)) = response else {
                 // What still waits in it goes with it.
                 retire_connection(&mut cached).await;
                 return Err(not_wanted());
@@ -592,6 +633,7 @@ impl DureBackendTransportState {
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
                     let retry = (attempt == 0 || missed)
+                        && !was_removed
                         && Instant::now() < deadline
                         && error.code != BACKEND_REPLACED_CODE
                         && !error.of_route();

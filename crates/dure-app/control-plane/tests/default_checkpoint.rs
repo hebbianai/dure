@@ -3586,7 +3586,52 @@ fn persistent_framing_and_stdio_gateway_reuse_one_fenced_backend() {
     assert!(unsafe_directory.stdout.is_empty());
     assert!(String::from_utf8_lossy(&unsafe_directory.stderr).contains("owner-only"));
     fs::set_permissions(backend_directory, fs::Permissions::from_mode(0o700)).unwrap();
+
+    // A gateway ends with its backend, whether or not its client still holds
+    // its input open: one that stayed would keep its release in use (#2245).
+    let mut held = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+        .args(["gateway", "--socket-hex", &encoded_socket])
+        .args(["--expected-generation", &descriptor.generation])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut held_input = held.stdin.take().unwrap();
+    let mut held_output = BufReader::new(held.stdout.take().unwrap());
+    let ping = json!({
+        "schemaVersion": 1,
+        "apiVersion": "dure.backend-transport/v1",
+        "kind": "dure.backend.request",
+        "requestId": "held-gateway-ping",
+        "operation": "backend.ping",
+        "expected": {
+            "backendId": descriptor.backend_id,
+            "generation": descriptor.generation,
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": ["backend.connection.persistent"]
+        },
+        "body": { "schemaVersion": 1 },
+        "connection": { "mode": "persistent_v1" }
+    });
+    held_input
+        .write_all(format!("{ping}\n").as_bytes())
+        .unwrap();
+    held_output.read_line(&mut String::new()).unwrap();
     stop_owned_service(root, &descriptor);
+    let limit = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        let ended = held.try_wait().unwrap();
+        if ended.is_some() || Instant::now() >= limit {
+            break ended;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    drop(held_input);
+    held.wait().unwrap();
+    assert!(ended.is_some(), "the gateway outlived its backend");
 }
 
 #[test]
