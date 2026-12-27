@@ -102,7 +102,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.projectUntrusted.homeFolder": "Adding a project never trusts a whole home folder. Add the project's own folder instead.",
 	"ssh.projectUntrusted.olderServer": "Dure on {server} is older and can't record that you trust a folder. After you update it, new projects there won't ask.",
 	"ssh.projectUntrusted.openServers": "Open Servers",
-	"ssh.projectUntrusted.otherApp": "{server} takes answers from Dure on another computer, so this app couldn't record that you trust the folder. When an agent asks, answer there, or replace that app with this one here.",
+	"ssh.projectUntrusted.otherApp": "{server} takes answers from Dure on another computer, so this app couldn't record that you trust the folder. When an agent asks, answer in Dure on that computer, or here with {replace}.",
 	"ssh.projectUntrusted.sharedFolder": "Other accounts on {server} can change this folder, so Dure didn't record that you trust it.",
 	"ssh.projectUntrusted.title": "Project added",
 	"ssh.projectUntrusted.unconfirmedServer": "This app hasn't confirmed that this is {server}, so it couldn't record that you trust the folder.",

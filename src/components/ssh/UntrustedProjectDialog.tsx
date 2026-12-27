@@ -21,7 +21,10 @@ const MENDED_IN_SETTINGS: ReadonlySet<ProjectTrustRefusal> = new Set(["unconfirm
 function reasonText(reason: ProjectTrustRefusal, server: string): string {
 	switch (reason) {
 		case "other_app":
-			return t("ssh.projectUntrusted.otherApp", { server });
+			return t("ssh.projectUntrusted.otherApp", {
+				server,
+				replace: t("agents.folderTrust.replace"),
+			});
 		case "older_server":
 			return t("ssh.projectUntrusted.olderServer", { server });
 		case "shared_folder":

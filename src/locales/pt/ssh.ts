@@ -102,7 +102,7 @@ export const ssh: Record<string, string> = {
 	"ssh.projectUntrusted.homeFolder": "Adicionar um projeto nunca dá confiança à pasta pessoal inteira. Adicione a pasta do projeto.",
 	"ssh.projectUntrusted.olderServer": "O Dure em {server} é uma versão mais antiga e não consegue registrar que você confia em uma pasta. Depois de atualizá-lo, projetos novos lá não perguntarão.",
 	"ssh.projectUntrusted.openServers": "Abrir Servidores",
-	"ssh.projectUntrusted.otherApp": "{server} aceita respostas do Dure em outro computador, então este aplicativo não conseguiu registrar que você confia na pasta. Quando um agente perguntar, responda lá ou substitua aqui aquele aplicativo por este.",
+	"ssh.projectUntrusted.otherApp": "{server} aceita respostas do Dure em outro computador, então este aplicativo não conseguiu registrar que você confia na pasta. Quando um agente perguntar, responda no Dure naquele computador, ou aqui com “{replace}”.",
 	"ssh.projectUntrusted.sharedFolder": "Outras contas em {server} podem alterar esta pasta, então o Dure não registrou que você confia nela.",
 	"ssh.projectUntrusted.title": "Projeto adicionado",
 	"ssh.projectUntrusted.unconfirmedServer": "Este aplicativo não confirmou que este é {server}, então não conseguiu registrar que você confia na pasta.",

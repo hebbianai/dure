@@ -102,7 +102,7 @@ export const ssh: Record<string, string> = {
 	"ssh.projectUntrusted.homeFolder": "添加项目不会信任整个主文件夹。请改为添加项目自己的文件夹。",
 	"ssh.projectUntrusted.olderServer": "{server} 上的 Dure 版本较旧，无法记录你信任文件夹。更新后，那里的新项目就不会再询问。",
 	"ssh.projectUntrusted.openServers": "打开服务器",
-	"ssh.projectUntrusted.otherApp": "{server} 接受的是另一台电脑上 Dure 的回答，因此此应用无法记录你信任该文件夹。智能体询问时，请在那台电脑上回答，或在这里改用此应用。",
+	"ssh.projectUntrusted.otherApp": "{server} 接受的是另一台电脑上 Dure 的回答，因此此应用无法记录你信任该文件夹。智能体询问时，请在那台电脑的 Dure 中回答，或在这里点击“{replace}”。",
 	"ssh.projectUntrusted.sharedFolder": "{server} 上的其他账户也能更改此文件夹，因此 Dure 没有记录你信任它。",
 	"ssh.projectUntrusted.title": "项目已添加",
 	"ssh.projectUntrusted.unconfirmedServer": "此应用尚未确认这就是 {server}，因此无法记录你信任该文件夹。",

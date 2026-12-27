@@ -102,7 +102,7 @@ export const ssh: Record<string, string> = {
 	"ssh.projectUntrusted.homeFolder": "프로젝트를 추가해도 홈 폴더 전체는 신뢰하지 않습니다. 프로젝트 폴더를 추가하세요.",
 	"ssh.projectUntrusted.olderServer": "{server}의 Dure가 이전 버전이라 폴더를 신뢰한다고 기록할 수 없습니다. 업데이트하면 그곳의 새 프로젝트에서는 묻지 않습니다.",
 	"ssh.projectUntrusted.openServers": "서버 열기",
-	"ssh.projectUntrusted.otherApp": "{server}에서는 다른 컴퓨터의 Dure에서 한 답을 받고 있어서, 이 앱에서는 폴더를 신뢰한다고 기록하지 못했습니다. 에이전트가 물으면 그 컴퓨터에서 답하거나, 여기서 이 앱으로 교체하세요.",
+	"ssh.projectUntrusted.otherApp": "{server}에서는 다른 컴퓨터의 Dure에서 한 답을 받고 있어서, 이 앱에서는 폴더를 신뢰한다고 기록하지 못했습니다. 에이전트가 물으면 그 컴퓨터의 Dure에서 답하거나, 여기서 ‘{replace}’를 누르세요.",
 	"ssh.projectUntrusted.sharedFolder": "{server}의 다른 계정도 이 폴더를 바꿀 수 있어서, 폴더를 신뢰한다고 기록하지 않았습니다.",
 	"ssh.projectUntrusted.title": "프로젝트를 추가했습니다",
 	"ssh.projectUntrusted.unconfirmedServer": "이 앱이 {server}가 맞는지 아직 확인하지 못해서, 폴더를 신뢰한다고 기록하지 못했습니다.",

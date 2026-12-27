@@ -102,7 +102,7 @@ export const ssh: Record<string, string> = {
 	"ssh.projectUntrusted.homeFolder": "プロジェクトを追加しても、ホームフォルダ全体は信頼されません。代わりにプロジェクトのフォルダを追加してください。",
 	"ssh.projectUntrusted.olderServer": "{server} の Dure は古いバージョンのため、フォルダへの信頼を記録できません。更新すると、そこの新しいプロジェクトでは確認されなくなります。",
 	"ssh.projectUntrusted.openServers": "サーバーを開く",
-	"ssh.projectUntrusted.otherApp": "{server} は別のコンピューターの Dure からの回答を受け付けているため、このアプリからはフォルダへの信頼を記録できませんでした。エージェントが確認したら、そのコンピューターで答えるか、ここでこのアプリに置き換えてください。",
+	"ssh.projectUntrusted.otherApp": "{server} は別のコンピューターの Dure からの回答を受け付けているため、このアプリからはフォルダへの信頼を記録できませんでした。エージェントが確認したら、そのコンピューターの Dure で答えるか、ここで「{replace}」を押してください。",
 	"ssh.projectUntrusted.sharedFolder": "{server} のほかのアカウントもこのフォルダを変更できるため、信頼を記録しませんでした。",
 	"ssh.projectUntrusted.title": "プロジェクトを追加しました",
 	"ssh.projectUntrusted.unconfirmedServer": "このアプリは {server} が本物か確認できていないため、フォルダへの信頼を記録できませんでした。",
