@@ -1219,13 +1219,17 @@ describe("a row whose agent isn't running (#3407)", () => {
     const atMs = NOW - 5 * MINUTE;
     const screen = renderHomeScreen(
       model({
-        ...onLaptop([agent("stopped", "waiting", 9, { presentation: { stoppedAtMs: atMs } })]),
-        said: inbox([{ ...mine("stopped", "Ship it?", 5), messagesReceived: true }]),
+        ...onLaptop([
+          agent("stopped", "waiting", 9, { presentation: { stoppedAtMs: atMs } }),
+          agent("rests", "exited", 9, { presentation: { stoppedAtMs: atMs, restingSinceMs: atMs } }),
+        ]),
+        said: inbox(["stopped", "rests"].map((id) => ({ ...mine(id, "Ship it?", 5), messagesReceived: true }))),
       }),
       noActions,
       NOW,
     );
-    expect(words(screen, "stopped")).toBe(t("work.row.stopped"));
+    // Also at rest it says only that, as the desktop's row does.
+    for (const id of ["stopped", "rests"]) expect(words(screen, id)).toBe(t("work.row.stopped"));
   });
 
   it("says it can't reach its computer, unless the agent's words wait for the person", () => {

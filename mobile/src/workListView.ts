@@ -303,7 +303,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (item.failedStart.stage === "folder_not_trusted") item$.classList.add("work-row--folder-declined");
 		body.append(element("span", "work-row__facts", startPlace(item.failedStart)));
 	}
-	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits) : { fields: [], namesState: false };
+	const state = view ? rowStateWords(view, model.now, current, away?.messageWaits || item.stopped) : { fields: [], namesState: false };
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
