@@ -240,6 +240,47 @@ function writeRegistry(root, agents = [projectedAgent]) {
   writeFileSync(join(root, "agents.json"), JSON.stringify({ agents }), { mode: 0o600 });
 }
 
+it.each([["runs", "show"], ["runtime", "get"]])(
+  "%s %s reports the exact applying restart without offering another", async (command, action) => {
+    const runtime = projection();
+    const { root, runCommand, nativeCalls } = await fixture((request) => ({ result:
+      request.operation === "agent_spawn.list" ? { schemaVersion: 1, runs: [], nextCursor: null } : runtime,
+    }), { capabilities: ["agent_spawn.list"] });
+    writeRegistry(root);
+    const args = [command, action, "agent-1", "--backend", "fixture"];
+    const read = async (...more) => {
+      const output = await runCommand([...args, ...more]);
+      expect(output.code, output.stderr).toBe(0);
+      return output.stdout;
+    };
+    // An older backend sends just the committed selection.
+    expect(await read()).toContain(": stable");
+    runtime.pendingNativeRehost = { state: "applying", operationId: "held-1", startedAtMs: 123456 };
+    const applying = await read();
+    expect(applying).toContain(": applying");
+    expect(applying).toContain("Finish: dure hmux rehost finish agent-1 --from-session runtime-native-1 " +
+      "--workspace workspace-1 --operation-id held-1 --confirm-restart --backend fixture --json");
+    expect(applying).not.toContain("Recover:");
+    if (action === "show") expect(applying).toContain("Switch account:");
+    const report = JSON.parse(await read("--json"));
+    expect((report.runtime ?? report.result).pendingNativeRehost).toEqual(runtime.pendingNativeRehost);
+    expect(report.continuation.finish).toEqual(["hmux", "rehost", "finish", "agent-1", "--from-session",
+      "runtime-native-1", "--workspace", "workspace-1", "--operation-id", "held-1", "--confirm-restart",
+      "--backend", "fixture", "--json"]);
+
+    runtime.pendingNativeRehost = { state: "unavailable" };
+    const unknown = await read();
+    expect(unknown).toContain("Restart status unavailable");
+    expect(unknown).toContain(": stable");
+    expect(unknown).not.toMatch(/: applying|Finish:/u);
+    if (action === "show") {
+      expect(unknown).toContain("Recover:");
+      expect(unknown).toContain("Switch account:");
+    }
+    expect(nativeCalls()).toEqual([]);
+  },
+);
+
 const dormantProjection = () => ({
   schemaVersion: 1, state: "transitioning", agentId: "agent-1",
   operationId: "sleep-operation", stage: "source_stopped", journalRevision: 3,

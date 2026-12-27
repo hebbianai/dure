@@ -3,7 +3,10 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { t } from "@/lib/i18n";
-import { agentFixture } from "@/test/agentFixtures";
+import { projectAgentRuntimeAtRest } from "@/lib/agents/agentRuntimeStoreProjector";
+import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	continuation: { state: "none" } as ConversationContinuation,
@@ -46,6 +49,28 @@ describe("Resume away from an agent's own view (#3407)", () => {
 			expect(offered()).toBe(false);
 		}
 		expect(renderHook(() => useWorkResume(undefined)).result.current.resume).toBeUndefined();
+	});
+
+	it("withdraws Resume while the selected session restarts", () => {
+		const terminal = agentFixture({ runtimeBinding: managedBindingFixture() });
+		useStore.setState({ agents: [terminal], agentRuntimeLaunchPresentation: {} });
+		const { result } = renderHook(() => useWorkResume(terminal));
+		expect(result.current.resume).toBeDefined();
+		act(() => projectAgentRuntimeAtRest(terminal.id, undefined, "local", {
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "local"),
+			selectionRevision: 1,
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+			pendingNativeRehost: { state: "applying", operationId: "held-1" },
+		}));
+		expect(result.current.resume).toBeUndefined();
+		act(() => projectAgentRuntimeAtRest(terminal.id, undefined, "local", {
+			routeAuthority: testDureBackendRouteAuthority("backend-1", "generation-1", "local"),
+			selectionRevision: 1,
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+			pendingNativeRehost: { state: "unavailable" },
+		}));
+		expect(result.current.resume).toBeDefined();
+		act(() => useStore.setState({ agents: [], agentRuntimeLaunchPresentation: {} }));
 	});
 
 	it("runs the one Resume once at a time", async () => {

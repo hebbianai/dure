@@ -19,7 +19,7 @@ import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest,
   runPresentationRequest } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
-import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY, runtimeStateLabel } from "../cli/lib/run-agent-selection.mjs";
 import { lookUntilIdle, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
@@ -6282,4 +6282,42 @@ describe("dure runs show prints the agent's manager", () => {
       expect(formatRunsCommand(report)).toContain("Manager: not read now (agent_manager_response_invalid)");
     }
   });
+});
+
+it.each(["applying", "unavailable", "future"])("keeps %s out of candidate, send and wait labels", async (state) => {
+  const f = fixture();
+  f.runtime.pendingNativeRehost = { state, operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  expect(report.ok).toBe(true);
+  expect(runtimeStateLabel(report.runtime)).toBe("stable");
+  if (state === "future") expect(report.runtime.pendingNativeRehost).toEqual({ state: "unavailable" });
+});
+
+it("keeps a Chat selection readable even with a future restart state", async () => {
+  const f = fixture();
+  const binding = succeededStructuredReceipt().completed.find((step) => step.stage === "structured_launch").evidence.binding;
+  f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding };
+  f.runtime.pendingNativeRehost = { state: "future" };
+  const report = await collectRunsCommand(f);
+  expect(report.ok).toBe(true);
+  expect(report.runtime.pendingNativeRehost).toEqual({ state: "unavailable" });
+  expect(report.continuation).toBeUndefined();
+});
+
+it("finishes on the execution host and only prints Finish for an applying restart", async () => {
+  const f = fixture();
+  f.backend.profile = { id: "remote-build", transport: { kind: "ssh" } };
+  f.runtime.pendingNativeRehost = { state: "applying", operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  const source = f.runtime.receipt.authority.authority;
+  const line = formatRunsCommand(report).split("\n").find((one) => one.startsWith("Finish"));
+  expect(line).toBe(`Finish on the execution host: dure hmux rehost finish ${f.entry.agentId} ` +
+    `--from-session ${source.binding.sessionId} --workspace ${source.runtimeWorkspaceId} ` +
+    "--operation-id held-1 --confirm-restart --json");
+  expect(report.continuation.onExecutionHost).toBe(true);
+  const unavailable = formatRunsCommand({ ...report,
+    runtime: { ...report.runtime, pendingNativeRehost: { state: "unavailable" } } });
+  expect(unavailable).toContain("Restart status unavailable");
+  expect(unavailable).not.toContain("Finish");
+  expect(unavailable).toContain("Recover:");
 });
