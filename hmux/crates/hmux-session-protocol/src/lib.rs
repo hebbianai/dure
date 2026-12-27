@@ -120,6 +120,9 @@ pub const AGENT_IDENTITY_PROJECTION_CAPABILITY: &str = "agent_identity_projectio
 /// owns the current state while clients independently decide notification and
 /// presentation policy.
 pub const AGENT_RUNTIME_STATE_CAPABILITY: &str = "agent_runtime_state_v1";
+/// An observer asking for this delivery receives semantic frames after
+/// HelloAck, without a terminal seed, output cursor or presentation stream.
+pub const AGENT_RUNTIME_STATE_ONLY_CAPABILITY: &str = "agent_runtime_state_only_v1";
 /// Rolling-compatibility lane for the original fresh-only prompt record. New
 /// peers keep requesting it so they can reattach to a live older Host; an
 /// existing-conversation target never uses this capability.
