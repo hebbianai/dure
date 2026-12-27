@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import { absoluteProgramPath, isEndpoint } from "./program-launch.mjs";
+import { absoluteProgramPath, isEndpoint, isEnvironmentName } from "./program-launch.mjs";
 
 const DEFAULT_REPLAY_MAX_EVENTS = 512;
 const DEFAULT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
@@ -332,7 +332,7 @@ function queryBinding(value) {
 	const env = Object.create(null);
 	for (const [key, entry] of Object.entries(value.env)) {
 		if (
-			!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+			!isEnvironmentName(key) ||
 			typeof entry !== "string" ||
 			entry.includes("\0")
 		) {

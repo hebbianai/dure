@@ -169,6 +169,10 @@ describe("agentNow", () => {
 		expect(reportedError(chat, state({}, { here: { a: said({ attentionSinceUnixMs: 5 }) } }))).toEqual({ sinceMs: 5 });
 		expect(reportedError(chat, state({}, { here: { a: said({ interactionSessionId: "before" }) } }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { here: { a: said({ wait: { kind: "resume" } }) } }))).toEqual({ promptWaits: true });
+		// Why the turn failed, from either.
+		expect(reportedError(terminal, state({ s: { ...error, turnFailure: "rate_limit" } }))).toEqual({ sinceMs: 5, reason: "rate_limit" });
+		const turnFailure = { reason: "provider_error", cause: { error: "overloaded", status: 529, words: null, requiredRuntimeVersion: null } };
+		expect(reportedError(chat, state({}, { here: { a: said({ turnFailure }) } }))).toEqual(turnFailure);
 	});
 
 	it("says that it connects to switch account", () => {

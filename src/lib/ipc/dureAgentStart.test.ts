@@ -68,6 +68,42 @@ describe("shared New transport", () => {
 			createAgentStartClient(invoke).start(body, authority),
 		).rejects.toThrow();
 	});
+	it("asks only the selected host for a provider, without a note or start key", async () => {
+		const result = {
+			schemaVersion: 1,
+			providerId: "codex",
+			executionProfile: { kind: "provider_default" },
+			providerNotice: { reason: "room", window: "weekly", leftPercent: 72 },
+		};
+		const invoke = vi.fn(async () => response(result));
+		const reply = await createAgentStartClient(invoke).suggestProvider(
+			"require_approvals",
+			authority,
+		);
+		expect(reply.result).toEqual(result);
+		expect(invoke).toHaveBeenCalledOnce();
+		expect(invoke).toHaveBeenCalledWith(
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "agent_spawn.suggest_provider",
+				body: {
+					schemaVersion: 1,
+					permissionOverride: "require_approvals",
+					hasSetupCommand: false,
+				},
+				route: { kind: "exact", authority },
+			}),
+		);
+	});
+	it("leaves a timed-out suggestion unanswered without retry or start", async () => {
+		const invoke = vi.fn(async () => {
+			throw new Error("Timed out");
+		});
+		await expect(
+			createAgentStartClient(invoke).suggestProvider("auto_edit", authority),
+		).rejects.toThrow();
+		expect(invoke).toHaveBeenCalledOnce();
+	});
 	it("reads the backend-owned suggestion without any start or client naming rule", async () => {
 		const invoke = vi.fn(async () =>
 			response({ schemaVersion: 1, name: "backend-name-3" }),

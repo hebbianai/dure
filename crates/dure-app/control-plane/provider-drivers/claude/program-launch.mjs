@@ -13,6 +13,12 @@ export function isEndpoint(value, platform = process.platform) {
 		: path.posix.isAbsolute(value);
 }
 
+/** Whether a variable of the backend's environment can go on to Claude. Windows
+ * has names of its own that no Unix shell could set, as `ProgramFiles(x86)`. */
+export function isEnvironmentName(name, platform = process.platform) {
+	return (platform === "win32" ? /^[^=\u0000-\u001f]+$/u : /^[A-Za-z_][A-Za-z0-9_]*$/u).test(name);
+}
+
 export function setPrivateMode(target, mode) {
 	if (process.platform !== "win32") fs.chmodSync(target, mode);
 }

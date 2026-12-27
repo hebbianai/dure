@@ -369,7 +369,7 @@ test("only controllers that opt in receive compaction edges, outside replay", as
 		const { client } = await connection(boundary.endpoint, "old-backend");
 		await client.bind({
 			identity: queryIdentity,
-			cwd: "/workspace/server-test",
+			cwd: path.resolve("/workspace/server-test"),
 			env: { CLAUDE_CONFIG_DIR: "/credentials/server-test" },
 		});
 		announce(123);
