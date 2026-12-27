@@ -3003,7 +3003,7 @@ pub(super) struct BusyLead {
     pub(super) lead: ChatConversation,
     pub(super) provider: Arc<RecordingCommands>,
     pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
-    runs: Vec<AgentSpawnJournalReceiptV1>,
+    pub(super) runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 

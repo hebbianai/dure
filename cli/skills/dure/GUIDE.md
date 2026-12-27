@@ -366,6 +366,24 @@ checked commit and links to failed checks. `--json` keeps `pullRequests[].checks
 even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
+`dure runs follow-checks NAME` shows the agent, branch, open pull requests
+and whether Dure tells the agent about failed checks. It is off by default.
+The agent needs its own branch. Dure skips the repository's default branch
+once GitHub identifies it. Add `on` even before a pull request opens,
+or `off` to stop and cancel any message still waiting. Dure
+sends one message per failing commit on each open pull request, including
+a failure that still stands when you switch it on. A new commit, changed
+checks, a close, a merge or the end of the watch cancels a waiting message.
+If Dure cancels it and the failure returns, Dure can send it again, even
+after a reopening.
+A message you cancel stays cancelled. While GitHub cannot answer, Dure
+leaves queued messages in place and waits before sending anything new.
+The message waits for the next turn and wakes a resting agent. It grants
+no extra permission to push, publish, answer or merge. `dure runs show NAME`
+says what was sent, what waits and when a person is needed (`run.followChecks` in
+`--json`). If a terminal without an inbox may already have received the
+text before a crash, Dure reports uncertainty and avoids typing it twice.
+
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery
 moves the child to another account, for up to ten minutes. Otherwise the Message
