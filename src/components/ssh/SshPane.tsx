@@ -33,6 +33,8 @@ import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
+import { HostNameLine } from "@/components/ssh/HostNameLine";
+import { HostNameText } from "@/components/ssh/HostNameText";
 import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
@@ -405,7 +407,7 @@ export function SshPane() {
       <SidebarScrollArea
         edgeFade
         className="min-h-0 flex-1"
-        // Rows are as wide as the pane, so a long name is cut before its key
+        // Rows are as wide as the pane, so a long name wraps before its key
         // mark rather than pushing the row wider (Radix sizes its content
         // box to the widest row otherwise).
         viewportClassName="px-2 pb-3 [&>div]:block! [&>div]:min-w-0"
@@ -463,46 +465,49 @@ export function SshPane() {
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
             const keepsBackend = removalBackend?.hostId === plan.hostId;
             const stopFor = keepsBackend && removalBackend.messagesStopFor;
+            const question = [
+              // A key accepted in Dure goes with its Host: the question
+              // says so in its first words.
+              acceptedKeys.has(h.id)
+                ? t("ssh.removeHost.confirmWithKey", { name: h.name })
+                : keepsBackend
+                  ? t("ssh.removeHost.confirmNamed", { name: h.name })
+                  : t("ssh.removeHost.confirm", { name: h.name }),
+              // Its backend stays, said next. This computer's profile
+              // for it goes with the Host.
+              ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
+              ...(stopFor
+                ? [
+                    stopFor.length > 0
+                      ? t("ssh.removeHost.messagesStopAlso", { hosts: stopFor.join(", ") })
+                      : t("ssh.removeHost.messagesStop"),
+                  ]
+                : []),
+              ...(cleansUp
+                ? [
+                    t("ssh.removeHost.cleanupSummary", {
+                      projects: plan.projectIds.length,
+                      agents: plan.agents.length,
+                      sessions: sessionCount,
+                    }),
+                  ]
+                : []),
+              t("ssh.removeHost.keepsRemoteData"),
+            ].join(" ");
             return (
               <InlineConfirmRow
                 key={h.id}
-                // A Host with a backend: no sentence may be cut, whatever
-                // its name's length, so the row grows instead.
-                wholeQuestion={keepsBackend}
-                question={[
-                  // A key accepted in Dure goes with its Host: the question
-                  // says so in its first words, inside the two-line clamp.
-                  acceptedKeys.has(h.id)
-                    ? t("ssh.removeHost.confirmWithKey", { name: h.name })
-                    : keepsBackend
-                      ? t("ssh.removeHost.confirmNamed", { name: h.name })
-                      : t("ssh.removeHost.confirm", { name: h.name }),
-                  // Its backend stays, said next. This computer's profile
-                  // for it goes with the Host.
-                  ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
-                  ...(stopFor
-                    ? [
-                        stopFor.length > 0
-                          ? t("ssh.removeHost.messagesStopAlso", { hosts: stopFor.join(", ") })
-                          : t("ssh.removeHost.messagesStop"),
-                      ]
-                    : []),
-                  ...(cleansUp
-                    ? [
-                        t("ssh.removeHost.cleanupSummary", {
-                          projects: plan.projectIds.length,
-                          agents: plan.agents.length,
-                          sessions: sessionCount,
-                        }),
-                      ]
-                    : []),
-                  t("ssh.removeHost.keepsRemoteData"),
-                ].join(" ")}
+                // No sentence may be cut, whatever its name's length, so the
+                // row grows instead.
+                wholeQuestion
+                question={question}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
                 busy={removingHost}
                 onConfirm={() => void removeHost(plan)}
                 onCancel={() => setConfirmingRemoveHost(null)}
-              />
+              >
+                <HostNameText text={question} />
+              </InlineConfirmRow>
             );
           }
           const keyState = hostKeyMarkState(acceptedKeys.get(h.id), keyAsks.get(h.id));
@@ -512,7 +517,7 @@ export function SshPane() {
                 <ContextMenuTrigger asChild>
                   <div
                     className={cn(
-                      "group/ssh group/label flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
+                      "group/ssh group/label flex min-h-8 w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
                       "hover:bg-glass-tint-hover",
                     )}
                     data-ssh-host={sshHostAddressText(h)}
@@ -529,42 +534,29 @@ export function SshPane() {
                     }}
                     onClick={() => openTerminal(h)}
                   >
-                    <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                    <OverflowRevealText text={h.name}
-                      // The key mark stands right after the name.
-                      inline={keyState !== undefined}
-                      className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                    {keyState && <SshHostKeyMark state={keyState} />}
-                    {/* The fold chevron stands after the name and shows while the row
-                        is hovered — every sidebar folder row's one idiom (owner call
-                        2026-09-10); it used to lead the row at 14px. */}
-                    {expandable && (
-                      <button type="button"
-                        className="flex shrink-0 items-center justify-center"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const next = new Set(expanded);
-                          if (isOpen) next.delete(h.id);
-                          else next.add(h.id);
-                          setExpanded(next);
-                        }}
-                      >
-                        <DisclosureChevron hint open={isOpen} />
-                      </button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
-                      title={t("ssh.hosts.openTerminal")}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        openTerminal(h);
-                      }}
-                    >
-                      {t("ssh.hosts.connect")}
-                    </Button>
+                    <Monitor className="mt-px size-3.5 shrink-0 text-muted-foreground" />
+                    <HostNameLine
+                      name={h.name}
+                      keyMark={keyState && <SshHostKeyMark state={keyState} />}
+                      // The fold chevron stands after the name and shows while the row
+                      // is hovered — every sidebar folder row's one idiom (owner call
+                      // 2026-09-10); it used to lead the row at 14px.
+                      fold={expandable && (
+                        <button type="button"
+                          className="flex shrink-0 items-center justify-center"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const next = new Set(expanded);
+                            if (isOpen) next.delete(h.id);
+                            else next.add(h.id);
+                            setExpanded(next);
+                          }}
+                        >
+                          <DisclosureChevron hint open={isOpen} />
+                        </button>
+                      )}
+                      onConnect={() => openTerminal(h)}
+                    />
                   </div>
                 </ContextMenuTrigger>
                 <ContextMenuContent className="w-52">
@@ -645,7 +637,7 @@ export function SshPane() {
                           className={cn(
                             "group/ssh flex w-full cursor-pointer flex-col justify-center gap-1.5 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
                             // A second line under the alias says where it goes.
-                            note.detail ? "py-2" : "h-8",
+                            "min-h-8 py-2",
                           )}
                           data-ssh-host={sshHostAddressText(draft)}
                           role="button"
@@ -667,45 +659,20 @@ export function SshPane() {
                           }}
                           onDragEnd={() => setDropActive(false)}
                         >
-                          <span className="flex w-full min-w-0 items-center gap-2">
-                            <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                            <OverflowRevealText text={h.alias}
-                              // Something stands after the name.
-                              inline={registered !== undefined || note.refusal !== undefined}
-                              className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                            {registered && (
-                              // This config destination also has a registered projection.
-                              <span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
-                                {t("ssh.hosts.registered")}
-                              </span>
+                          <span
+                            className={cn(
+                              "flex w-full min-w-0 items-start gap-2",
+                              // Its route stands 2px nearer to a name with no word beside it.
+                              note.detail && !registered && !note.refusal && "-my-px",
                             )}
-                            {note.refusal ? (
-                              // A state, so it never truncates. Its tooltip says
-                              // why, on hover and on keyboard focus; a press
-                              // reaches the row, which explains it too.
-                              <Titled title={note.refusal}>
-                                <button
-                                  type="button"
-                                  className="ml-auto shrink-0 rounded-sm text-[10px] leading-4 text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                                >
-                                  {t("ssh.aliasRoute.unsupported")}
-                                </button>
-                              </Titled>
-                            ) : (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="xs"
-                                className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
-                                title={t("ssh.hosts.openTerminal")}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  void openDetected(h);
-                                }}
-                              >
-                                {t("ssh.hosts.connect")}
-                              </Button>
-                            )}
+                          >
+                            <Monitor className="mt-px size-3.5 shrink-0 text-muted-foreground" />
+                            <HostNameLine
+                              name={h.alias}
+                              registered={registered !== undefined}
+                              refusal={note.refusal}
+                              onConnect={() => void openDetected(h)}
+                            />
                           </span>
                           {note.detail && (
                             // Under the name, as the file tab's recent files

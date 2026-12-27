@@ -251,8 +251,7 @@ function workList(
 		}
 		return {
 			...row, key: talk.key, source: { profile },
-			// An agent that never ran can't take the message, so it must not hold the row.
-			...(notSent?.has(talk.key) && row.failedStart?.stage !== "folder_not_trusted" ? { notSent: true } : {}),
+			...(notSent?.has(talk.key) ? { notSent: true } : {}),
 		};
 	});
 	const list = workConversationList(agents, directs, undefined, starts);
@@ -269,7 +268,7 @@ function workList(
 			const start = failedStart.stage === "folder_not_trusted" && rowChoices(row, choices).canHide
 				? { ...failedStart, hideOnRemove: changeRow(noChoices, row, { operation: "hide" }).hidden }
 				: failedStart;
-			itemOf.set(row, { key: row.key, failedStart: start, waits: true, pinned: false, atMs: failedStart.startFailedAtMs });
+			itemOf.set(row, { key: row.key, failedStart: start, waits: row.waits, pinned: false, atMs: failedStart.startFailedAtMs });
 			continue;
 		}
 		const talk = direct && talks.get(direct.key);
