@@ -49,6 +49,14 @@ const failureLogins = new Map<
 	}
 >();
 
+/** The whole account's limit reported at `at` was the one of `model`. */
+function keepToModel(login: string, model: string, at: number): void {
+	const times = reportedLimits.get(login);
+	if (times?.get(null) !== at) return;
+	times.delete(null);
+	times.set(model, at);
+}
+
 /** When the provider last reported a limit of `login` that also stops
  * `model`: any, or one its quota shares (#1925). */
 function reportedLimitAt(
@@ -168,8 +176,7 @@ export function useUsageLimitDecision({
 			// The cause can be read after its failure: what then counted as the
 			// whole account's limit was this model's.
 			const at = failureCreatedAtMs / 1000;
-			if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
-				reportedLimits.get(login)?.delete(null);
+			if (ofThisModel && model) keepToModel(login, model, at);
 			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
 			if (limited !== undefined) {
 				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
@@ -190,6 +197,15 @@ export function useUsageLimitDecision({
 					nowSec,
 					model,
 				);
+				// Nor has a login with limits per group any other (#4621).
+				const stop = failureLogins.get(agentId);
+				if (stop?.model === null && model && stop.failureAtMs === failureCreatedAtMs) {
+					const on = read.find(({ credentialId }) => `${provider}:${credentialId}` === stop.login);
+					if (on?.groups) {
+						keepToModel(stop.login, model, stop.failureAtMs / 1000);
+						failureLogins.set(agentId, { ...stop, model });
+					}
+				}
 				// An account not read yet has the groups its provider's others name.
 				const groups = [...new Set(read.flatMap((account) => account.groups?.names ?? []))];
 				const observations = read.map((observation) => {

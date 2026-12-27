@@ -52,9 +52,9 @@ export function useGoOnWithModel({
 }): ChatTurnFailureRecovery["goOnWithModel"] {
 	const groups = groupsWithRoom(limit);
 	const { catalog, refresh } = useProviderCatalog(groups && catalogSource);
-	// What came of the last press here: the model stayed, or it changed and the
-	// agent wasn't told.
-	const [failed, setFailed] = useState<"model" | TeamNotice>();
+	// What came of the last press at this stop: the model stayed, Dure doesn't
+	// know whether it changed, or it changed and the agent wasn't told.
+	const [failed, setFailed] = useState<{ stop: string; model: string; why: "refused" | "failed" | TeamNotice }>();
 	const shown = useRef(true);
 	useEffect(() => {
 		shown.current = true;
@@ -85,18 +85,24 @@ export function useGoOnWithModel({
 	);
 	if (!model) return undefined;
 	const note =
-		failed &&
-		(failed === "model" ? t("agents.chat.recovery.goOnWithModelFailed") : untoldText(model.label, failed, true));
+		failed?.stop !== goOn.stop
+			? undefined
+			: failed.why === "refused"
+				? t("agents.chat.recovery.goOnWithModelFailed")
+				: failed.why === "failed"
+					? t("agents.chat.recovery.goOnWithModelUnconfirmed")
+					: untoldText(failed.model, failed.why, true);
 	const run = async () => {
+		const pressed = { stop: goOn.stop, model: model.label };
 		setFailed(undefined);
 		const { outcome } = await actions["settings.model"]({ value: model.value });
-		if (outcome === "refused" || outcome === "failed") return setFailed("model");
+		if (outcome === "refused" || outcome === "failed") return setFailed({ ...pressed, why: outcome });
 		// One that waits for the agent's rest hasn't changed the model yet.
 		if (outcome === "pending") return;
 		const notice = await goOn.run();
 		if (notice === undefined) return;
 		// A terminal agent starts again with the model, and its card is gone.
-		if (shown.current) setFailed(notice);
+		if (shown.current) setFailed({ ...pressed, why: notice });
 		else showErrorToast(untoldText(model.label, notice, false));
 	};
 	return {

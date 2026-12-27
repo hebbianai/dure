@@ -1,7 +1,7 @@
 import { fullGroupWindow, quotaFamilyWord, quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 export { quotaGroupForModel } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
-import { accountLoginUsage } from "@/lib/usage/accountUsageSnapshots";
+import { accountLoginUsage, USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "@/lib/usage/accountUsageSnapshots";
 import type { RegisteredLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { Provider } from "@/types";
 
@@ -71,8 +71,8 @@ export interface ObservedModelGroups extends ModelGroups {
 }
 
 /** The groups of `usage` around `model`; none for a login without limits per
- * group, or a model of no known group. A group with no reading, or with a
- * full window that doesn't say when it resets, has no room. */
+ * group, or a model of no known group. A group with no reading, an old one, or
+ * a full window that doesn't say when it resets has no room. */
 export function modelGroups(
 	usage: RegisteredLoginUsage,
 	model: string | null | undefined,
@@ -82,6 +82,8 @@ export function modelGroups(
 	const names = [...new Set([...(usage.quotaGroups ?? []), ...windows.map(({ group }) => group)])];
 	const own = quotaGroupForModel(model, names);
 	if (own === null) return undefined;
+	const ageMs = usage.capturedAtMs === null ? undefined : nowMs - usage.capturedAtMs;
+	const fresh = ageMs !== undefined && ageMs >= 0 && ageMs <= USAGE_OBSERVATION_FRESH_FOR_SECONDS * 1000;
 	const withRoom: string[] = [];
 	const full: { group: string; resetsAtMs?: number }[] = [];
 	for (const group of names) {
@@ -92,7 +94,7 @@ export function modelGroups(
 		if (stops.length > 0) {
 			const resets = stops.map(({ resetsAtMs }) => resetsAtMs);
 			full.push({ group, ...(resets.every((at) => at !== null) && { resetsAtMs: Math.max(...resets) }) });
-		} else if (read.length > 0) withRoom.push(group);
+		} else if (fresh && read.length > 0) withRoom.push(group);
 	}
 	return { own, names, withRoom, full, readAtMs: usage.capturedAtMs };
 }

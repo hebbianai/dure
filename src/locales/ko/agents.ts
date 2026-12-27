@@ -285,6 +285,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModel": "{model} 모델로 이어가기",
 	"agents.chat.recovery.goOnWithModelMoving": "{model} 모델로 바꾸는 중…",
 	"agents.chat.recovery.goOnWithModelFailed": "모델이 바뀌지 않았습니다. 다시 눌러 한 번 더 시도하세요.",
+	"agents.chat.recovery.goOnWithModelUnconfirmed": "모델이 바뀌었는지 확인하지 못했습니다. 다시 눌러 한 번 더 시도하세요.",
 	"agents.chat.recovery.goOnWithModelUntold": "에이전트는 이제 {model} 모델로 실행되지만 이어가라는 메시지가 닿지 않았습니다.",
 	"agents.chat.recovery.goOnAgain": "이어가기를 다시 누르세요.",
 	"agents.chat.recovery.chooseAccount": "계정 변경",

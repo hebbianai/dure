@@ -19,6 +19,8 @@ const useToldStops = create<Record<string, string | undefined>>(() => ({}));
 /** A press that also answers why it didn't reach the agent, for one that
  * changes the bar it stood in. */
 export interface GoOn extends ChatGoOn {
+	/** The stop it goes on from. */
+	readonly stop: string;
 	readonly run: () => Promise<TeamNotice | undefined>;
 }
 
@@ -33,6 +35,7 @@ export function useGoOn(agent: Agent, stop: string | undefined): GoOn | undefine
 	return useMemo(() => {
 		if (stop === undefined) return undefined;
 		return {
+			stop,
 			told,
 			...(refused?.stop === stop && { note: noticeText(refused.notice, undefined) }),
 			run: () => {

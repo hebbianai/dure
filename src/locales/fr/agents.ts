@@ -285,6 +285,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModel": "Continuer avec {model}",
 	"agents.chat.recovery.goOnWithModelMoving": "Passage à {model}…",
 	"agents.chat.recovery.goOnWithModelFailed": "Le modèle n’a pas changé. Appuyez de nouveau pour réessayer.",
+	"agents.chat.recovery.goOnWithModelUnconfirmed": "Dure n’a pas pu confirmer que le modèle a changé. Appuyez de nouveau pour réessayer.",
 	"agents.chat.recovery.goOnWithModelUntold": "L’agent utilise maintenant {model}, mais le message pour continuer ne lui est pas parvenu.",
 	"agents.chat.recovery.goOnAgain": "Appuyez de nouveau sur Continuer.",
 	"agents.chat.recovery.chooseAccount": "Changer de compte",

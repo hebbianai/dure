@@ -1,4 +1,4 @@
-import type { FailureLimit, TurnFailureDetail } from "@/lib/agents/chat/turnFailureReason";
+import type { FailureLimit, TurnFailureDetail, TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 
 const LIMIT_WORDS = /^\s*You've hit your (.{1,60}?) limit/;
@@ -9,11 +9,13 @@ const LIMIT_WORDS = /^\s*You've hit your (.{1,60}?) limit/;
  * that message does, where the name is the agent's model or one the account
  * reports a window for. "Extra usage" is no model. */
 export function failureLimitOf({
+	reason,
 	words,
 	model,
 	failedAtMs,
 	observed,
 }: {
+	readonly reason: TurnFailureReason;
 	readonly words: TurnFailureDetail | null | undefined;
 	/** The model the agent runs, none while it isn't known. */
 	readonly model: string | null | undefined;
@@ -28,8 +30,12 @@ export function failureLimitOf({
 	if (observed?.groups) {
 		const { own, names, withRoom, full: usedUp, readAtMs } = observed.groups;
 		const readSince = failedAtMs !== undefined && readAtMs !== null && readAtMs >= failedAtMs;
+		const atLimit = reason === "usage_limit";
 		const stopped =
-			usedUp.find(({ group }) => group === own) ?? (readSince && usedUp.length === 1 ? usedUp[0] : undefined);
+			usedUp.find(({ group }) => group === own) ??
+			(atLimit && readSince && usedUp.length === 1 ? usedUp[0] : undefined);
+		// Too many requests at once isn't a used-up group.
+		if (!stopped && !atLimit) return undefined;
 		return {
 			model: stopped?.group ?? own,
 			groups: { names, withRoom },

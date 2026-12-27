@@ -115,6 +115,8 @@ describe("a model that goes on with the same login (#4621)", () => {
 			expect(groups?.withRoom).toEqual([]);
 			expect(groups && modelWithRoom(groups, claude, models)).toBeUndefined();
 		}
+		// A full window holds until it resets; what had room an hour ago may not.
+		expect(modelGroups(read([[claude, 100, 9_000], [gemini, 95, 9_000]]), "claude-opus-5.5", 3_700_000)).toMatchObject({ withRoom: [], full: [{ group: claude }] });
 		// A full window that has reset since stops nothing.
 		expect(modelGroups(read([[claude, 100, 2_000], [gemini, 100, 900]]), "claude-opus-5.5", 1_000_000)?.withRoom).toEqual([gemini]);
 	});

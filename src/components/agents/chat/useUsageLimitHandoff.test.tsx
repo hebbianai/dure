@@ -908,3 +908,32 @@ it("keeps an Antigravity limit to its model group once the failure's cause is re
 	);
 	claude.unmount();
 });
+
+it.each(["terminal", "chat"])("keeps a %s agent's limit without a cause to its model's group where the login has groups (#4621)", async (kind) => {
+	const at = Date.now();
+	const [full, free] = [`agy-${kind}-full`, `agy-${kind}-free`];
+	// Read before the stop, so the stop outranks it for what it stopped.
+	const usage = (accountId: string, gemini: number, claude: number) => ({
+		accountId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: ([["Gemini Models", gemini], ["Claude and GPT models", claude]] as const).map(([group, usedPercent]) => ({
+				group, window: "5h", usedPercent, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000,
+			})),
+			quotaGroups: ["Gemini Models", "Claude and GPT models"],
+		},
+	});
+	vi.mocked(usageRecent).mockResolvedValue({
+		antigravityLogins: [usage(full, kind === "terminal" ? 100 : 60, 10), usage(free, 10, 100)],
+	} as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = [full, free].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const failure = { itemId: `stop-${kind}`, createdAtMs: at - 60_000, reason: "usage_limit" as const };
+	const at1 = { ...input(), agentId: `agent-${kind}-1`, provider: "antigravity" as const, pool, failure, currentCredentialId: full, model: "gemini-4-neon" };
+	const first = renderHook(() => useUsageLimitHandoff(at1));
+	await waitFor(() => expect(first.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: free } }));
+	first.unmount();
+	const at2 = { ...at1, agentId: `agent-${kind}-2`, currentCredentialId: free, model: "claude-opus-5.5" };
+	const second = renderHook(() => useUsageLimitHandoff(at2));
+	await waitFor(() => expect(second.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: full } }));
+	second.unmount();
+});

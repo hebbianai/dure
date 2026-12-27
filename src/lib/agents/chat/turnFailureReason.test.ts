@@ -150,6 +150,7 @@ describe("presentTurnFailure", () => {
 	it("says a used-up quota is the model's when the provider says only that (#1925)", () => {
 		expect(presentTurnFailure("usage_limit", cause("model_quota_exhausted", null, null))).toEqual({
 			copy: "agents.chat.turnFailure.thisModelLimit",
+			atLimit: true,
 			detail: null,
 			recoveries: ["switch_account"],
 		});

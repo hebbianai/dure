@@ -286,6 +286,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.recovery.goOnWithModel": "{model} で続ける",
 	"agents.chat.recovery.goOnWithModelMoving": "{model} に変更中…",
 	"agents.chat.recovery.goOnWithModelFailed": "モデルは変わりませんでした。もう一度押して、再試行してください。",
+	"agents.chat.recovery.goOnWithModelUnconfirmed": "モデルが変わったかどうかを確認できませんでした。もう一度押して、再試行してください。",
 	"agents.chat.recovery.goOnWithModelUntold": "エージェントは {model} で動いていますが、続けるよう伝えるメッセージが届きませんでした。",
 	"agents.chat.recovery.goOnAgain": "もう一度「続ける」を押してください。",
 	"agents.chat.recovery.chooseAccount": "アカウントを切り替え",

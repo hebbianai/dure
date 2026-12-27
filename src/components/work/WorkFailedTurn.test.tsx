@@ -785,15 +785,17 @@ it.each(["terminal", "chat"])("names the group a %s agent's login used up, and g
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
 });
 
-it.each(["failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {
+it.each(["refused", "failed", "pending"] as const)("tells the agent nothing while its model hasn't changed: %s (#4621)", async (outcome) => {
 	groupLimit(2, {
 		switchSelection: (async () => ({ outcome, error: { code: "x", message: "x", retryable: false } })) as never,
 	});
-	stoppedAtGroup(outcome === "failed" ? 14_003 : 14_004);
+	stoppedAtGroup({ refused: 14_003, failed: 14_004, pending: 14_011 }[outcome]);
 	await screen.findByRole("button", { name: withNeon });
 	await press(withNeon);
 	expect(calls.tell).not.toHaveBeenCalled();
-	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelFailed")) !== null).toBe(outcome === "failed");
+	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelFailed")) !== null).toBe(outcome === "refused");
+	// A lost answer doesn't say that the model stayed.
+	expect(screen.queryByText(t("agents.chat.recovery.goOnWithModelUnconfirmed")) !== null).toBe(outcome === "failed");
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
 });
 
