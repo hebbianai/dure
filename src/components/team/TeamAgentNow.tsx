@@ -265,19 +265,22 @@ export function TeamAgentNow({
 				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}
 		</span>
 	);
-	const resumeButton = (second?: boolean) => resume && (
-		<Button
-			type="button"
-			size="xs"
-			variant={second || (resting && !crashed) ? "outline" : "attention"}
-			className="shrink-0"
-			disabled={resuming}
-			aria-busy={resuming || undefined}
-			onClick={resume}
-		>
-			{t("common.resumeContinue")}
-		</Button>
-	);
+	const resumeButton = (second?: boolean) => {
+		const quiet = second || (resting && !crashed);
+		return resume && (
+			<Button
+				type="button"
+				size="xs"
+				variant={quiet ? "outline" : "attention"}
+				className={cn("shrink-0", quiet && CHAT_QUIET_ACTION)}
+				disabled={resuming}
+				aria-busy={resuming || undefined}
+				onClick={resume}
+			>
+				{t("common.resumeContinue")}
+			</Button>
+		);
+	};
 	if (now.kind === "away")
 		return <NowLine>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</NowLine>;
 	return (
