@@ -133,8 +133,8 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 
 /** Where the composer stands: the session ended, and when the agent was last
  * active; or that the agent rests, and for how long (#3928). */
-function closedLine(
-  { activityAt, restingSinceMs, write, resume }: EndedChatOptions,
+export function closedLine(
+  { activityAt, restingSinceMs, write, resume }: Pick<EndedChatOptions, "activityAt" | "restingSinceMs" | "write" | "resume">,
   now: number,
 ): { line: HTMLElement; listed?: () => void } {
   const line = element("p", "chat__closed");

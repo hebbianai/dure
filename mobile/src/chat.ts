@@ -131,6 +131,18 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
+/**
+ * Whether a chat-owned agent ended with nobody knowing how its last turn in a
+ * cloud ended (#4607): its computer reads the conversation and takes no
+ * message for it. One that rests ended too, for a phone that knows no more, and
+ * a message wakes it.
+ */
+export function chatForReading(session: Partial<Pick<HubProbeSession, "agent_chat" | "presentation">>): boolean {
+  const shown = session.presentation;
+  return session.agent_chat === true && shown?.displayState === "exited" &&
+    shown.cloudTurnUnconfirmed === true && shown.restingSinceMs === undefined;
+}
+
 /** The backend offers Resume on one generation of a terminal agent. */
 export function resumableAgentId(session: RemoteSession & Partial<HubProbeSession>): string | undefined {
   if (!session.resume_session || !session.last_conversation || session.ready || session.agent_chat ||
