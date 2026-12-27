@@ -11,6 +11,10 @@ export function WholeName({ name }: { name: string }) {
 	);
 }
 
+/** Quote marks right before and right after a name, which stay with it. */
+const OPENING = /[\p{Pi}\p{Ps}]\u00a0?$/u;
+const CLOSING = /^\u00a0?[\p{Pf}\p{Pe}]/u;
+
 /** `key`'s sentence with `server` in its `{server}` slot, kept whole. */
 export function ServerSentence({
 	messageKey,
@@ -22,11 +26,13 @@ export function ServerSentence({
 	vars?: Record<string, string | number>;
 }) {
 	const [before, after] = tAround(messageKey, "server", vars);
+	const opening = OPENING.exec(before)?.[0] ?? "";
+	const closing = CLOSING.exec(after)?.[0] ?? "";
 	return (
 		<>
-			{before}
-			<WholeName name={server} />
-			{after}
+			{before.slice(0, before.length - opening.length)}
+			<WholeName name={`${opening}${server}${closing}`} />
+			{after.slice(closing.length)}
 		</>
 	);
 }

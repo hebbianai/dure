@@ -56,6 +56,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.files": "Has files",
 	"work.conversations.unread": "{count} unread",
 	"work.conversations.notSent": "An answer of yours wasn't sent",
+	"work.conversations.deliveryUnconfirmed": "Delivery not confirmed",
 	"work.conversations.notRunning": "Not running",
 	"work.conversations.notRunningMessageWaits": "Not running · your message waits",
 	"work.conversations.restingMessageWaits": "Resting · your message waits",

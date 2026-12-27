@@ -122,6 +122,24 @@ describe("Work sections", () => {
 		expect(rowChoices({ ...other, direct: { ...other.direct!, notSent: false } }, noChoices).canHide).toBe(false);
 	});
 
+	it("holds a row while nobody knows whether its agent has a message of the person's, also a hidden one (#4301)", () => {
+		const talk: WorkConversationRow = {
+			key: "local\na", waits: false,
+			direct: {
+				key: "talk", source: { profile: "local" }, conversation: "dm", kind: "dm",
+				with: [{ principal: "p-a", kind: "agent", agentId: "a" }],
+				newest: { seq: 1, atMs: 5, text: "do it", files: 0, author: "me" }, unread: 0, lastReadSeq: 1,
+			},
+		};
+		const hidden = changeRow(noChoices, talk, { operation: "hide" });
+		expect(rowChoices(talk, hidden)).toMatchObject({ hidden: true, canHide: true });
+		const lost: WorkConversationRow = { ...talk, direct: { ...talk.direct!, messagesUnconfirmed: true } };
+		expect(rowChoices(lost, hidden)).toMatchObject({ hidden: false, canHide: false });
+		// Its agent was removed and answers nothing any more: nothing holds it.
+		const gone = { ...lost, direct: { ...lost.direct!, with: [{ principal: "p-a", kind: "agent" as const, agentId: "a", here: false }] } };
+		expect(rowChoices(gone, hidden)).toMatchObject({ hidden: true, canHide: true });
+	});
+
 	it("keeps a declined start hidden that was hidden before its row knew of the start (#4391)", () => {
 		const plain = {
 			key: "local\na", waits: false,
