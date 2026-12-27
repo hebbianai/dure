@@ -15,6 +15,7 @@ await runEntryPoint(async () => {
 	const production = await startProductionSharedClaudeSdkHost({
 		capabilityFile: options.capabilityFile,
 		endpoint: options.endpoint,
+		stateDirectory: options.stateDirectory,
 		hostGeneration: options.hostGeneration,
 		retiredIdentities: readRetiredSdkHostIdentities(options.retiredIdentitiesFile),
 		runtimeRoot: options.runtimeRoot,

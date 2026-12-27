@@ -9,8 +9,11 @@ import { once } from "node:events";
 import { spawn as spawnProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { fixtureEndpoint, unixMode, windows } from "../../tests/fixtures/claude-host-test.mjs";
+import { setPrivateMode } from "./program-launch.mjs";
 import { fixtureClaudeExecutableIdentity } from "../../tests/fixtures/claude-executable-identity.mjs";
 import {
+	RELAY_SUPPORTED_SIGNALS,
 	RelayFrameDecoder,
 	RelayFrameKind,
 	encodeRelayFrame,
@@ -48,7 +51,8 @@ async function connectOnceListening(endpoint) {
 			await once(socket, "connect");
 			return socket;
 		} catch (error) {
-			if (error?.code !== "ECONNREFUSED" || Date.now() >= deadline) throw error;
+			const missingPipe = windows && error?.code === "ENOENT";
+			if ((!missingPipe && error?.code !== "ECONNREFUSED") || Date.now() >= deadline) throw error;
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
 	}
@@ -70,8 +74,8 @@ async function waitForProcessAbsence(processId) {
 
 async function withNativeRelay(run, expectedExitCode = 0) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-native-relay-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "relay.sock");
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
 	const capabilityFile = path.join(root, "capability");
 	const launchCapability = `native-capability-${process.pid}-${Date.now()}`;
 	fs.writeFileSync(capabilityFile, launchCapability, { mode: 0o600 });
@@ -98,7 +102,7 @@ async function withNativeRelay(run, expectedExitCode = 0) {
 	});
 	const relayExit = once(relay, "exit");
 	try {
-		await waitForPath(endpoint, "relay_socket");
+		if (!windows) await waitForPath(endpoint, "relay_socket");
 		await run({ endpoint, launchCapability, root });
 		const [code, signal] = await relayExit;
 		assert.equal(code, expectedExitCode, relayStderr);
@@ -139,7 +143,7 @@ function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 	return { abortController, child };
 }
 
-function createEchoServer(observeFrame = () => {}) {
+function createEchoServer(observeFrame = () => {}, exitCode = 0) {
 	return net.createServer((socket) => {
 		const decoder = new RelayFrameDecoder();
 		let relaySequence = 1;
@@ -179,10 +183,11 @@ function createEchoServer(observeFrame = () => {}) {
 					frame.metadata.ackSequence === stdoutSequence
 				) {
 					stdoutSequence = undefined;
-				} else if (frame.kind === RelayFrameKind.stdinEof) {
+				} else if ([RelayFrameKind.stdinEof, RelayFrameKind.signal].includes(frame.kind)) {
+					const stop = frame.kind === RelayFrameKind.signal;
 					socket.write(
 						encodeRelayFrame({
-							kind: RelayFrameKind.stdinEofAck,
+							kind: stop ? RelayFrameKind.signalAck : RelayFrameKind.stdinEofAck,
 							sequence: relaySequence++,
 							identity,
 							metadata: { ackSequence: frame.sequence },
@@ -202,7 +207,7 @@ function createEchoServer(observeFrame = () => {}) {
 							kind: RelayFrameKind.exit,
 							sequence: relaySequence++,
 							identity,
-							metadata: { code: 0, signal: null, stderrTruncated: true },
+							metadata: { code: stop ? 1 : exitCode, signal: null, stderrTruncated: true },
 							payload: Buffer.from("an older relay's stderr tail"),
 						}),
 					);
@@ -212,14 +217,14 @@ function createEchoServer(observeFrame = () => {}) {
 	});
 }
 
-async function withEchoRelay(run, observeFrame) {
+async function withEchoRelay(run, observeFrame, exitCode) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "relay.sock");
-	const server = createEchoServer(observeFrame);
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
+	const server = createEchoServer(observeFrame, exitCode);
 	server.listen(endpoint);
 	await once(server, "listening");
-	fs.chmodSync(endpoint, 0o600);
+	setPrivateMode(endpoint, 0o600);
 	try {
 		await run(endpoint);
 	} finally {
@@ -253,10 +258,16 @@ test("relay codec reassembles fragmented binary frames with authoritative identi
 	assert.deepEqual(frames[0].payload, Buffer.from([0, 1, 2, 255]));
 });
 
+test("a relay endpoint cannot be relative to the host's working directory", () => {
+	assert.throws(() => createClaudeRelaySpawner({
+		endpoint: "relay.sock", identity, launchCapability: "capability-test-0123456789",
+	}), /endpoint_invalid/u);
+});
+
 test("connection waits for a relay endpoint that binds after spawn", { timeout: 5_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "relay.sock");
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
 	const server = createEchoServer();
 	try {
 		// The relay binds its endpoint only after its hmux session boots; the
@@ -279,7 +290,7 @@ test("connection waits for a relay endpoint that binds after spawn", { timeout: 
 		await delay(300);
 		server.listen(endpoint);
 		await once(server, "listening");
-		fs.chmodSync(endpoint, 0o600);
+		setPrivateMode(endpoint, 0o600);
 
 		const output = Promise.race([
 			once(child.stdout, "data"),
@@ -297,14 +308,14 @@ test("connection waits for a relay endpoint that binds after spawn", { timeout: 
 	}
 });
 
-test("connection waits for relay endpoint permission publication", { timeout: 5_000 }, async () => {
+test("connection waits for relay endpoint permission publication", { skip: unixMode, timeout: 5_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-mode-"));
-	fs.chmodSync(root, 0o700);
-	const endpoint = path.join(root, "relay.sock");
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
 	const server = createEchoServer();
 	server.listen(endpoint);
 	await once(server, "listening");
-	fs.chmodSync(endpoint, 0o660);
+	setPrivateMode(endpoint, 0o660);
 	try {
 		const spawn = createClaudeRelaySpawner({
 			endpoint,
@@ -321,7 +332,7 @@ test("connection waits for relay endpoint permission publication", { timeout: 5_
 		});
 		child.on("error", () => {});
 		await delay(100);
-		fs.chmodSync(endpoint, 0o600);
+		setPrivateMode(endpoint, 0o600);
 
 		const output = Promise.race([
 			once(child.stdout, "data"),
@@ -369,6 +380,57 @@ test("virtual SpawnedProcess handshakes and preserves one stdin/stdout byte sequ
 	});
 });
 
+test("only signed Windows exit codes become unsigned process statuses", async () => {
+	for (const [exitPlatform, code, expected] of [
+		["win32", -1073741819, 0xc0000005],
+		["win32", -2147483648, 0x80000000],
+		["win32", -2147483649, null],
+		["win32", -1.5, null],
+		["linux", -1073741819, null],
+		["darwin", -1073741819, null],
+	]) {
+		await withEchoRelay(async (endpoint) => {
+			const spawn = createClaudeRelaySpawner({
+				endpoint, identity, launchCapability: "exit-capability-0123456789",
+			}, { exitPlatform });
+			const child = spawn({
+				command: process.execPath, commandIdentity: nodeExecutableIdentity,
+				args: [], env: {}, signal: new AbortController().signal,
+			});
+			const exited = new Promise((resolve, reject) => {
+				child.once("exit", (status, signal) => resolve([status, signal]));
+				child.once("error", reject);
+			});
+			child.stdin.end();
+			if (expected === null) await assert.rejects(exited, /exit_invalid/u);
+			else assert.deepEqual(await exited, [expected, null]);
+			assert.equal(child.exitCode, expected);
+		}, undefined, code);
+	}
+});
+
+test("a relay stop remains requested when Windows reports only an exit code", { timeout: 5_000 }, async () => {
+	for (const signal of RELAY_SUPPORTED_SIGNALS) {
+		const frames = [];
+		await withEchoRelay(async (endpoint) => {
+			const spawn = createClaudeRelaySpawner({
+				endpoint, identity, launchCapability: "signal-capability-0123456789",
+			});
+			const child = spawn({
+				command: process.execPath, commandIdentity: nodeExecutableIdentity,
+				args: [], env: {}, signal: new AbortController().signal,
+			});
+			const exited = once(child, "exit");
+			assert.equal(child.kill(signal), true);
+			assert.equal(child.kill(signal), false);
+			assert.deepEqual(await exited, [1, null]);
+			assert.equal(child.killed, true);
+		}, (frame) => frames.push(frame));
+		assert.deepEqual(frames.filter((f) => f.kind === RelayFrameKind.signal)
+			.map((f) => f.metadata.signal), [signal]);
+	}
+});
+
 test("a host failure travels on the stop frame sent after it is recorded", { timeout: 2_000 }, async () => {
 	const frames = [];
 	await withEchoRelay(
@@ -410,8 +472,8 @@ test(
 	{ timeout: 2_000 },
 	async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-credit-"));
-		fs.chmodSync(root, 0o700);
-		const endpoint = path.join(root, "relay.sock");
+		setPrivateMode(root, 0o700);
+		const endpoint = fixtureEndpoint(root, "relay.sock");
 		let peer;
 		let relaySequence = 1;
 		let resolveReady;
@@ -457,7 +519,7 @@ test(
 		});
 		server.listen(endpoint);
 		await once(server, "listening");
-		fs.chmodSync(endpoint, 0o600);
+		setPrivateMode(endpoint, 0o600);
 		try {
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
@@ -580,8 +642,8 @@ test(
 			["more bytes before the last are acknowledged", [held, line], /stdout_flow_control_invalid/u],
 		]) {
 			const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-order-"));
-			fs.chmodSync(root, 0o700);
-			const endpoint = path.join(root, "relay.sock");
+			setPrivateMode(root, 0o700);
+			const endpoint = fixtureEndpoint(root, "relay.sock");
 			let peer;
 			const server = net.createServer((socket) => {
 				peer = socket;
@@ -607,7 +669,7 @@ test(
 			});
 			server.listen(endpoint);
 			await once(server, "listening");
-			fs.chmodSync(endpoint, 0o600);
+			setPrivateMode(endpoint, 0o600);
 			try {
 				const spawn = createClaudeRelaySpawner({
 					endpoint,
@@ -652,8 +714,8 @@ test(
 	{ timeout: 2_000 },
 	async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-early-exit-"));
-		fs.chmodSync(root, 0o700);
-		const endpoint = path.join(root, "relay.sock");
+		setPrivateMode(root, 0o700);
+		const endpoint = fixtureEndpoint(root, "relay.sock");
 		let peer;
 		let relaySequence = 1;
 		const server = net.createServer((socket) => {
@@ -692,7 +754,7 @@ test(
 		});
 		server.listen(endpoint);
 		await once(server, "listening");
-		fs.chmodSync(endpoint, 0o600);
+		setPrivateMode(endpoint, 0o600);
 		try {
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
@@ -733,8 +795,8 @@ test(
 	{ timeout: 2_000 },
 	async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-vanish-"));
-		fs.chmodSync(root, 0o700);
-		const endpoint = path.join(root, "relay.sock");
+		setPrivateMode(root, 0o700);
+		const endpoint = fixtureEndpoint(root, "relay.sock");
 		let relaySequence = 1;
 		const server = net.createServer((socket) => {
 			const decoder = new RelayFrameDecoder();
@@ -764,7 +826,7 @@ test(
 		});
 		server.listen(endpoint);
 		await once(server, "listening");
-		fs.chmodSync(endpoint, 0o600);
+		setPrivateMode(endpoint, 0o600);
 		try {
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
@@ -836,6 +898,15 @@ test(
 	},
 );
 
+function assertStopped([code, signal]) {
+	if (windows) {
+		assert.ok(Number.isSafeInteger(code) && code >= 0);
+		assert.equal(signal, null);
+	} else {
+		assert.deepEqual([code, signal], [null, "SIGTERM"]);
+	}
+}
+
 test(
 	"native relay forwards SIGTERM and the SDK forwarded abort exactly once",
 	{ skip: !relayBinary, timeout: 10_000 },
@@ -855,7 +926,7 @@ test(
 				const exited = once(runtime.child, "exit");
 				if (action === "signal") assert.equal(runtime.child.kill("SIGTERM"), true);
 				else runtime.abortController.abort();
-				assert.deepEqual(await exited, [null, "SIGTERM"]);
+				assertStopped(await exited);
 				assert.equal(runtime.child.killed, true);
 				assert.equal(exitCount, 1);
 			});
@@ -941,7 +1012,8 @@ test(
 				runtime.child.recordHostFailure("sdk_stream_failed:result_without_turn");
 				if (action === "input") runtime.child.stdin.end();
 				else runtime.abortController.abort();
-				assert.deepEqual(await exited, action === "input" ? [0, null] : [null, "SIGTERM"]);
+				if (action === "input") assert.deepEqual(await exited, [0, null]);
+				else assertStopped(await exited);
 			}, 76);
 			assert.match(relayStderr, /on a host failure: sdk_stream_failed:result_without_turn/u);
 		}

@@ -116,6 +116,7 @@ const options = sharedSdkHostProcessArguments(process.argv.slice(2));
 const sdk = await loadPinnedClaudeSdk();
 const server = await startSharedClaudeSdkHostServer({
 	capabilityFile: options.capabilityFile,
+	stateDirectory: options.stateDirectory,
 	createQuery: queryFactory(),
 	endpoint: options.endpoint,
 	hostGeneration: options.hostGeneration,

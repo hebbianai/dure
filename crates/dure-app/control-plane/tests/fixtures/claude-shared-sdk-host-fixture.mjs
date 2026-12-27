@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 
+import path from "node:path";
+import { startProductionSharedClaudeSdkHost } from "../../provider-drivers/claude/shared-sdk-host-production.mjs";
 import { createClaudeRelaySpawner } from "../../provider-drivers/claude/relay-spawned-process.mjs";
 import { loadPinnedClaudeSdk } from "../../provider-drivers/claude/sdk-runtime.mjs";
 import { fixtureClaudeExecutableIdentity } from "./claude-executable-identity.mjs";
@@ -115,11 +117,20 @@ function relayQueryFactory() {
 
 const options = sharedSdkHostProcessArguments(process.argv.slice(2));
 const sdk = await loadPinnedClaudeSdk();
-const server = await startSharedClaudeSdkHostServer({
-	capabilityFile: options.capabilityFile,
-	createQuery: relayQueryFactory(),
-	endpoint: options.endpoint,
-	hostGeneration: options.hostGeneration,
+const configuration = {
+	...options,
 	retiredIdentities: readRetiredSdkHostIdentities(options.retiredIdentitiesFile),
-});
+};
+// The Windows test installs Node itself as claude.exe. Keep its attested
+// command and identity and pass the fixture script as Node's first argument.
+const server = process.platform === "win32" && options.runtimeRoot
+	? (await startProductionSharedClaudeSdkHost({
+			...configuration,
+			createRelaySpawner(binding) {
+				const spawn = createClaudeRelaySpawner(binding);
+				const script = path.join(import.meta.dirname, "fake-claude-agent-sdk-cli.mjs");
+				return (launch) => spawn({ ...launch, args: [script, ...launch.args] });
+			},
+		})).server
+	: await startSharedClaudeSdkHostServer({ ...configuration, createQuery: relayQueryFactory() });
 await serveSharedSdkHostProcess({ fixture: true, options, sdk, server });

@@ -6,14 +6,14 @@ import {
 	claudeRuntimeFolder,
 	installClaudeRuntimeArtifact,
 	resolveClaudeRuntimeArtifact,
+	safeRemoveStaging,
 } from "./claude-runtime-artifact.mjs";
-import { spawn } from "./program-launch.mjs";
+import { ownedDirectory, setPrivateMode, spawn } from "./program-launch.mjs";
 
 /** A download ends when nothing has arrived for this long, or after the limit: a
  * slow line gets the program too, as the first Claude chat waits for it. */
 const STALLED_MS = 60 * 1_000;
 const DOWNLOAD_LIMIT_MS = 30 * 60 * 1_000;
-const TAR = "/usr/bin/tar";
 const REGISTRY = "registry.npmjs.org";
 const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
 /** What checking the program before it is installed may write beside it. */
@@ -82,6 +82,23 @@ function noRoom(room, cause) {
 	});
 }
 
+function tarUnavailable(cause) {
+	return provisionError("tar_unavailable", {
+		cause,
+		detail: "Claude's chat runtime needs Windows tar.exe in %SystemRoot%\\System32. Check SystemRoot and that tar.exe is installed there.",
+	});
+}
+
+export function tarProgram(platform = process.platform, systemRoot = process.env.SystemRoot) {
+	if (platform !== "win32") return "/usr/bin/tar";
+	if (typeof systemRoot !== "string" ||
+		!/^[A-Za-z]:\\[^<>:"/|?*\u0000-\u001f]+$/u.test(systemRoot) ||
+		path.win32.normalize(systemRoot) !== systemRoot) {
+		throw tarUnavailable();
+	}
+	return path.win32.join(systemRoot, "System32", "tar.exe");
+}
+
 function tarballUrl(packageName, sdkVersion) {
 	const packageLeaf = packageName.slice(packageName.lastIndexOf("/") + 1);
 	return `https://${REGISTRY}/${packageName}/-/${packageLeaf}-${sdkVersion}.tgz`;
@@ -121,7 +138,7 @@ async function unpackExecutable({
 	maximumBytes,
 	stopped,
 	target,
-}) {
+}, { platform = process.platform, spawnTar = spawn, systemRoot }) {
 	let failure;
 	/** `chunks` while they are at most `limit` bytes. The first failure is why the
 	 * whole failed: what the pipes say after it only follows. */
@@ -139,7 +156,7 @@ async function unpackExecutable({
 			throw cause;
 		}
 	}
-	const child = spawn(TAR, ["-xzOf", "-", entry], {
+	const child = spawnTar(tarProgram(platform, systemRoot), ["-xzOf", "-", entry], {
 		shell: false,
 		stdio: ["pipe", "pipe", "ignore"],
 	});
@@ -166,6 +183,9 @@ async function unpackExecutable({
 	writing.catch(() => child.kill());
 	const [written, exit] = await Promise.allSettled([writing, exited]);
 	stopped.removeEventListener("abort", end);
+	if (platform === "win32" && exit.reason?.code === "ENOENT") {
+		throw tarUnavailable(exit.reason);
+	}
 	const full = within(written.reason, isFull);
 	if (full ?? failure) throw full ?? failure;
 	// tar's exit and the program's size and digest decide.
@@ -175,7 +195,7 @@ async function unpackExecutable({
 	if (fs.statSync(target).size !== executableSize) {
 		throw provisionError("source_size_mismatch");
 	}
-	fs.chmodSync(target, 0o500);
+	setPrivateMode(target, 0o500);
 }
 
 /** Whether process `pid` still runs, or may. */
@@ -206,9 +226,9 @@ function removeLeftovers(runtimeRoot) {
 		const leftover = path.join(runtimeRoot, name);
 		try {
 			const stat = fs.lstatSync(leftover);
-			if (!stat.isDirectory() || stat.uid !== process.geteuid?.()) continue;
+			if (!ownedDirectory(stat)) continue;
 			if (stat.mtimeMs >= before || mayRun(Number(owner))) continue;
-			fs.rmSync(leftover, { force: true, recursive: true });
+			safeRemoveStaging(leftover);
 		} catch {
 			// It stays, and the next download tries again.
 		}
@@ -265,12 +285,15 @@ async function provisionedArtifact(tuple, runtimeSource, dependencies) {
 	const arrived = watchArrivals(stop, dependencies.stalledMs ?? STALLED_MS);
 	let staging;
 	const discard = () => {
-		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
+		if (staging !== undefined) safeRemoveStaging(staging);
 	};
 	try {
 		staging = fs.mkdtempSync(path.join(runtimeRoot, stagingPrefix()));
-		fs.chmodSync(staging, 0o700);
-		const sourceExecutable = path.join(staging, "claude-source");
+		setPrivateMode(staging, 0o700);
+		const sourceExecutable = path.join(
+			staging,
+			process.platform === "win32" ? "claude-source.exe" : "claude-source",
+		);
 		await unpackExecutable({
 			archive: await requestArchive(
 				tarballUrl(runtimeSource.packageName, sdkVersion),
@@ -283,13 +306,13 @@ async function provisionedArtifact(tuple, runtimeSource, dependencies) {
 			maximumBytes: runtimeSource.executableSize + 1024 * 1024,
 			stopped,
 			target: sourceExecutable,
-		});
+		}, dependencies);
 		return await installClaudeRuntimeArtifact({
 			...tuple,
 			moveSource: true,
 			sourceExecutable,
 			sourceSha256: runtimeSource.executableSha256,
-		});
+		}, dependencies);
 	} catch (error) {
 		if (!within(error, isFull)) throw error;
 		// What this attempt wrote isn't what keeps the home full.

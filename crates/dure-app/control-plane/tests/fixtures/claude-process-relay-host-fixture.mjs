@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { privateDirectory, privateFile } from "../../provider-drivers/claude/program-launch.mjs";
 import { createClaudeRelaySpawner } from "../../provider-drivers/claude/relay-spawned-process.mjs";
 import { fixtureClaudeExecutableIdentity } from "./claude-executable-identity.mjs";
 
@@ -33,20 +34,12 @@ function fixtureArguments(arguments_) {
 	}
 	const stateDirectory = path.resolve(values.get("--state-dir"));
 	const stateMetadata = fs.lstatSync(stateDirectory);
-	if (
-		!stateMetadata.isDirectory() ||
-		stateMetadata.isSymbolicLink() ||
-		stateMetadata.mode & 0o077
-	) {
+	if (!privateDirectory(stateMetadata)) {
 		throw new Error("claude_process_relay_host_fixture_unsafe_state_directory");
 	}
 	const capabilityFile = path.resolve(values.get("--capability-file"));
 	const capabilityMetadata = fs.lstatSync(capabilityFile);
-	if (
-		!capabilityMetadata.isFile() ||
-		capabilityMetadata.isSymbolicLink() ||
-		capabilityMetadata.mode & 0o077
-	) {
+	if (!privateFile(capabilityMetadata, { max: 256 })) {
 		throw new Error("claude_process_relay_host_fixture_unsafe_capability_file");
 	}
 	const launchCapability = fs.readFileSync(capabilityFile, "utf8");
@@ -59,7 +52,7 @@ function fixtureArguments(arguments_) {
 	}
 	fs.rmSync(capabilityFile);
 	return {
-		endpoint: path.resolve(values.get("--endpoint")),
+		endpoint: values.get("--endpoint"),
 		identity: {
 			runtimeGeneration: values.get("--runtime-generation"),
 			queryEpoch: values.get("--query-epoch"),

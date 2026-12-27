@@ -1,11 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomBytes } from "node:crypto";
 
-import { spawnSync } from "./program-launch.mjs";
+import {
+	absoluteProgramPath,
+	ownedDirectory,
+	privateDirectory,
+	privateFile,
+	safeExecutable,
+	sameOpenFile,
+	setPrivateMode,
+	spawnSync,
+} from "./program-launch.mjs";
 
 const ARTIFACT_SCHEMA = "dure-claude-runtime-artifact/v1";
-const EXECUTABLE_FILE = "claude";
+const executableFile = (target) => target.startsWith("win32-") ? "claude.exe" : "claude";
 const MANIFEST_FILE = "manifest.json";
 const MAX_EXECUTABLE_BYTES = 512n * 1024n * 1024n;
 const MAX_MANIFEST_BYTES = 16n * 1024n;
@@ -31,7 +41,7 @@ function exactVersion(value, reason) {
 function exactTarget(value) {
 	if (
 		typeof value !== "string" ||
-		!/^(?:darwin-(?:arm64|x64)|linux-(?:arm64|x64)-(?:gnu|musl))$/u.test(value)
+		!/^(?:(?:darwin|win32)-(?:arm64|x64)|linux-(?:arm64|x64)-(?:gnu|musl))$/u.test(value)
 	) {
 		throw runtimeError("target_invalid");
 	}
@@ -39,19 +49,11 @@ function exactTarget(value) {
 }
 
 function absolutePath(value, reason) {
-	if (
-		typeof value !== "string" ||
-		value.includes("\0") ||
-		!path.isAbsolute(value) ||
-		path.normalize(value) !== value
-	) {
-		throw runtimeError(reason);
-	}
+	if (!absoluteProgramPath(value) || value.includes("\0")) throw runtimeError(reason);
+	// Windows accepts both separators. Preserve the check for non-canonical paths.
+	if (process.platform === "win32") value = value.replaceAll("/", "\\");
+	if (path.normalize(value) !== value) throw runtimeError(reason);
 	return value;
-}
-
-function currentUserId() {
-	return typeof process.geteuid === "function" ? process.geteuid() : null;
 }
 
 function ownerDirectory(target, reason, missingReason = reason) {
@@ -62,13 +64,7 @@ function ownerDirectory(target, reason, missingReason = reason) {
 		if (error?.code === "ENOENT") throw runtimeError(missingReason);
 		throw runtimeError(reason);
 	}
-	const userId = currentUserId();
-	if (
-		!metadata.isDirectory() ||
-		metadata.isSymbolicLink() ||
-		(userId !== null && metadata.uid !== BigInt(userId)) ||
-		(metadata.mode & 0o077n) !== 0n
-	) {
+	if (!privateDirectory(metadata)) {
 		throw runtimeError(reason);
 	}
 	return target;
@@ -107,7 +103,7 @@ function tuplePaths({ claudeCodeVersion, runtimeRoot, sdkVersion, target }) {
 	const versionDirectory = path.join(sdkDirectory, `cli-${claudeCodeVersion}`);
 	const tupleDirectory = path.join(versionDirectory, target);
 	return Object.freeze({
-		executablePath: path.join(tupleDirectory, EXECUTABLE_FILE),
+		executablePath: path.join(tupleDirectory, executableFile(target)),
 		manifestPath: path.join(tupleDirectory, MANIFEST_FILE),
 		runtimeRoot,
 		sdkDirectory,
@@ -117,17 +113,7 @@ function tuplePaths({ claudeCodeVersion, runtimeRoot, sdkVersion, target }) {
 }
 
 function executableMetadata(metadata, { managed, reason }) {
-	const userId = currentUserId();
-	if (
-		!metadata.isFile() ||
-		metadata.isSymbolicLink() ||
-		metadata.size < 1n ||
-		metadata.size > MAX_EXECUTABLE_BYTES ||
-		(metadata.mode & 0o111n) === 0n ||
-		(metadata.mode & 0o022n) !== 0n ||
-		(userId !== null && metadata.uid !== 0n && metadata.uid !== BigInt(userId)) ||
-		(managed && (metadata.uid !== BigInt(userId) || metadata.nlink !== 1n))
-	) {
+	if (!safeExecutable(metadata, { managed, max: MAX_EXECUTABLE_BYTES })) {
 		throw runtimeError(reason);
 	}
 	return metadata;
@@ -159,21 +145,13 @@ function sameFileIdentity(left, right) {
 	].every((key) => left[key] === right[key]);
 }
 
-function sameOpenFile(left, right) {
-	return (
-		left.dev === right.dev &&
-		left.ino === right.ino &&
-		left.size === right.size &&
-		left.mtimeNs === right.mtimeNs &&
-		left.mode === right.mode &&
-		left.uid === right.uid &&
-		left.nlink === right.nlink
-	);
-}
-
 async function hashExecutable(target, { managed, reason }) {
 	let handle;
 	try {
+		// Windows has no O_NOFOLLOW. Check the name before opening and again after hashing.
+		if (process.platform === "win32") {
+			executableMetadata(fs.lstatSync(target, { bigint: true }), { managed, reason });
+		}
 		handle = await fs.promises.open(
 			target,
 			fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
@@ -194,10 +172,14 @@ async function hashExecutable(target, { managed, reason }) {
 			managed,
 			reason,
 		});
-		if (!sameOpenFile(before, after) || !sameOpenFile(after, linked)) {
+		if (
+			!sameOpenFile(before, after) ||
+			!sameOpenFile(after, linked) ||
+			after.ctimeNs !== linked.ctimeNs
+		) {
 			throw runtimeError(reason);
 		}
-		return fileIdentity(after, `sha256:${digest.digest("hex")}`);
+		return fileIdentity(linked, `sha256:${digest.digest("hex")}`);
 	} catch (error) {
 		if (error?.code === "DURE_CLAUDE_RUNTIME_CONTRACT") throw error;
 		throw runtimeError(reason);
@@ -208,28 +190,23 @@ async function hashExecutable(target, { managed, reason }) {
 
 async function readManifest(target) {
 	let handle;
+	const limits = { min: 1, max: MAX_MANIFEST_BYTES, single: true };
 	try {
+		if (process.platform === "win32" && !privateFile(fs.lstatSync(target, { bigint: true }), limits)) {
+			throw runtimeError("manifest_unsafe");
+		}
 		handle = await fs.promises.open(
 			target,
 			fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
 		);
 		const before = await handle.stat({ bigint: true });
-		const userId = currentUserId();
-		if (
-			!before.isFile() ||
-			before.isSymbolicLink() ||
-			before.size < 1n ||
-			before.size > MAX_MANIFEST_BYTES ||
-			before.nlink !== 1n ||
-			(userId !== null && before.uid !== BigInt(userId)) ||
-			(before.mode & 0o077n) !== 0n
-		) {
+		if (!privateFile(before, limits)) {
 			throw runtimeError("manifest_unsafe");
 		}
 		const source = await handle.readFile({ encoding: "utf8" });
 		const after = await handle.stat({ bigint: true });
 		const linked = fs.lstatSync(target, { bigint: true });
-		if (!sameOpenFile(before, after) || !sameOpenFile(after, linked)) {
+		if (linked.isSymbolicLink() || !sameOpenFile(before, after) || !sameOpenFile(after, linked)) {
 			throw runtimeError("manifest_replaced");
 		}
 		let manifest;
@@ -274,7 +251,7 @@ async function loadDescriptor(configuration) {
 		manifest.sdkVersion !== configuration.sdkVersion ||
 		manifest.claudeCodeVersion !== configuration.claudeCodeVersion ||
 		manifest.target !== configuration.target ||
-		manifest.executable !== EXECUTABLE_FILE ||
+		manifest.executable !== executableFile(configuration.target) ||
 		typeof manifest.executableSha256 !== "string" ||
 		!DIGEST_PATTERN.test(manifest.executableSha256)
 	) {
@@ -311,26 +288,44 @@ function capability(descriptor) {
 	return value;
 }
 
-function safeRemoveStaging(target) {
-	let metadata;
+// A scanner can still have the new executable open. Cleanup is best effort
+// and must never replace the outcome of verification, install or download.
+export function safeRemoveStaging(target) {
 	try {
-		metadata = fs.lstatSync(target, { bigint: true });
-	} catch (error) {
-		if (error?.code === "ENOENT") return;
-		throw runtimeError("staging_cleanup_failed");
+		if (!ownedDirectory(fs.lstatSync(target, { bigint: true }))) return;
+		fs.rmSync(target, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
+	} catch {
+		// The folder may already be gone or still in use.
 	}
-	const userId = currentUserId();
-	if (
-		!metadata.isDirectory() ||
-		metadata.isSymbolicLink() ||
-		(userId !== null && metadata.uid !== BigInt(userId))
-	) {
-		throw runtimeError("staging_cleanup_unsafe");
+}
+
+async function renameRuntimePath(from, to, { platform, publish = false }) {
+	for (let retries = 0; ; retries += 1) {
+		try {
+			fs.renameSync(from, to);
+			return;
+		} catch (error) {
+			if (publish && ["EEXIST", "ENOTEMPTY"].includes(error?.code)) return;
+			if (platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(error?.code)) {
+				throw error;
+			}
+			// Windows also reports a competing install as a sharing violation.
+			// Leave its tuple in place for the normal verification below.
+			let raced = fs.existsSync(to);
+			if (!raced && retries < 30) {
+				await delay(100);
+				raced = fs.existsSync(to);
+				if (!raced) continue;
+			}
+			if (publish && raced) return;
+			throw error;
+		}
 	}
-	fs.rmSync(target, { recursive: true });
 }
 
 function syncDirectory(target) {
+	// Node can't open a directory for fsync on Windows.
+	if (process.platform === "win32") return;
 	const descriptor = fs.openSync(target, fs.constants.O_RDONLY);
 	try {
 		fs.fsyncSync(descriptor);
@@ -339,7 +334,7 @@ function syncDirectory(target) {
 	}
 }
 
-function exactVersionOutput(source, claudeCodeVersion, runtimeRoot) {
+function exactVersionOutput(source, claudeCodeVersion, runtimeRoot, runVersion) {
 	const verificationRoot = path.join(
 		runtimeRoot,
 		`.verify-${process.pid}-${randomBytes(8).toString("hex")}`,
@@ -347,6 +342,14 @@ function exactVersionOutput(source, claudeCodeVersion, runtimeRoot) {
 	ensureOwnerDirectory(verificationRoot, "verification_directory_unsafe");
 	try {
 		const environment = {
+			...(process.platform === "win32" && {
+				SystemRoot: process.env.SystemRoot,
+				USERPROFILE: verificationRoot,
+				APPDATA: path.join(verificationRoot, "Roaming"),
+				LOCALAPPDATA: path.join(verificationRoot, "Local"),
+				TEMP: verificationRoot,
+				TMP: verificationRoot,
+			}),
 			CLAUDE_CONFIG_DIR: path.join(verificationRoot, "config"),
 			DISABLE_AUTOUPDATER: "1",
 			HOME: verificationRoot,
@@ -355,7 +358,7 @@ function exactVersionOutput(source, claudeCodeVersion, runtimeRoot) {
 			XDG_CONFIG_HOME: path.join(verificationRoot, "xdg-config"),
 			XDG_DATA_HOME: path.join(verificationRoot, "data"),
 		};
-		const result = spawnSync(source, ["--version"], {
+		const result = runVersion(source, ["--version"], {
 			cwd: verificationRoot,
 			encoding: "utf8",
 			env: environment,
@@ -378,8 +381,8 @@ function exactVersionOutput(source, claudeCodeVersion, runtimeRoot) {
 }
 
 export function claudeRuntimeTarget({ architecture = process.arch, platform = process.platform } = {}) {
-	if (platform === "darwin" && ["arm64", "x64"].includes(architecture)) {
-		return `darwin-${architecture}`;
+	if (["darwin", "win32"].includes(platform) && ["arm64", "x64"].includes(architecture)) {
+		return `${platform}-${architecture}`;
 	}
 	if (platform === "linux" && ["arm64", "x64"].includes(architecture)) {
 		const usesGlibc = Boolean(process.report?.getReport?.()?.header?.glibcVersionRuntime);
@@ -461,7 +464,10 @@ export function hasClaudeRuntimeArtifact(runtimeRoot) {
 /** Installs `sourceExecutable` for its version tuple. With `moveSource`, a file
  * of this account's on the runtime root's own file system is moved into place,
  * so a second copy never takes room; otherwise the source stays as it is. */
-export async function installClaudeRuntimeArtifact(configuration) {
+export async function installClaudeRuntimeArtifact(
+	configuration,
+	{ platform = process.platform, runVersion = spawnSync } = {},
+) {
 	const configurationKeys = [
 		"claudeCodeVersion",
 		"runtimeRoot",
@@ -492,7 +498,7 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	const sourcePath = absolutePath(configuration.sourceExecutable, "source_invalid");
 	let source;
 	try {
-		source = fs.realpathSync(sourcePath);
+		source = process.platform === "win32" ? sourcePath : fs.realpathSync(sourcePath);
 	} catch {
 		throw runtimeError("source_invalid");
 	}
@@ -510,7 +516,7 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	) {
 		throw runtimeError("source_digest_mismatch");
 	}
-	exactVersionOutput(source, normalized.claudeCodeVersion, paths.runtimeRoot);
+	exactVersionOutput(source, normalized.claudeCodeVersion, paths.runtimeRoot, runVersion);
 	const sourceAfter = await hashExecutable(source, {
 		managed: false,
 		reason: "source_replaced",
@@ -532,10 +538,14 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	);
 	ensureOwnerDirectory(staging, "staging_directory_unsafe");
 	try {
-		const stagedExecutable = path.join(staging, EXECUTABLE_FILE);
-		if (configuration.moveSource === true) fs.renameSync(source, stagedExecutable);
-		else fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
-		fs.chmodSync(stagedExecutable, 0o500);
+		const executable = executableFile(normalized.target);
+		const stagedExecutable = path.join(staging, executable);
+		if (configuration.moveSource === true) {
+			await renameRuntimePath(source, stagedExecutable, { platform });
+		} else {
+			fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
+		}
+		setPrivateMode(stagedExecutable, 0o500);
 		const stagedIdentity = await hashExecutable(stagedExecutable, {
 			managed: true,
 			reason: "staged_executable_unsafe",
@@ -545,7 +555,7 @@ export async function installClaudeRuntimeArtifact(configuration) {
 		}
 		const manifest = {
 			claudeCodeVersion: normalized.claudeCodeVersion,
-			executable: EXECUTABLE_FILE,
+			executable,
 			executableSha256: stagedIdentity.sha256,
 			schema: ARTIFACT_SCHEMA,
 			sdkVersion: normalized.sdkVersion,
@@ -555,19 +565,10 @@ export async function installClaudeRuntimeArtifact(configuration) {
 		fs.writeFileSync(stagedManifest, `${JSON.stringify(manifest)}\n`, {
 			flag: "wx",
 			mode: 0o600,
+			flush: true,
 		});
-		const manifestDescriptor = fs.openSync(stagedManifest, fs.constants.O_RDONLY);
-		try {
-			fs.fsyncSync(manifestDescriptor);
-		} finally {
-			fs.closeSync(manifestDescriptor);
-		}
 		syncDirectory(staging);
-		try {
-			fs.renameSync(staging, paths.tupleDirectory);
-		} catch (error) {
-			if (!["EEXIST", "ENOTEMPTY"].includes(error?.code)) throw error;
-		}
+		await renameRuntimePath(staging, paths.tupleDirectory, { platform, publish: true });
 		syncDirectory(paths.versionDirectory);
 	} catch (error) {
 		if (error?.code === "DURE_CLAUDE_RUNTIME_CONTRACT") throw error;
