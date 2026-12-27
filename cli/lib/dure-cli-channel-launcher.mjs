@@ -62,6 +62,9 @@ function walkArtifact(root, visit, { metadataOnly = false } = {}) {
     const stat = lstatSync(pathname, { bigint: metadataOnly });
     const name = relative(root, pathname).replaceAll("\\", "/");
     if (name === "install.json") return;
+    // The detached signature is added after staging, like install.json itself.
+    // Only the backend uses it, and only after verifying the release signature.
+    if (name === "install.json.sig" && stat.isFile() && !executableBits(Number(stat.mode))) return;
     if (stat.isSymbolicLink()) {
       visit({ name, kind: "link", target: readlinkSync(pathname), stat });
       return;

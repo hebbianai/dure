@@ -733,7 +733,8 @@ async fn a_value_given_after_an_update_reaches_the_agent_without_a_terminal_rest
     let served = test_support::answering(&socket, stopping);
 
     let replaced = test_support::served_here(root.path(), &socket);
-    let proven = handover::prove(&socket, &replaced, &std::env::current_exe().unwrap()).await;
+    let proven =
+        test_support::prove_here(&socket, &replaced, &std::env::current_exe().unwrap()).await;
     let (answer, from_proven) = handover::exchange(&socket, "{}\n", proven.as_ref(), 128 * 1024)
         .await
         .unwrap();

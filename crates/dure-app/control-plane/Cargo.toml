@@ -89,3 +89,6 @@ sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-toki
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 mach2 = "0.7"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+minisign-verify = "0.3.0"

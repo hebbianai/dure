@@ -647,7 +647,14 @@ How the packages are made:
    action checks each archive's digest, and signing refuses anything but this
    version's four packages and two backend payloads as regular nonempty files
    (a source from before the payloads builds the four packages alone).
-   It signs them with the existing
+   Before signing each standalone backend archive, it checks the backend
+   against the SHA-256 digest in `versions/<build>/install.json`, signs that
+   manifest and appends `install.json.sig` beside it. The installer keeps both.
+   During handover, the new backend checks the signature with its built-in
+   updater key and hashes the running backend. Without a matching signed
+   manifest, it takes no agent Hosts from that backend. This includes source
+   builds and the CLI bundled with the Linux desktop packages.
+   It signs the manifest and the packages with the existing
    `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
    through the pinned Tauri CLI, checks every signature against the tag's
    updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`

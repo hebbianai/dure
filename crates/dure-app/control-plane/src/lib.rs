@@ -1531,9 +1531,7 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
             "executable identities must not exceed 256 MiB",
         ));
     }
-    let mut file = File::open(&path)?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
+    let sha256 = executable_digest(File::open(&path)?)?;
     let state = FileState::of(&entry);
     Ok(ExecutableIdentity {
         path,
@@ -1541,8 +1539,18 @@ fn resolve_executable_identity(executable: &Path) -> Result<ExecutableIdentity, 
         inode: state.inode.to_string(),
         size: state.size.to_string(),
         modified: modified(&state),
-        sha256: format!("{:x}", hasher.finalize()),
+        sha256,
     })
+}
+
+fn executable_digest(file: File) -> io::Result<String> {
+    use std::io::Read as _;
+    let mut hasher = Sha256::new();
+    let size = io::copy(&mut file.take(MAX_LOCAL_EXECUTABLE_BYTES + 1), &mut hasher)?;
+    if size > MAX_LOCAL_EXECUTABLE_BYTES {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn resolve_control_plane_executable_identity(

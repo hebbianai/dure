@@ -557,6 +557,63 @@ function tauriSign(root, file) {
   });
 }
 
+function gzipToFile(args, destination, options) {
+  const fd = fs.openSync(destination, "wx");
+  try {
+    execFileSync("gzip", args, { ...options, stdio: ["ignore", fd, "pipe"] });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Read only the two entries needed for handover. Never unpack or run the
+// downloaded payload on the signing host.
+function backendManifest(tar, version, options) {
+  const entries = execFileSync("tar", ["-tf", tar], {
+    ...options, encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
+  }).split("\n");
+  const prefix = `${LINUX_BACKEND_PAYLOAD_ROOT}/versions/`;
+  const manifests = entries.filter((name) =>
+    name.startsWith(prefix) && name.endsWith("/install.json") && name.split("/").length === 4);
+  const [entry] = manifests;
+  const build = entry?.split("/")[2];
+  if (manifests.length !== 1 || !build.startsWith(`${version}+`) ||
+      !/^[0-9.]+\+[a-f0-9]{16}$/.test(build) || entries.includes(`${entry}.sig`)) {
+    throw new Error("expected one unsigned backend install.json for this release");
+  }
+  const read = (name, maxBuffer) => execFileSync("tar", ["-xOf", tar, name], { ...options, maxBuffer });
+  const bytes = read(entry, 64 * 1024);
+  const manifest = JSON.parse(bytes);
+  const program = `${prefix}${build}/bin/dure-control-plane`;
+  if (manifest.schemaVersion !== 3 || manifest.buildId !== build ||
+      manifest.controlPlaneCommand !== "dure-control-plane" ||
+      entries.filter((name) => name === program).length !== 1 ||
+      manifest.bundle?.controlPlane?.digest !== createHash("sha256").update(read(program, 256 * 1024 * 1024)).digest("hex")) {
+    throw new Error("the backend payload does not match its install.json");
+  }
+  return { entry, bytes };
+}
+
+function signBackendManifest(source, destination, version, signAndCheck) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "dure-sign-backend-"));
+  // Only the pinned signer needs the signing environment.
+  const options = { cwd: scratch, env: { PATH: process.env.PATH, COPYFILE_DISABLE: "1" } };
+  try {
+    const tar = path.join(scratch, "payload.tar");
+    gzipToFile(["-dc", path.resolve(source)], tar, options);
+    const { entry, bytes } = backendManifest(tar, version, options);
+    const file = path.join(scratch, entry);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, bytes);
+    signAndCheck(file);
+    fs.chmodSync(`${file}.sig`, 0o644);
+    execFileSync("tar", ["-rf", tar, `${entry}.sig`], options);
+    gzipToFile(["-nc", tar], destination, options);
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 export function signLinuxPackages({ root = process.cwd(), input, output, sign = tauriSign }) {
   const config = readConfig(root);
   const tag = `v${config.version}`;
@@ -570,13 +627,24 @@ export function signLinuxPackages({ root = process.cwd(), input, output, sign = 
   }
   // Every download is checked before the updater key signs any of them.
   for (const name of expected) requirePackageFile(path.join(input, name));
-  fs.mkdirSync(output);
-  for (const entry of packages) {
-    const file = path.join(output, entry.name);
-    fs.copyFileSync(path.join(input, entry.name), file, fs.constants.COPYFILE_EXCL);
+  const signAndCheck = (file) => {
     sign(root, file);
     const signature = fs.readFileSync(`${file}.sig`, "utf8").trim();
     verifyUpdaterSignature(file, config.plugins.updater.pubkey, signature);
+  };
+  // The workflow can sign an older tag whose launcher counts an extra file
+  // in its immutable digest. Only add the signature to a source that reads it.
+  const signedHandover = fs.existsSync(path.join(root, "crates/dure-app/control-plane/src/replacement/handover/linux_release.rs"));
+  fs.mkdirSync(output);
+  for (const entry of packages) {
+    const file = path.join(output, entry.name);
+    const source = path.join(input, entry.name);
+    if (entry.format === "backend" && signedHandover) {
+      signBackendManifest(source, file, config.version, signAndCheck);
+    } else {
+      fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL);
+    }
+    signAndCheck(file);
   }
   const written = fs.readdirSync(output).sort();
   if (JSON.stringify(written) !== JSON.stringify(linuxReleaseAssetNames(tag, { backend }))) {
