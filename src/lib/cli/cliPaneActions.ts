@@ -158,7 +158,7 @@ export async function dispatchCliPaneActionRequest(
 	const rests = snapshot.status === "detached";
 	if (action === "pane.state") {
 		if (!opened && !(await dependencies.claim(reqId))) return true;
-		// Reading a Space it just opened starts none of its terminals.
+		// Whether the terminals of a Space it just opened attach is the deck's call.
 		if (rests && !opened) await wakePane(paneId, WAKE_TIMEOUT_MS[action], dependencies);
 		const { readCliPaneDiagnostics } = await import("./cliPaneDiagnostics");
 		const current = paneActionSnapshot(paneId);

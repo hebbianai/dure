@@ -118,7 +118,6 @@ describe("dispatchCliPaneActionRequest", () => {
 		expect(deps.claim).toHaveBeenCalledOnce();
 		// A popout Space stays with its own window.
 		expect(resolvePaneById).toHaveBeenLastCalledWith("term:cold", thisWindowShows);
-		// Reading a Space it opened starts none of its terminals.
 		expect(wakePaneSpace).not.toHaveBeenCalled();
 		expect(deps.complete.mock.calls[0]?.[1]).toMatchObject({ ok: true, pane: { paneId: "term:cold" } });
 		expect(reconnect).toHaveBeenCalledTimes(action === "pane.act" ? 1 : 0);

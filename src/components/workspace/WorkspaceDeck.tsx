@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Workspace } from "@/components/workspace/Workspace";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import {
+  DesktopMountRequests,
   neighborDesktopIds,
   onDesktopPrewarmHint,
   onDesktopPrewarmRequest,
@@ -65,7 +66,7 @@ function reconcileDesktopTiers(
   activeSpaceId: string | undefined,
   hardwareProfile: WorkspaceHardwareProfile,
   protectedRetainId?: string,
-  requestedId?: string,
+  requestedIds: readonly string[] = [],
   warmCandidates: readonly string[] = [],
   retainCandidates: readonly string[] = [],
   protectedWarmCandidates: readonly string[] = [],
@@ -165,7 +166,7 @@ function reconcileDesktopTiers(
     valid: spaces.map((desktop) => desktop.id),
     active: activeSpaceId,
     protectedRetainId,
-    requestedId,
+    requestedIds,
     // Speculative neighbors are useful only in spare capacity. Measured visit
     // frequency comes last because candidates are ordered low→high priority:
     // an idle/neighbor hint must not park the renderer for the desktop the
@@ -227,7 +228,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   const previousActiveRef = useRef<string | undefined>(undefined);
   const visitedDesktopIdsRef = useRef(new Set<string>());
   const protectedRetainRef = useRef<string | undefined>(undefined);
-  const requestedRef = useRef<string | undefined>(undefined);
+  const requestsRef = useRef(new DesktopMountRequests());
 
   useEffect(() => {
     let cancelled = false;
@@ -292,7 +293,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
         activeSpaceId,
         hardwareProfile,
         protectedRetainRef.current,
-        requestedRef.current,
+        requestsRef.current.ids(),
       );
       return sameTiers(next, current) ? current : next;
     });
@@ -320,7 +321,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
             activeIdRef.current,
             hardwareProfileRef.current,
             protectedRetainRef.current,
-            requestedRef.current,
+            requestsRef.current.ids(),
             warm,
             retain,
             protectedWarm,
@@ -415,7 +416,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
   useEffect(
     () =>
       onDesktopPrewarmRequest((desktopId) => {
-        requestedRef.current = desktopId;
+        requestsRef.current.add(desktopId);
         setTiers((current) => {
           if (current.mounted.includes(desktopId)) return current;
           const reconcile = (candidates: readonly string[]) =>
@@ -425,7 +426,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
               activeIdRef.current,
               hardwareProfileRef.current,
               protectedRetainRef.current,
-              desktopId,
+              requestsRef.current.ids(),
               candidates,
               candidates,
             );
@@ -458,7 +459,7 @@ function useDesktopTiers(spaces: Space[], activeSpaceId: string | undefined) {
       activeSpaceId,
       hardwareProfile,
       protectedRetainRef.current,
-      requestedRef.current,
+      requestsRef.current.ids(),
     );
   }
   return tiers;

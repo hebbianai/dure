@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   neighborDesktopIds,
+  DesktopMountRequests,
   onDesktopPrewarmRequest,
   requestDesktopPrewarm,
 } from "@/lib/workspace/desktop/desktopPrewarm";
@@ -42,5 +43,21 @@ describe("neighborDesktopIds", () => {
     expect(neighborDesktopIds([{ id: "a" }], "a")).toEqual([]);
     expect(neighborDesktopIds(spaces, "gone")).toEqual([]);
     expect(neighborDesktopIds(spaces, undefined)).toEqual([]);
+  });
+});
+
+describe("DesktopMountRequests", () => {
+  it("keeps each Space for a minute, and the newest until another is asked for", () => {
+    vi.useFakeTimers();
+    const requests = new DesktopMountRequests();
+    requests.add("a");
+    vi.advanceTimersByTime(30_000);
+    requests.add("b");
+    expect(requests.ids()).toEqual(["a", "b"]);
+    requests.add("a");
+    expect(requests.ids()).toEqual(["b", "a"]);
+    vi.advanceTimersByTime(120_000);
+    expect(requests.ids()).toEqual(["a"]);
+    vi.useRealTimers();
   });
 });

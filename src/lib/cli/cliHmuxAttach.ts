@@ -20,8 +20,8 @@ import {
 	retargetHmuxStandaloneTerminalPanel,
 } from "@/lib/hmux/standalone/standaloneHmuxPaneSet";
 import { type HmuxPaneAttachmentStatus, hmux } from "@/lib/ipc";
-import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { resolvePaneReference } from "@/lib/workspace/dock";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openAndCommitHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { preparePaneProjectionRemoval } from "@/lib/workspace/pane/paneCloseCoordinator";
 import {
@@ -60,7 +60,7 @@ export interface CliHmuxAttachDependencies {
 		params: Record<string, unknown>,
 	): Promise<CliHmuxAttachPlacement | undefined>;
 	activeSpaceId(): string;
-	mountSpace(desktopId: string): Promise<DockviewApi | undefined>;
+	getDockview(desktopId: string): DockviewApi | undefined;
 	openAndCommit: typeof openAndCommitHmuxStandaloneTerminalOn;
 	preparePaneRemoval: typeof preparePaneProjectionRemoval;
 	waitForActivation(
@@ -79,7 +79,7 @@ const defaultDependencies: CliHmuxAttachDependencies = {
 	resolvePlacement: (params) =>
 		resolveCliHmuxPlacement(params, resolvePaneReference),
 	activeSpaceId: () => useStore.getState().activeSpaceId,
-	mountSpace: (desktopId) => mountSpace(desktopId),
+	getDockview,
 	openAndCommit: openAndCommitHmuxStandaloneTerminalOn,
 	preparePaneRemoval: preparePaneProjectionRemoval,
 	waitForActivation: (identity) =>
@@ -134,7 +134,7 @@ export async function handleCliHmuxAttach(
 		if (!(await claim())) return null;
 		const desktopId =
 			placement?.desktopId ?? requestedSpaceId ?? dependencies.activeSpaceId();
-		const api = placement?.api ?? (await dependencies.mountSpace(desktopId));
+		const api = placement?.api ?? dependencies.getDockview(desktopId);
 		if (!api) throw spaceNotMountedError(desktopId);
 		const cwd = params.cwd ? String(params.cwd) : undefined;
 		const { panel, paneOwnership } = dependencies.openAndCommit(
