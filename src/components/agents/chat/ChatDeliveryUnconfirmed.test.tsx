@@ -123,8 +123,8 @@ function show(
 }
 
 const line = () => document.querySelector('[data-slot="delivery-unconfirmed"]');
-const retry = () =>
-	screen.queryByRole("button", { name: t("common.retry") });
+const again = () =>
+	screen.queryByRole("button", { name: t("team.notDelivered.sendAgain") });
 
 describe("a message whose delivery could not be confirmed", () => {
 	it("says so in one line right under the message, with the composer's sentence, and is no alert", () => {
@@ -142,20 +142,20 @@ describe("a message whose delivery could not be confirmed", () => {
 		expect(bubble?.parentElement?.nextElementSibling?.contains(line())).toBe(
 			true,
 		);
-		expect(retry()).toBeNull();
+		expect(again()).toBeNull();
 	});
 
-	it("offers Retry under the message its session can send again", () => {
+	it("offers \"Send again\" under the message its session can send again", () => {
 		const send = vi.fn();
 		show(joined, "second", send);
-		fireEvent.click(retry()!);
+		fireEvent.click(again()!);
 		expect(send.mock.calls).toEqual([["second"]]);
 	});
 
 	it("offers nothing under a message that is not that one", () => {
 		show(joined, "first", vi.fn());
 		expect(line()).not.toBeNull();
-		expect(retry()).toBeNull();
+		expect(again()).toBeNull();
 	});
 
 	it("says so alone, and offers nothing, where the page does not hold the message", () => {
@@ -167,7 +167,7 @@ describe("a message whose delivery could not be confirmed", () => {
 		expect(line()?.textContent).toBe(
 			t("ipc.agentConversation.deliveryUnconfirmed"),
 		);
-		expect(retry()).toBeNull();
+		expect(again()).toBeNull();
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
@@ -193,10 +193,10 @@ describe("the conversation's surface", () => {
 		return { ...value, ...patch, page: { ...page(joined), activeTurn: null } };
 	};
 
-	it("offers Retry for the newest message and sends it through the session", () => {
+	it("offers it for the newest message and sends it through the session", () => {
 		const value = session();
 		render(<AgentChatTranscript session={value} />);
-		fireEvent.click(retry()!);
+		fireEvent.click(again()!);
 		expect(vi.mocked(value.sendUnconfirmedAgain).mock.calls).toEqual([
 			["second"],
 		]);
@@ -212,7 +212,7 @@ describe("the conversation's surface", () => {
 				<AgentChatTranscript session={session(patch)} composerClosed={closed} />,
 			);
 			expect(line(), JSON.stringify(patch)).not.toBeNull();
-			expect(retry(), JSON.stringify(patch)).toBeNull();
+			expect(again(), JSON.stringify(patch)).toBeNull();
 			cleanup();
 		}
 	});
