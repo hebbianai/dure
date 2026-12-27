@@ -197,6 +197,7 @@ export const work: Record<string, string> = {
 	"work.new.installerFinished": "Le programme d’installation est terminé. Renvoyez pour démarrer {provider}.",
 	"work.new.promptUncertain": "L’agent a démarré, mais n’a pas confirmé la note. Consultez sa conversation avant de la renvoyer.",
 	"work.side.label": "Travail et détails de l’agent",
+	"work.side.resize": "Faites glisser pour ajuster la largeur. Double-cliquez ou appuyez sur Entrée pour la rétablir.",
 	"work.side.tabsLabel": "Vues de l’agent",
 	"work.side.tab.work": "Travail",
 	"work.side.work.composerPlaceholder": "Envoyer à cette session…",
