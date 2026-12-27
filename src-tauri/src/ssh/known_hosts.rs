@@ -20,9 +20,9 @@ pub(crate) fn host_fingerprints(
     auth: &str,
     ssh_config_alias: Option<&str>,
     reached: SavedAlias<'_>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, super::route::ConfigError> {
     let saved = super::route::saved_host(endpoint, user, reached, Some(auth));
-    super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
+    super::route::Local::of_user().pins_for_config(saved, ssh_config_alias)
 }
 
 /// Why no key is trusted for `known_host`, with the way to trust one, as

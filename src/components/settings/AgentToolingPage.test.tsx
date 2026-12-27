@@ -202,13 +202,32 @@ describe("AgentToolingPage", () => {
     expect(screen.getByText("Durable orchestration 연동 · Claude")).toBeTruthy();
     expect(screen.getByText("Durable orchestration 연동 · Codex")).toBeTruthy();
     expect(screen.getAllByText("설치됨 · 최신")).toHaveLength(2);
-    expect(screen.getByText("업데이트 필요")).toBeTruthy();
+    expect(screen.getByText("업데이트 있음")).toBeTruthy();
     expect(screen.getByRole("button", { name: "업데이트" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "모두 업데이트" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "설치" })).toBeTruthy();
     expect(screen.getByText("설치 안 됨")).toBeTruthy();
     expect(screen.getByText("/claude/skills/dure-cli/SKILL.md")).toBeTruthy();
-    expect(screen.getByText(/\/tmp\/provider\/codex · 0\.1\.4\+test · a{12} · dev-pane · authenticated-control-channel:test/)).toBeTruthy();
+    expect(screen.getAllByText("버전 0.1.4+test")).toHaveLength(2);
+    // Raw diagnostic metadata stays hidden behind the collapsed disclosure by default.
+    expect(screen.queryByText(/\/tmp\/provider\/codex/)).toBeNull();
+    expect(screen.queryByText(/authenticated-control-channel:test/)).toBeNull();
+    expect(screen.queryByText(/c{64}/)).toBeNull();
+
+    const summary = screen.getByText("기술 세부 정보");
+    const disclosure = summary.closest("details") as HTMLDetailsElement;
+    expect(disclosure.open).toBe(false);
+
+    fireEvent.click(summary);
+    expect(disclosure.open).toBe(true);
+    expect(
+      await within(disclosure).findByText(
+        /\/tmp\/provider\/codex · 0\.1\.4\+test · a{12} · dev-pane · authenticated-control-channel:test · event_cursor_v1/,
+      ),
+    ).toBeTruthy();
+    expect(
+      within(disclosure).getByText(/\/cli\/current · 0\.1\.4\+current · c{64}/),
+    ).toBeTruthy();
   });
 
   it("updates every provider integration directly from one action", async () => {
@@ -261,7 +280,7 @@ describe("AgentToolingPage", () => {
     );
     render(<AgentToolingPage />);
 
-    expect(await screen.findByText("업데이트 필요")).toBeTruthy();
+    expect(await screen.findByText("업데이트 있음")).toBeTruthy();
     expect(screen.getByText("에이전트 도구 업데이트가 필요합니다.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "업데이트" })).toHaveLength(2);
     expect(screen.queryByText("설치됨 · 최신")).toBeNull();
@@ -280,8 +299,11 @@ describe("AgentToolingPage", () => {
     });
     render(<AgentToolingPage />);
 
-    expect(await screen.findAllByText("업데이트 필요")).toHaveLength(2);
-    expect(screen.getByText(/0\.1\.4\+old · b{64} → \/cli\/current/)).toBeTruthy();
+    expect(await screen.findAllByText("업데이트 있음")).toHaveLength(2);
+    expect(screen.getByText(/버전 0\.1\.4\+old → 0\.1\.4\+current/)).toBeTruthy();
+    expect(screen.queryByText(/0\.1\.4\+old · b{64} → \/cli\/current/)).toBeNull();
+    fireEvent.click(screen.getByText("기술 세부 정보"));
+    expect(await screen.findByText(/0\.1\.4\+old · b{64} → \/cli\/current/)).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "업데이트" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "모두 업데이트" })).toBeTruthy();
   });

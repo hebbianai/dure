@@ -44,11 +44,11 @@ import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, type PersonalTalk, readPersonal, talkAgent, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { talkOpenButton } from "./talkAsk";
+import { type CaptionLine, createTalkDelivery } from "./talkDelivery";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
 import { createSecretCards, type SecretPort } from "./secretCards";
 import { createTalkUploads } from "./talkUploads";
-import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -125,18 +125,6 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["invalid_body.too_long", "talk.refused.tooLong"],
 ]);
 
-/** The computer's current delivery hold, without exposing an unknown token. */
-const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
-	["agent.step", "talk.delivery.step"],
-	["agent.approval", "talk.delivery.approval"],
-	["agent.question", "talk.delivery.question"],
-	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
-	// A first prompt its agent never got (#4363).
-	["delivery.person_prompt", "team.notDelivered.personPrompt"],
-	["delivery.agent_exited", "team.notDelivered.agentExited"],
-	["delivery.write_failed", "team.notDelivered.writeFailed"],
-]);
-
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 function after(answer: string, typed: string): string | undefined {
 	if (answer === "") return typed;
@@ -173,9 +161,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	const agent = talkAgent(row);
 	const agentName = agent?.name ?? t("talk.agent");
 	const others = new Set(row.with.map((party) => party.principal));
+	/** Replies in a thread, by their ids. A phone's post can't name a thread. */
+	const threaded = new Set<string>();
 	const readPage = (answer: unknown): TeamMessagePage | undefined => {
 		const read = readHostAnswer(answer, (message) => (others.has(message.author) ? "agent" : "local"));
 		if (!("answer" in read) || read.answer !== "messages") return undefined;
+		for (const { id, threadRoot } of read.messages) if (threadRoot !== undefined) threaded.add(id);
 		// A conversation with one agent has no threads: a reply is one more message.
 		return { ...read, messages: read.messages.map(({ threadRoot: _, ...message }) => message) };
 	};
@@ -273,6 +264,24 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			return outcome;
 		},
 	});
+	const delivery = createTalkDelivery({
+		parties: row.with,
+		agentName,
+		stands: (clientId) => stands(clientId),
+		conversation: row.conversation,
+		files: options.files === false ? undefined : files,
+		uploads,
+		mayWrite: ({ id, author }) => !closed && !others.has(author) && !threaded.has(id),
+		told,
+		went: (clientId, said) => {
+			posted = [...posted, named(clientId, said)];
+			if (!disposed) paint();
+		},
+		refresh: () => void refresh(),
+		refusedKey: (reason) => REFUSED_TEXT.get(reason) ?? "talk.refused.other",
+		words: refusedWords,
+		changed: () => frame.followEnd(),
+	});
 	const images = createChatImages({
 		ask: files.ask,
 		cache: options.pictures,
@@ -293,6 +302,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The computer has this answer, whether or not it got to say so. */
 	const arrived = (one: Answer | undefined) =>
 		one !== undefined && pages?.messages.some((message) => message.clientId === one.clientId) === true;
+
+	/** The person's message stands in the conversation under this name, whichever
+	 * device sent it, or the computer took it and the next read shows it. */
+	const stands = (clientId: string) =>
+		posted.some(({ answer }) => answer.clientId === clientId) ||
+		pages?.messages.some((message) => message.clientId === clientId && !others.has(message.author)) === true;
 
 	/** Keeps the field as the person would find it again. */
 	function keepField(): void {
@@ -323,14 +338,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		message: TeamMessage,
 		last: boolean,
 		next?: TeamMessage,
-	): { lines: readonly (readonly TextPart[])[]; waiting: boolean } {
-		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
-			partsAround(
-				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
-				"agent",
-				row.with.find((party) => party.principal === principal)?.name ?? agentName,
-			),
-		);
+	): { lines: readonly CaptionLine[]; waiting: boolean } {
+		const lines = delivery.lines(message);
 		const status = visibleReceipt(message);
 		const continues =
 			next?.author === message.author &&
@@ -347,7 +356,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			stamp.push(
 				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
 			);
-		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
+		if (stamp.length > 0) lines.push({ parts: [{ text: stamp.join(" · ") }] });
 		const waiting = !!agent && !closed && !others.has(message.author) && message.deletedAtMs === undefined &&
 			!!message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING);
 		return { lines, waiting };
@@ -403,11 +412,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						if (question) drawn.append(question);
 						if (meta.lines.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
-						for (const parts of meta.lines) {
-							const line = element("span");
-							line.append(...drawParts(parts));
-							caption.append(line);
-						}
+						caption.append(...meta.lines.map((line) => delivery.draw(line, message)));
 						if (meta.waiting) caption.dataset.terminalWait = "";
 						return withMeta(drawn, caption);
 					},
@@ -469,6 +474,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				? [queuedLook(mine(sending), loader(12), progress, ...(uploading ? [stop] : []))]
 				: []),
 		);
+		delivery.repaint();
 		paintStatus();
 		paintComposer();
 		frame.followEnd();
@@ -523,6 +529,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		} else frame.showHint(old);
 	}
 
+	/** Why an answer didn't go, in words. */
+	function refusedWords(key: string): string {
+		// The line over the field says already that the computer can't be reached.
+		return t(key === UNREACHABLE && stale && pages ? "talk.refused.unsent" : key, { computer });
+	}
+
 	function paintComposer(): void {
 		frame.fitInput();
 		const empty = input.value.trim() === "" && picker.items.length === 0;
@@ -532,11 +544,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			note.textContent = composerProblemText(problem.added);
 			return;
 		}
-		// The line under this one says already that the computer can't be reached.
-		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
 		// Sent again as it is now, it would go without them.
-		const line = lost.length > 0 ? FILES_LOST : said;
-		note.textContent = line ? t(line, { computer }) : "";
+		const line = lost.length > 0 ? FILES_LOST : problem;
+		note.textContent = line ? refusedWords(line) : "";
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
@@ -858,7 +868,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			frame.followEnd();
 		},
 		sent: () => {
-			const going = [sent, questions.pending(), secrets?.pending()].filter((one) => one !== undefined);
+			const going = [sent, questions.pending(), secrets?.pending(), delivery.pending()].filter((one) => one !== undefined);
 			return going.length > 0 ? Promise.all(going).then(() => undefined) : undefined;
 		},
 		dispose() {

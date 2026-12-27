@@ -278,6 +278,10 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+Do independent work first unless it would slow the work in progress.
+Set a time to expect news. If it passes, check the cause once and clear it
+or name the decision needed and who can make it.
+
 A child settles when it finished a turn and is idle, needs input or approval,
 exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,
@@ -338,10 +342,15 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. Dure
+keeps the last result and its commit until it sees another result or sees
+checks running again. A push with no check rollup adds no event.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times. While the pull request is open, it also shows the
+checked commit and links to failed checks. `--json` keeps `pullRequests[].checks`
+even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
@@ -406,7 +415,7 @@ the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -469,7 +478,9 @@ If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
-start it again. Exit 2 is reserved for a backend failure before any receipt
+start it again. Exit 4 means the start was made but waits, mostly for a person at
+a first-run question: don't start another agent for the task, and read
+`summary.error` and `startWait`. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. `presentation.error.message` gives the `dure runs open` command
 that opens its pane.
 
@@ -508,6 +519,12 @@ until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
 error. `dure run` checks this before the Run starts and says why on stderr, and
 in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 `auto_edit` alone doesn't help there, since it uses the same sandbox.
+
+A Claude terminal agent you start works without Code Mode while its account hasn't
+agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
+question. `dure run` says so the same way. To agree once for the account, the user
+starts a Claude terminal agent on it in the app and answers Yes there; never answer it
+for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -693,7 +710,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -745,9 +762,12 @@ workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
@@ -991,6 +1011,14 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+After 10 minutes, a run counts if it failed to start, reported no turn, or is waiting for
+folder trust or an answer before its first turn, and a sign-in or usage limit still counts
+even after a turn. If the provider doesn't report turns to Dure, a terminal run counts
+only if it fails to start or waits for folder trust.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass
 `--no-worktree` to run in the registered project root, including a non-Git folder:
@@ -1081,7 +1109,7 @@ Runs that come due meanwhile are recorded as skipped, and Don't trust pauses the
 schedule. Only the person can answer: never try to, and never enable a schedule
 that they paused so.
 Where no app can ask, a Claude run without a trust decision in its account fails
-with `schedule_claude_project_trust_required`; bypass approvals does not grant
+with `schedule_claude_project_trust_required`; choosing “Don't ask” does not grant
 folder trust. Never answer a trust or other startup prompt yourself. While the
 app is open there, Dure asks at the next run: use a new run-once key or wait for
 the next scheduled occurrence.
@@ -1942,6 +1970,10 @@ When their message says that your final response returns by itself, the
 response can ask too: end it with one fenced code block marked `dure`, with a
 line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
 more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A line `file: PATH` sends a file with the answer, up to 10. Dure reads it as the
+answer comes in, only from your working folder or a temporary folder nobody else
+can write to, and not through a link or a name that starts with a dot. The answer says which file
+was not sent and why; send any other file with `dure notify --file`.
 A block with anything else in it, or with text after it, stays in your answer as
 you wrote it. A question that asks leave, or one with `--otherwise`, goes with
 `dure notify`.

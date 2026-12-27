@@ -79,6 +79,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) keep_folder: &'a KeepFolder<'a>,
     /// What starts the Agent (#3249).
     pub(crate) start_cause: Option<AgentStartCauseV1>,
+    /// Nobody is at the start to answer what the provider asks once
+    /// ([`crate::start_attendance`]).
+    pub(crate) unattended: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -976,6 +979,7 @@ async fn execute_prepared_stage(
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
+                unattended: execution.unattended,
             };
             launch
                 .validate()
@@ -1467,30 +1471,33 @@ async fn execute_prepared_stage(
                     )
                     .await
                 }
-                Ok(_) => {
+                result => {
+                    let (code, detail) = match result {
+                        Ok(effect)
+                            if matches!(
+                                effect.state,
+                                AgentTurnEffectStateV1::Uncertain
+                                    | AgentTurnEffectStateV1::Prepared
+                            ) || dure_app::agent_input_is_unconfirmed(
+                                effect.provider_receipt.as_ref(),
+                            ) =>
+                        {
+                            (dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(), None)
+                        }
+                        Ok(_) => ("agent_spawn_structured_prompt_failed".into(), None),
+                        Err(failure) => (failure.code, failure.detail),
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
-                Err(failure) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: failure.code,
-                            error_detail: failure.detail,
-                            may_have_written: None,
+                            may_have_written: (code
+                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                .then_some(true),
+                            error_code: code,
+                            error_detail: detail,
                         },
                     )
                     .await
@@ -1747,7 +1754,7 @@ fn native_launch(
     }
 }
 
-fn structured_binding(
+pub(crate) fn structured_binding(
     receipt: &AgentSpawnJournalReceiptV1,
 ) -> Result<&AgentInteractionBindingV1, String> {
     receipt

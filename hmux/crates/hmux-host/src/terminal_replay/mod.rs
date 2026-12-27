@@ -1600,10 +1600,11 @@ impl TerminalReplay {
         // A held or in-flight fresh brief owns the terminal reservation before
         // any other agent prompt, so an inbox wake that becomes eligible on
         // the same report waits for the brief instead of spending its one
-        // attempt.
+        // attempt. Nor does a prompt go in before the program has taken the
+        // message sent before it (`left_message`).
         if admission == AgentPromptAdmission::Eligible
             && !target.is_fresh()
-            && self.fresh_prompt_on_its_way(now)
+            && (self.fresh_prompt_on_its_way(now) || self.sent_message_untaken(now))
         {
             return AgentPromptAdmission::Pending;
         }
@@ -2145,6 +2146,9 @@ impl TerminalReplay {
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         self.settle_sent_message(now);
+        if let Some(projection) = self.hold_left_message(now)? {
+            return Ok(Some(projection));
+        }
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }

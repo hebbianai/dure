@@ -6,10 +6,15 @@ const mocks = vi.hoisted(() => ({
 	isMinimized: vi.fn(),
 	isFocused: vi.fn(),
 	isVisible: vi.fn(),
+	mountedDockviewEntries: vi.fn(),
 	nativeFocusStop: vi.fn(),
 	onFocusChanged: vi.fn(),
 }));
 
+vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/dock/dockRegistry")>()),
+	mountedDockviewEntries: mocks.mountedDockviewEntries,
+}));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
 	getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
@@ -38,6 +43,7 @@ beforeEach(() => {
 	mocks.isFocused.mockReset().mockResolvedValue(false);
 	mocks.isMinimized.mockReset().mockResolvedValue(false);
 	mocks.isVisible.mockReset().mockResolvedValue(true);
+	mocks.mountedDockviewEntries.mockReset().mockReturnValue([]);
 	mocks.nativeFocusStop.mockReset();
 	mocks.onFocusChanged
 		.mockReset()
@@ -67,6 +73,16 @@ describe("desktop visibility lease publisher", () => {
 		});
 		dispose();
 		expect(readDesktopVisibilityLease("main")).toBeUndefined();
+	});
+
+	it("names every Space the window has mounted, also ones not in front", () => {
+		mocks.mountedDockviewEntries.mockReturnValue([["desktop-2", {}]]);
+		const dispose = installDesktopVisibilityLeasePublisher();
+		expect(readDesktopVisibilityLease("main")).toMatchObject({
+			desktopId: "desktop-1",
+			mountedDesktopIds: ["desktop-2"],
+		});
+		dispose();
 	});
 
 	it("reports a minimized native window as off-screen", async () => {

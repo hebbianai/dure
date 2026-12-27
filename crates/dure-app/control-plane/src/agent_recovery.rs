@@ -14,9 +14,13 @@
 //! group runs again: then the agent waits on its own account, since its
 //! conversation cannot move, or with recovery off its limit is shown until
 //! the group runs again.
+//!
+//! A turn that a passing fault cut off needs no other account and no policy:
+//! the same terminal goes on after a short wait (`passing_fault`).
 
 mod limit_episodes;
 mod native_scan;
+pub(crate) mod passing_fault;
 mod target_wait;
 
 use limit_episodes::LimitDecisionV1;
@@ -39,6 +43,8 @@ use dure_app::{
     OperationIdV1, ProviderIdV1, ProviderOrganizationV1, ProviderRecoveryStore, RuntimeKindIdV1,
     WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
+
+use dure_provider_profile::transcript::writes_api_errors;
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
@@ -516,6 +522,9 @@ async fn policy_allows(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
 ) -> Result<bool, &'static str> {
+    if record.repairs_passing_fault() {
+        return Ok(true);
+    }
     let policy = state
         .store
         .provider_recovery_policy(record.provider_id())
@@ -1083,21 +1092,22 @@ async fn advance_locked(
     resumes_attempt: bool,
 ) -> Result<AgentRecoveryHoldV1, &'static str> {
     let observed_at_ms = now_ms().map_err(|_| "agent_recovery_clock_unavailable")?;
-    let (native, last_turn_finished_at_ms, group_limit) =
+    let (native, last_turn_finished_at_ms, passes, group_limit) =
         match observe_native_failure(state, agent_id, observed_at_ms).await? {
             NativeObservationV1::Failure {
                 failure,
                 last_turn_finished_at_ms,
+                passes,
                 group,
-            } => (Some(failure), last_turn_finished_at_ms, group),
-            NativeObservationV1::Nothing => (None, None, None),
+            } => (Some(failure), last_turn_finished_at_ms, passes, group),
+            NativeObservationV1::Nothing => (None, None, false, None),
             // Nothing new decides the Agent's episode: unless an earlier attempt
             // still owns work, there is nothing to write.
             NativeObservationV1::Unchanged => {
                 if !resumes_attempt {
                     return Ok(AgentRecoveryHoldV1::Released);
                 }
-                (None, None, None)
+                (None, None, false, None)
             }
         };
     // Only a failure that could prepare work or an existing attempt needs
@@ -1123,6 +1133,7 @@ async fn advance_locked(
                 .map(|failure| AgentNativeFailureObservationV1 {
                     failure,
                     last_turn_finished_at_ms,
+                    passes,
                 }),
         )
         .await
@@ -1262,6 +1273,11 @@ async fn advance_locked(
             if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
+            if record.repairs_passing_fault() && !passing_fault::reaches_provider().await {
+                return Ok(AgentRecoveryHoldV1::WaitsUntil(
+                    observed_at_ms + passing_fault::UNREACHED_RECHECK_MS,
+                ));
+            }
             break operation_id;
         }
         if transition
@@ -1343,7 +1359,7 @@ async fn advance_locked(
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
     match state.agent_conversations.start_recovery_turn(&record).await {
-        Ok(Some(receipt)) if receipt.state == AgentTurnEffectStateV1::Accepted => {
+        Ok(Some(receipt)) if receipt.state != AgentTurnEffectStateV1::Failed => {
             Ok(AgentRecoveryHoldV1::Owned)
         }
         Ok(Some(_)) => Err("agent_recovery_turn_unconfirmed"),
@@ -1447,12 +1463,15 @@ enum NativeObservationV1 {
     /// The episode a usage reading decided stands as no newer reading of the
     /// account changes it: the Host was not looked at.
     Unchanged,
-    /// A failure another account, or the reset, can continue. `group` is set
-    /// when a usage reading made an error with no reason a group's limit.
+    /// A failure another account, the reset or a short wait can continue.
+    /// `group` is set when a usage reading made an error with no reason a
+    /// group's limit.
     Failure {
         failure: AgentNativeTurnFailureV1,
         /// See `AgentNativeFailureObservationV1`.
         last_turn_finished_at_ms: Option<i64>,
+        /// See `AgentNativeFailureObservationV1`.
+        passes: bool,
         group: Option<GroupLimitReadV1>,
     },
 }
@@ -1501,7 +1520,8 @@ pub(crate) async fn owns_unfinished_attempt(
 /// never does. An error the Host gives no reason for, from a provider that
 /// reports its quotas per group of models, counts as a limit when the
 /// account's latest usage reading finds the agent's group used up with a
-/// reset ahead; with recovery off, that limit is only noted for display.
+/// reset ahead; with recovery off, that limit is only noted for display. A
+/// provider error that passes by itself counts whatever the policy.
 async fn observe_native_failure(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -1523,13 +1543,13 @@ async fn observe_native_failure(
         .map_err(|_| "agent_recovery_store_failed")?
         .filter(|policy| policy.active_at(observed_at_ms));
     let reads_quota_groups = reads_quota_groups(&selection.provider_id);
-    if policy.is_none() && !reads_quota_groups {
+    let writes_api_errors = writes_api_errors(selection.provider_id.as_str());
+    if policy.is_none() && !reads_quota_groups && !writes_api_errors {
         return Ok(NativeObservationV1::Nothing);
     }
     // Claude shows its limit in a dialog no hook reports (#2662). Only a
     // move answers it, so it is read only with recovery on.
-    let reads_limit_dialog = policy.is_some()
-        && dure_provider_profile::transcript::writes_limit_messages(selection.provider_id.as_str());
+    let reads_limit_dialog = policy.is_some() && writes_api_errors;
     let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
@@ -1584,6 +1604,17 @@ async fn observe_native_failure(
         return Ok(NativeObservationV1::Nothing);
     };
     let (reason, group, at_dialog) = match inspection.settled_turn_failure() {
+        Some(AgentTurnFailureReasonV1::ProviderError) if writes_api_errors => {
+            return Ok(passing_fault::observe(
+                state,
+                &source,
+                &authority,
+                &inspection,
+                attention_id,
+                observed_at_ms,
+            )
+            .await);
+        }
         Some(reason) => (reason, None, false),
         None if reads_quota_groups && inspection.settled_untyped_error() => {
             match group_limit(reading.as_ref(), model, observed_at_ms) {
@@ -1718,6 +1749,7 @@ async fn observe_native_failure(
             source_credential_generation,
         },
         last_turn_finished_at_ms,
+        passes: false,
         group: group.map(|used_up| GroupLimitReadV1 {
             read_at_ms: used_up.captured_at_ms,
             stamp,
@@ -1725,9 +1757,20 @@ async fn observe_native_failure(
     })
 }
 
-/// How long after its first look recovery still looks for Claude's limit
-/// message at a dialog that showed without one.
+/// How long after its first look recovery still looks for the message Claude
+/// writes of a limit or an error its Host already shows.
 const LIMIT_MESSAGE_WAIT_MS: i64 = 10_000;
+
+/// What a look decides that found no such message, the first one at
+/// `unread_since`: nothing yet, until it was looked for long enough.
+fn unread(unread_since: Option<i64>, observed_at_ms: i64) -> LimitDecisionV1 {
+    let first_looked_at_ms = unread_since.unwrap_or(observed_at_ms);
+    if observed_at_ms.saturating_sub(first_looked_at_ms) >= LIMIT_MESSAGE_WAIT_MS {
+        LimitDecisionV1::NeverALimit
+    } else {
+        LimitDecisionV1::Unread { first_looked_at_ms }
+    }
+}
 
 /// Whether the dialog Claude shows, which the Host knows only as a dialog,
 /// or the turn it stood over, is its limit's (#2662): Claude's limit
@@ -1748,12 +1791,7 @@ async fn limit_dialog(
     observed_at_ms: i64,
     unread_since: Option<i64>,
 ) -> Result<(), LimitDecisionV1> {
-    let first_looked_at_ms = unread_since.unwrap_or(observed_at_ms);
-    let unread = if observed_at_ms.saturating_sub(first_looked_at_ms) >= LIMIT_MESSAGE_WAIT_MS {
-        LimitDecisionV1::NeverALimit
-    } else {
-        LimitDecisionV1::Unread { first_looked_at_ms }
-    };
+    let unread = unread(unread_since, observed_at_ms);
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
             .ok_or(unread)?;
@@ -1875,7 +1913,7 @@ fn shows_limit_dialog(
 fn moves_from_claude_limit(provider_id: &ProviderIdV1, failure: &AgentNativeTurnFailureV1) -> bool {
     failure.reason == AgentTurnFailureReasonV1::UsageLimit
         && failure.limit_resets_at_ms.is_none()
-        && dure_provider_profile::transcript::writes_limit_messages(provider_id.as_str())
+        && writes_api_errors(provider_id.as_str())
 }
 
 /// The Host shows the error with no reason a group's limit ends a turn on,
@@ -2060,6 +2098,7 @@ async fn continue_native(
                     .await;
                 native_continuation(attempt.cause(), &moved, dropped, shared)
             }
+            _ if attempt.repairs_passing_fault() => passing_fault::CONTINUATION.to_owned(),
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },
         start_wait: None,

@@ -13,10 +13,13 @@ describe("skillInstallState", () => {
     ["current",   { diskDigest: D1, receiptDigest: D1, bundleDigest: D1 }],
     ["outdated",  { diskDigest: D1, receiptDigest: D1, bundleDigest: D2 }],
     ["modified",  { diskDigest: D2, receiptDigest: D1, bundleDigest: D1 }],
-    ["modified",  { diskDigest: D2, receiptDigest: D1, bundleDigest: D2 }],
+    // An install that was cut short: the new file, the receipt of the old one.
+    ["current",   { diskDigest: D2, receiptDigest: D1, bundleDigest: D2 }],
     ["missing",   { diskDigest: null, receiptDigest: D1, bundleDigest: D1 }],
     ["missing",   { diskDigest: null, receiptDigest: null, bundleDigest: D1 }],
     ["current",   { diskDigest: D1, receiptDigest: null, bundleDigest: D1 }],
+    ["current",   { diskDigest: D1, receiptDigest: D1, bundleDigest: D2, installedByNewer: true }],
+    ["modified",  { diskDigest: D2, receiptDigest: D1, bundleDigest: D1, installedByNewer: true }],
     ["unmanaged", { diskDigest: D2, receiptDigest: null, bundleDigest: D1 }],
     // `""` is not the contract's spelling of "absent" (`null` is), but the
     // falsy checks in skillInstallState cannot tell "" from null. This row

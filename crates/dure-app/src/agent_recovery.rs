@@ -168,6 +168,10 @@ pub struct AgentNativeFailureObservationV1<'a> {
     /// records say. The Host counts no turn that left prompts scheduled
     /// (#3611). Attempts don't keep it: it can be read again.
     pub last_turn_finished_at_ms: Option<i64>,
+    /// The provider's own records say that this provider error passes by
+    /// itself (`AgentTurnFailureCauseV1::passes`), so the same terminal goes
+    /// on after a short wait, whatever the provider's recovery policy.
+    pub passes: bool,
 }
 
 impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<'a> {
@@ -175,6 +179,7 @@ impl<'a> From<&'a AgentNativeTurnFailureV1> for AgentNativeFailureObservationV1<
         Self {
             failure,
             last_turn_finished_at_ms: None,
+            passes: false,
         }
     }
 }
@@ -398,6 +403,15 @@ impl AgentRecoveryAttemptV1 {
             Self::Native(record) => record.native_failure.reason,
         }
         .account_recovery_cause()
+    }
+
+    /// Whether the attempt goes on in the same terminal after a fault that
+    /// passes by itself (#4529). No other attempt is made for a provider
+    /// error, which no account and no reset repairs.
+    #[must_use]
+    pub fn repairs_passing_fault(&self) -> bool {
+        matches!(self, Self::Native(record)
+            if record.native_failure.reason == AgentTurnFailureReasonV1::ProviderError)
     }
 
     /// When the failure happened, which a recovery policy must predate.
@@ -655,7 +669,8 @@ pub trait AgentRecoveryStore: Send + Sync {
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryObservationV1>>;
 
     /// Every Agent whose unfinished attempt waits for a reset, Chat and
-    /// terminal alike, in Agent order. A wait that a person's input or a
+    /// terminal alike, in Agent order. Not one that waits out a passing
+    /// fault, since clients show each of these as a usage limit. A wait that a person's input or a
     /// stop superseded leaves the list when its attempt is stopped.
     fn agent_recovery_waits(&self) -> DomainStoreFuture<'_, Vec<AgentRecoveryWaitV1>>;
 

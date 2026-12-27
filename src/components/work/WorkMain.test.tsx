@@ -43,9 +43,11 @@ vi.mock("@/components/workspace/WindowContentPainted", () => ({ WindowContentPai
 vi.mock("@/lib/workspace/window/bringWindowForward", () => ({ bringWindowForward: async () => {} }));
 
 import { WorkMain } from "@/components/work/WorkMain";
+import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
+import { useWorkImportSessionStore } from "@/lib/work/workImportSessionStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
@@ -67,6 +69,7 @@ beforeEach(() => {
 afterEach(() => {
 	cleanup();
 	useWorkNewStore.setState({ open: false });
+	useWorkImportSessionStore.setState({ open: false, initialQuery: "", nonce: 0 });
 });
 
 describe("Work opened on an agent's conversation from its alert (#3105)", () => {
@@ -144,5 +147,15 @@ describe("the New view in the conversations' place (#3182, #2651)", () => {
 		render(<WorkMain />);
 		expect(screen.getByTestId("new")).toBeTruthy();
 		expect(shown()).toEqual([]);
+	});
+
+	it("opens Work's past CLI session importer from the New header (#4620)", () => {
+		listed.value = listOf([], undefined);
+		render(<WorkMain />);
+		expect(useWorkImportSessionStore.getState().open).toBe(false);
+		fireEvent.click(
+			screen.getByRole("button", { name: t("work.importSession.action") }),
+		);
+		expect(useWorkImportSessionStore.getState().open).toBe(true);
 	});
 });

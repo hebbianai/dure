@@ -622,7 +622,7 @@ fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
 }
 
 // Send the actual new greeting through the relay, independently of the hub's decoder.
-fn ask_outcome(hub: &TestHub, box_id: &str) -> PhoneStream {
+pub(crate) fn ask_outcome(hub: &TestHub, box_id: &str) -> PhoneStream {
     use dure_hub_protocol::{frame as wire, hello};
     let greeting = wire::encode(
         &serde_json::json!({
@@ -638,7 +638,7 @@ fn ask_outcome(hub: &TestHub, box_id: &str) -> PhoneStream {
     phone
 }
 
-fn failed(mut phone: PhoneStream, code: &str) {
+pub(crate) fn failed(mut phone: PhoneStream, code: &str) {
     let expected = frame(format!(r#"{{"kind":"failed","code":"{code}"}}"#).as_bytes());
     assert_eq!(read_exactly(&mut phone, expected.len()), expected);
     assert_ended(&mut phone);

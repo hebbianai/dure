@@ -605,7 +605,8 @@ fn recent_used_percent(row: &sqlx::sqlite::SqliteRow, observed_at_ms: i64) -> Op
     };
     // Match the usage UI's 30-minute observation window. Unknown and
     // stale accounts stay eligible after freshly observed candidates.
-    at.filter(|at| recent(*at, observed_at_ms)).and(used)
+    at.filter(|at| ProviderRecoveryUsageV1::is_recent(*at, observed_at_ms))
+        .and(used)
 }
 
 /// The provider's logins whose recent stored usage or reported limit is
@@ -673,10 +674,6 @@ pub(crate) async fn open_accounts_on(
     Ok(OpenAccounts(open))
 }
 
-fn recent(at: i64, observed_at_ms: i64) -> bool {
-    at <= observed_at_ms && observed_at_ms - at <= 30 * 60 * 1000
-}
-
 impl crate::SqliteDomainStore {
     pub const PARENT_ACCOUNT_NOTICE: &str =
         "Dure used the lead’s account because no other eligible account was known to have room.";
@@ -719,7 +716,7 @@ impl crate::SqliteDomainStore {
             };
             entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
-            recent(room.usage.observed_at_ms, now) && entry.used < 100.0
+            ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now) && entry.used < 100.0
         });
         candidates
             .best_on(&mut connection, launch.map(Run::Launch), now)

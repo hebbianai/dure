@@ -138,7 +138,12 @@ of creating a second agent. Exit 0 succeeded, 1 the receipt is not `succeeded`,
 same key), 3 the Run succeeded but its pane did not open. On 3 the agent is
 already working headlessly (`summary.state` is `succeeded`, `summary.presentation`
 is `failed`): never start it again; `presentation.error.message` gives the
-`dure runs open` command that opens its pane. Exit 0 with `summary.presentation` `background` and
+`dure runs open` command that opens its pane. Exit 4: the start was made but waits,
+mostly for a person (sign-in, folder trust, Code Mode, Codex's hooks). Don't start
+another agent beside it; `summary.error` (and `startWait`) says what it waited for
+and what to do. The receipt keeps that answer: follow the agent with
+`dure runs show AGENT_ID`, and send the task or run the command again only where
+`summary.error` says so. Exit 0 with `summary.presentation` `background` and
 `presentation.reason` `worker_column_full` means the lead's worker column had
 no readable cell left, so the worker runs without a pane: track it like any
 other, and `dure runs open AGENT_ID --space ID` gives it one when wanted.
@@ -164,7 +169,7 @@ full `capabilities` list (also on `dure projects … --json`).
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -292,7 +297,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
+In the desktop app, first add an unregistered account under **Settings → Agents**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -344,9 +349,12 @@ workflows) ends with it and is not resumed. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
-command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
+command waits for that. If a terminal session exits meanwhile, the Agent starts
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.

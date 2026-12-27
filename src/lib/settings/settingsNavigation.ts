@@ -1,8 +1,16 @@
+import type { Provider } from "@/types";
+
+export type AgentPart = "installed" | "install" | "next" | "actions" | "add" | "rule" | "reset"
+  | "details" | "permissions" | "pane" | "trusted";
+export type SearchEntry = string | { label: string; part?: AgentPart; provider?: Provider };
+
 interface SettingsNavigationItem<Id extends string, Icon> {
   id: Id;
   icon: Icon;
   label: string;
-  sections?: Partial<Record<Id, string[]>>;
+  sections?: Partial<Record<Id, SearchEntry[]>>;
+  part?: AgentPart;
+  provider?: Provider;
   target?: Id;
 }
 
@@ -35,10 +43,12 @@ export function filterSettingsNavigation<Id extends string, Icon>(
     if (pages.length) results.push({ group, items: pages });
     for (const item of items) {
       const hits = new Map<string, SettingsNavigationItem<Id, Icon>>();
-      for (const [target, words] of Object.entries(item.sections ?? {}) as [Id, string[]][]) {
-        for (const label of words) {
+      for (const [target, words] of Object.entries(item.sections ?? {}) as [Id, SearchEntry[]][]) {
+        for (const word of words) {
+          const result = typeof word === "string" ? { label: word } : word;
+          const { label } = result;
           if (matches(label) && label !== item.label)
-            hits.set(label, { ...item, target, label });
+            hits.set(label, { ...item, target, ...result });
         }
       }
       if (hits.size) results.push({ group: item.label, items: [...hits.values()] });

@@ -18,6 +18,7 @@ import { forwardHostPage } from "@/lib/ssh/remotePortForwardLifecycle";
 import { addressPort, failureWords } from "@/lib/ssh/remotePorts";
 import type { TerminalCellSpan } from "@/lib/terminal/geometry/terminalCellSpan";
 import {
+	isPlainTerminalLinkGesture,
 	isTerminalLinkGesture,
 	isTerminalLinkModifier,
 	type TerminalLinkDestination,
@@ -71,12 +72,15 @@ async function forwardedHostPage(
 const CLICK_SLOP_PX = 6;
 const platform = detectDesktopPlatform();
 
+export type TerminalLinkPointerClaim = "none" | "plain" | "exclusive";
+
 interface PendingLinkClick {
 	readonly pointerId: number;
 	readonly originX: number;
 	readonly originY: number;
 	readonly link: TerminalTextLink;
 	readonly external: boolean;
+	readonly plain: boolean;
 }
 
 interface LinkModifiers {
@@ -119,6 +123,9 @@ interface StructuredTerminalLinkActivationOptions {
 	};
 	/** The pane whose own column says why a link can't open. */
 	readonly paneId?: string;
+	/** Opens http(s) URLs on a plain primary click and marks them on hover
+	 * without holding Cmd/Ctrl. */
+	readonly plainClickLinks?: boolean;
 }
 
 /** Owns the terminal's link gesture. While Cmd (Ctrl elsewhere) is held, the
@@ -275,18 +282,24 @@ export function useStructuredTerminalLinkActivation(
 		[],
 	);
 
-	/** Marks the link under the pointer while the modifier is held. */
+	/** Marks the link under the pointer while the modifier is held, or an
+	 * http(s) URL under a plain pointer when `plainClickLinks` is enabled. */
 	const refresh = useCallback(
 		function refreshHoveredLink() {
 			const pointer = pointerRef.current;
 			const modifiers = modifiersRef.current;
+			const plainClickLinks = optionsRef.current.plainClickLinks === true;
 			const hit =
-				pointer && modifiers.held
+				pointer && (modifiers.held || plainClickLinks)
 					? linkAt(pointer.clientX, pointer.clientY)
 					: null;
+			const eligible =
+				hit && (modifiers.held || hit.link.kind === "url") ? hit : null;
 			const spans =
-				hit && destinationOf(hit.link, modifiers.external) ? hit.spans : null;
-			if (hit?.link.kind === "path") {
+				eligible && destinationOf(eligible.link, modifiers.external)
+					? eligible.spans
+					: null;
+			if (eligible?.link.kind === "path") {
 				// `~/` resolves once the home folder is known.
 				void readHomeDirectory().then((read) => {
 					if (read) refreshHoveredLink();
@@ -313,24 +326,68 @@ export function useStructuredTerminalLinkActivation(
 	);
 
 	const begin = useCallback(
-		(event: PointerEvent) => {
-			if (!isTerminalLinkGesture(event, platform)) return false;
-			const hit = linkAt(event.clientX, event.clientY);
-			if (!hit) return false;
-			event.preventDefault();
-			pendingRef.current = {
-				pointerId: event.pointerId,
-				originX: event.clientX,
-				originY: event.clientY,
-				link: hit.link,
-				external: event.shiftKey,
-			};
-			return true;
+		(event: PointerEvent): TerminalLinkPointerClaim => {
+			if (isTerminalLinkGesture(event, platform)) {
+				const hit = linkAt(event.clientX, event.clientY);
+				if (!hit) return "none";
+				event.preventDefault();
+				pendingRef.current = {
+					pointerId: event.pointerId,
+					originX: event.clientX,
+					originY: event.clientY,
+					link: hit.link,
+					external: event.shiftKey,
+					plain: false,
+				};
+				return "exclusive";
+			}
+			if (
+				optionsRef.current.plainClickLinks &&
+				isPlainTerminalLinkGesture(event)
+			) {
+				const hit = linkAt(event.clientX, event.clientY);
+				if (
+					!hit ||
+					hit.link.kind !== "url" ||
+					!destinationOf(hit.link, event.shiftKey)
+				) {
+					return "none";
+				}
+				pendingRef.current = {
+					pointerId: event.pointerId,
+					originX: event.clientX,
+					originY: event.clientY,
+					link: hit.link,
+					external: event.shiftKey,
+					plain: true,
+				};
+				return "plain";
+			}
+			return "none";
 		},
-		[linkAt],
+		[destinationOf, linkAt],
 	);
 
 	useEffect(() => {
+		const trackDragSlop = (event: PointerEvent) => {
+			const pending = pendingRef.current;
+			if (!pending?.plain || pending.pointerId !== event.pointerId) return;
+			if (
+				Math.hypot(
+					event.clientX - pending.originX,
+					event.clientY - pending.originY,
+				) >= CLICK_SLOP_PX
+			) {
+				// Hand over completely to text drag-selection once pointer moves
+				// past click slop, even if the user later drags back to origin.
+				pendingRef.current = null;
+			}
+		};
+		const ignoreMultiClick = (event: MouseEvent) => {
+			if (pendingRef.current?.plain && event.detail >= 2) {
+				pendingRef.current = null;
+			}
+		};
 		const finish = (event: PointerEvent) => {
 			const pending = pendingRef.current;
 			if (!pending || pending.pointerId !== event.pointerId) return;
@@ -362,15 +419,20 @@ export function useStructuredTerminalLinkActivation(
 		// A modifier released in another window never reaches this one.
 		const reset = () => {
 			pendingRef.current = null;
+			pointerRef.current = null;
 			modifiersRef.current = NO_MODIFIERS;
 			refresh();
 		};
+		window.addEventListener("pointermove", trackDragSlop);
+		window.addEventListener("mousedown", ignoreMultiClick);
 		window.addEventListener("pointerup", finish);
 		window.addEventListener("pointercancel", cancel);
 		window.addEventListener("keydown", followModifiers, true);
 		window.addEventListener("keyup", followModifiers, true);
 		window.addEventListener("blur", reset);
 		return () => {
+			window.removeEventListener("pointermove", trackDragSlop);
+			window.removeEventListener("mousedown", ignoreMultiClick);
 			window.removeEventListener("pointerup", finish);
 			window.removeEventListener("pointercancel", cancel);
 			window.removeEventListener("keydown", followModifiers, true);

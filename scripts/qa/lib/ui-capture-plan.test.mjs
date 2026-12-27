@@ -65,12 +65,34 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the Markdown diagram and source at both panel widths in both themes", () => {
+    for (const width of [380, 960]) {
+      const fixture = UI_CAPTURE_FIXTURES[width === 380 ? "markdown-svg-narrow" : "markdown-svg"];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["picture", "source", "wide", "tall"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows the old Host update in the large window in both languages, widths and themes", () => {
     for (const width of [1100, 720]) {
       const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
       expect(fixture?.viewport.width).toBe(width);
       expect(uiCaptureViews(fixture)).toEqual(
         ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
+  it("shows the hint on hiding the agent update progress, running and stopped, in both languages, widths and themes", () => {
+    for (const name of ["agent-update-progress", "agent-update-progress-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 380 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"]
           .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
       );
     }

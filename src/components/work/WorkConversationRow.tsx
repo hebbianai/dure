@@ -3,7 +3,8 @@ import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { agentRecoveryText } from "@/components/agents/AgentRow";
+import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { exitedOnItsOwn, type NeedsPerson } from "@/lib/agents/needsPerson";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { saidUnreachable } from "@/lib/platform/backendStatus";
-import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
+import { newestIsReaders, readerMessageUnanswered, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
@@ -60,13 +61,15 @@ const AWAY_WORDS = {
  * Settings → Backends says its backend reaches nothing and whether its
  * provider exited on its own (`useNeedsPerson`): `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
- * the row's accessible name alone. */
+ * the row's accessible name alone. `stopped`: the words say why it
+ * stopped, so a compact row, which shows none, says them there too. */
 function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; resting?: true } {
+): { words?: string; state?: string; ended?: true; resting?: true; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
+	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
 		markedUnread || (row.direct !== undefined && waitsForPerson(row.direct));
 	const unreachable = useBackendCompatibilityStore(
@@ -75,12 +78,14 @@ function useAgentWords(
 	const now = rowAgentNow(
 		useAppAgentNow(
 			row.agent?.id,
-			messageWaits ? row.direct?.newest.atMs : undefined,
+			unanswered ? row.direct?.newest.atMs : undefined,
 		),
 		{
 			words: row.direct !== undefined,
 			messageWaits,
+			unanswered,
 			wordsWait,
+			asks: (row.direct?.asking ?? 0) > 0,
 			unreachable,
 			exitedAlone: row.agent !== undefined && exitedOnItsOwn(need),
 		},
@@ -89,22 +94,29 @@ function useAgentWords(
 		now?.kind === "responding" ? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
-		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
+		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
 	if (!now) return {};
+	// The row has one time, its newest message's.
+	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
+	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
-		const said = !resting
-			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
-			: now.messageWaits
-				? t("work.conversations.restingMessageWaits")
-				: resting;
+		const said = now.restsAfterFailure
+			? stopWords({}).text
+			: !resting
+				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+				: now.messageWaits
+					? t("work.conversations.restingMessageWaits")
+					: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
 			...(resting ? { resting: true as const } : {}),
+			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
+	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
 	const word = t(
 		now.unconfirmed
 			? "agents.progress.unconfirmed"
@@ -243,7 +255,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? "waiting" : waitsForLead ? "waiting" : session)}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.resting ? (said.stopped ? "error" : "waiting") : waitsForLead ? "waiting" : session)}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -264,6 +276,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 								</span>
 								{account && <RowAccount account={account} />}
 								{said.state && <span className="sr-only">, {said.state}</span>}
+								{compact && said.stopped && <span className="sr-only">, {said.words}</span>}
 								{compact && waitsForLead && <span className="sr-only">, {t("work.conversations.waitsForLead")}</span>}
 								{pinMark && row.agent?.pinned !== undefined && (
 									<Pin

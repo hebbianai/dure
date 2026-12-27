@@ -19,7 +19,9 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import { currentLang, t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 import type { Provider } from "@/types";
@@ -92,6 +94,20 @@ interface ChatTurnFailureSurface {
 	/** Sends the latest failed turn's message again; none while the session
 	 * cannot, or once it did. */
 	readonly resend: (() => void) | undefined;
+	/** The message whose delivery Dure could not confirm that the session
+	 * can send again now (`unconfirmedToSendAgain`), and the send. */
+	readonly sendAgainFor: string | undefined;
+	readonly sendAgain: ((clientMessageId: string) => void) | undefined;
+	readonly goOn: ChatGoOn | undefined;
+}
+
+/** Tells the agent to go on from where it stopped (#4550). */
+export interface ChatGoOn {
+	readonly run: () => void;
+	/** It was told, or is being told. */
+	readonly told: boolean;
+	/** Why the last press didn't reach it. */
+	readonly note?: string;
 }
 
 const ChatTurnFailureSurfaceContext =
@@ -114,6 +130,9 @@ export function ChatTurnFailureSurfaceProvider({
 	offersModelPicker = false,
 	openModelPicker,
 	resend,
+	goOn,
+	sendAgainFor,
+	sendAgain,
 	children,
 }: {
 	recovery?: ChatTurnFailureRecovery;
@@ -121,20 +140,36 @@ export function ChatTurnFailureSurfaceProvider({
 	/** Where a surface without a composer of the Agent chooses its model. */
 	openModelPicker?: () => void;
 	resend?: () => void;
+	goOn?: ChatGoOn;
+	sendAgainFor?: string;
+	sendAgain?: (clientMessageId: string) => void;
 	children: ReactNode;
 }) {
 	const requests = useModelPickerRequests();
 	const modelPicker = offersModelPicker ? requests : undefined;
 	const chooseModel = openModelPicker ?? modelPicker?.open;
 	const value = useMemo(
-		() => ({ recovery, modelPicker, chooseModel, resend }),
-		[recovery, modelPicker, chooseModel, resend],
+		() => ({ recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain }),
+		[recovery, modelPicker, chooseModel, resend, goOn, sendAgainFor, sendAgain],
 	);
 	return (
 		<ChatTurnFailureSurfaceContext.Provider value={value}>
 			{children}
 		</ChatTurnFailureSurfaceContext.Provider>
 	);
+}
+
+/** Sends the message `clientMessageId` again, whose delivery Dure could not
+ * confirm: the surface's send, or none unless that message is the one its
+ * session can send again now. */
+export function useSendUnconfirmedAgain(
+	clientMessageId: string | null | undefined,
+): (() => void) | undefined {
+	const surface = useContext(ChatTurnFailureSurfaceContext);
+	const sendAgain = surface?.sendAgain;
+	return sendAgain && clientMessageId && surface.sendAgainFor === clientMessageId
+		? () => sendAgain(clientMessageId)
+		: undefined;
 }
 
 /** The one model whose own limit the surface's latest failed turn reached. */
@@ -203,6 +238,7 @@ const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 interface RecoveryAction {
 	readonly label: string;
 	readonly run: () => void;
+	readonly disabled?: boolean;
 	/** What the press means before it, or why it didn't move, in a quiet
 	 * line after the row's buttons. */
 	readonly note?: string;
@@ -248,12 +284,12 @@ export function ChatTurnFailureActions({
 	failure,
 	children,
 }: {
-	/** Absent for a failure whose reason nobody knows. */
-	failure?: TurnFailurePresentation;
+	failure?: Pick<TurnFailurePresentation, "recoveries">;
 	children?: ReactNode;
 }) {
 	const surface = useContext(ChatTurnFailureSurfaceContext);
 	const recovery = surface?.recovery;
+	const environments = cloudProvider("codex")?.environments?.setup;
 	const available: Partial<Record<TurnFailureRecovery, RecoveryAction>> = {
 		...accountActions(recovery),
 		...(surface?.chooseModel
@@ -266,6 +302,22 @@ export function ChatTurnFailureActions({
 			: {}),
 		...(surface?.resend
 			? { retry: { label: t("common.retry"), run: surface.resend } }
+			: {}),
+		...(environments && {
+			set_up_environment: {
+				label: t("agents.chat.cloudStep.setUp"),
+				run: () => void openExternalUrl(environments),
+			},
+		}),
+		...(surface?.goOn
+			? {
+					go_on: {
+						label: t("agents.chat.recovery.goOn"),
+						run: surface.goOn.run,
+						disabled: surface.goOn.told,
+						note: surface.goOn.note,
+					},
+				}
 			: {}),
 		// The same check the model picker's footer runs: Settings > General
 		// reports its outcome.
@@ -284,51 +336,58 @@ export function ChatTurnFailureActions({
 					reason: recovery.moveFailure.reason,
 				})
 			: recovery.moveFailure.reason);
+	// A move Dure couldn't learn of in time is offered again after its
+	// sentence, which says to check where the agent runs first (#2662).
+	const offeredAgain =
+		goOnWith !== undefined && recovery?.moveFailure?.failed === false;
+	const goOnWithActions = goOnWith
+		? [
+				{
+					kind: "go_on_with",
+					label: t(
+						moving
+							? "agents.chat.recovery.goOnWithMoving"
+							: "agents.chat.recovery.goOnWith",
+						{ provider: PROVIDERS[goOnWith.provider].label },
+					),
+					run: goOnWith.run,
+					...(!offeredAgain && {
+						note:
+							moveFailure ||
+							t("agents.chat.recovery.goOnWithNote", {
+								provider: PROVIDERS[goOnWith.provider].label,
+							}),
+					}),
+				},
+			]
+		: [];
+	const failureActions = (failure?.recoveries ?? []).flatMap((kind) => {
+		const action = available[kind];
+		if (!action) return [];
+		const menu =
+			kind === "switch_account" &&
+			recovery?.switchAccount?.again &&
+			recovery.chooseAccount;
+		return [
+			{ kind, ...action },
+			...(menu
+				? [
+						{
+							kind: "choose_account",
+							label: t("agents.chat.recovery.chooseAccount"),
+							run: menu,
+						},
+					]
+				: []),
+		];
+	});
 	const actions = recovery?.answered
 		? []
-		: [
-				// With no account of its own left with room, the move is the
+		: offeredAgain
+			? [...failureActions, ...goOnWithActions]
+			: // With no account of its own left with room, the move is the
 				// step that works now.
-				...(goOnWith
-					? [
-							{
-								kind: "go_on_with",
-								label: t(
-									moving
-										? "agents.chat.recovery.goOnWithMoving"
-										: "agents.chat.recovery.goOnWith",
-									{ provider: PROVIDERS[goOnWith.provider].label },
-								),
-								run: goOnWith.run,
-								note:
-									moveFailure ||
-									t("agents.chat.recovery.goOnWithNote", {
-										provider: PROVIDERS[goOnWith.provider].label,
-									}),
-							},
-						]
-					: []),
-				...(failure?.recoveries ?? []).flatMap((kind) => {
-					const action = available[kind];
-					if (!action) return [];
-					const menu =
-						kind === "switch_account" &&
-						recovery?.switchAccount?.again &&
-						recovery.chooseAccount;
-					return [
-						{ kind, ...action },
-						...(menu
-							? [
-									{
-										kind: "choose_account",
-										label: t("agents.chat.recovery.chooseAccount"),
-										run: menu,
-									},
-								]
-							: []),
-					];
-				}),
-			];
+				[...goOnWithActions, ...failureActions];
 	const held = recovery?.held;
 	const notes = [
 		held &&
@@ -340,8 +399,9 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
-		// A failed move whose offer no longer holds still says why.
-		!goOnWith && !recovery?.answered && moveFailure,
+		// A failed move whose offer no longer holds still says why, and one
+		// offered again says it before the buttons.
+		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,
 	].filter((note): note is string => typeof note === "string");
 	const actionNotes = actions.flatMap((action: RecoveryAction) =>
 		action.note ? [action.note] : [],
@@ -363,7 +423,7 @@ export function ChatTurnFailureActions({
 					variant="outline"
 					wrap
 					className={CHAT_QUIET_ACTION}
-					disabled={moving}
+					disabled={moving || action.disabled}
 					onClick={action.run}
 				>
 					{action.label}

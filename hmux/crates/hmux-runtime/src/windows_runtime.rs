@@ -121,12 +121,7 @@ use windows_provider_environment::provider_environment;
 use crate::structured_upstream::StructuredUpstream;
 use windows_terminal::WindowsTerminalSurface;
 use crate::controller_input_effect::ControllerInputEffect;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, GetProcessTimes, OpenProcess,
     PROCESS_QUERY_LIMITED_INFORMATION,
@@ -310,6 +305,8 @@ struct WindowsHostLaunchPacket {
     retirement_policy: Option<SessionRetirementPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 fn main() {
@@ -557,6 +554,7 @@ fn launch_managed_with_lineage(
         launch_owner_proof: None,
         retirement_policy: None,
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
@@ -1123,6 +1121,7 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         launch_owner_proof: Some(launch_owner_proof.clone()),
         retirement_policy: request.retirement_policy(),
         first_run_prompts: Vec::new(),
+        unattended: false,
     };
     spawn_host(&packet)?;
     Ok(StandaloneCreateReceipt::new(
@@ -1145,7 +1144,9 @@ fn spawn_host_after_preflight(
     // The broker's standard streams are inherited pipe handles. A long-lived
     // Host must not retain them when Windows enables handle inheritance for
     // the launch packet pipe, or the caller can never observe broker EOF.
-    seal_broker_standard_handles()?;
+    hmux_local_platform::standard_handles::keep_from_children().map_err(|error| {
+        format!("Windows Hmux broker could not seal a standard handle before Host launch: {error}")
+    })?;
     let capture_stderr = env::var_os("HMUX_RUNTIME_LOG")
         .filter(|value| !value.is_empty())
         .is_none();
@@ -1236,23 +1237,6 @@ fn spawn_host_after_preflight(
         }
         thread::sleep(READY_POLL);
     }
-}
-
-fn seal_broker_standard_handles() -> Result<()> {
-    for standard_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(standard_handle) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(format!(
-                "Windows Hmux broker could not seal a standard handle before Host launch: {}",
-                io::Error::last_os_error()
-            )
-            .into());
-        }
-    }
-    Ok(())
 }
 
 fn host_is_ready(packet: &WindowsHostLaunchPacket) -> Result<bool> {
@@ -1458,7 +1442,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     // conversation says that it goes on with an agent.
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some(),
+        packet.unattended || packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
     );
     let mut environment = provider_environment(&packet, &fence);
@@ -1817,7 +1801,7 @@ struct WindowsServerState {
     termination_tx: mpsc::SyncSender<()>,
 }
 
-impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
+impl held_fresh_prompt::HostWriterRuntime for WindowsServerState {
     fn admission_signal(&self) -> &agent_prompt_admission::AgentPromptAdmissionSignal {
         &self.agent_prompt_admission
     }
@@ -1834,13 +1818,13 @@ impl held_fresh_prompt::HeldPromptRuntime for WindowsServerState {
         self.stopping.load(Ordering::Acquire)
     }
 
-    fn write_held_prompt(
+    fn write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
         admission: &crate::input_transaction::InputAdmission,
     ) -> Option<crate::input_transaction::InputTransactionOutcome> {
-        self.try_write_held_prompt(intent, input_effect, admission)
+        self.try_write_for_sender(intent, input_effect, admission)
             .ok()
             .flatten()
     }
@@ -1896,11 +1880,11 @@ impl WindowsServerState {
         Ok(transaction)
     }
 
-    /// Writes the brief the Host holds (`held_fresh_prompt`) in the order of
-    /// every structured write, so it never lands inside a reply to the
-    /// provider's output, and keeps the exit from being published before what
+    /// Writes what the Host itself types for a sender (`held_fresh_prompt`,
+    /// `resubmit`) in the order of every structured write, so it never lands
+    /// inside a reply to the provider's output, and keeps the exit from being published before what
     /// it changed. `None` once the Host exits.
-    fn try_write_held_prompt(
+    fn try_write_for_sender(
         &self,
         intent: &terminal_state_protocol::InputIntent,
         input_effect: ControllerInputEffect,
@@ -1930,11 +1914,16 @@ impl WindowsServerState {
         Ok(Some(transaction.outcome))
     }
 
-    fn expire_agent_runtime_state(&self, now: Instant) -> Result<()> {
-        let runtime_state = {
+    /// The Host's own time-based steps, once per `AGENT_RUNTIME_EXPIRY_POLL`.
+    fn expire_agent_runtime_state(self: &Arc<Self>, now: Instant) -> Result<()> {
+        let (runtime_state, resubmit_due) = {
             let mut host = lock(&self.host)?;
-            host.expire_agent_runtime_state(&self.fence, now)?
+            let runtime_state = host.expire_agent_runtime_state(&self.fence, now)?;
+            (runtime_state, host.claim_resubmit(&self.fence, now)?)
         };
+        if resubmit_due {
+            resubmit::start_writer(self);
+        }
         if let Some(runtime_state) = runtime_state {
             self.broadcast_control(FrameBody::AgentRuntimeState(runtime_state));
             self.agent_prompt_admission.notify();
