@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeLaunchSelectionV1,
 	type DureProviderPermissionModeV1,
@@ -7,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import type { PaneActionExecution } from "@/lib/workspace/pane/paneAction";
+import type { Provider } from "@/types";
 import {
 	type AgentRuntimeLaunchFailure,
 	type AgentRuntimeLaunchSelectionView,
@@ -65,6 +67,9 @@ export interface AgentLaunchSelectionPresentationV1 {
 	readonly catalog: {
 		readonly offered: boolean;
 		readonly status: "idle" | "loading" | "failed";
+		/** Provider behind the catalog, so notices and dialogs name it. A
+		 * window that predates it ignores it. */
+		readonly provider?: Provider;
 		/** Why `status` is `"failed"`, when the backend named a specific
 		 * refusal. A window that predates it ignores it. */
 		readonly failure?: ProviderCatalogFailureReason;
@@ -72,6 +77,12 @@ export interface AgentLaunchSelectionPresentationV1 {
 		 * installed program that can't list models). A window that predates it
 		 * ignores it. */
 		readonly allowCustomModel?: true;
+		/** Whether the model menu offers opening sign-in for a missing login. A
+		 * window that predates it ignores it. */
+		readonly allowSignIn?: true;
+		/** Local account profile to sign in when `allowSignIn` is set, if not
+		 * the provider's default login. */
+		readonly signInAccountId?: string;
 	};
 	readonly modelOptions: readonly AgentLaunchSelectionOptionV1[];
 	/** The model menu's footer when a model needs a newer runtime: what this
@@ -428,12 +439,18 @@ export function parseAgentLaunchSelectionPresentation(
 		(catalog.status !== "idle" &&
 			catalog.status !== "loading" &&
 			catalog.status !== "failed") ||
+		(catalog.provider !== undefined &&
+			!PROVIDER_IDS.includes(catalog.provider as Provider)) ||
 		(catalog.failure !== undefined &&
 			!PROVIDER_CATALOG_FAILURE_REASONS.includes(
 				catalog.failure as ProviderCatalogFailureReason,
 			)) ||
 		(catalog.allowCustomModel !== undefined &&
 			catalog.allowCustomModel !== true) ||
+		(catalog.allowSignIn !== undefined && catalog.allowSignIn !== true) ||
+		(catalog.signInAccountId !== undefined &&
+			(!nonEmptyString(catalog.signInAccountId) ||
+				!text(catalog.signInAccountId))) ||
 		!modelOptions ||
 		modelRuntimeNote === null ||
 		modelQuotaNote === null ||
@@ -461,11 +478,18 @@ export function parseAgentLaunchSelectionPresentation(
 		catalog: {
 			offered: catalog.offered,
 			status: catalog.status,
+			...(catalog.provider !== undefined
+				? { provider: catalog.provider as Provider }
+				: {}),
 			...(catalog.failure !== undefined
 				? { failure: catalog.failure as ProviderCatalogFailureReason }
 				: {}),
 			...(catalog.allowCustomModel === true
 				? { allowCustomModel: true as const }
+				: {}),
+			...(catalog.allowSignIn === true ? { allowSignIn: true as const } : {}),
+			...(typeof catalog.signInAccountId === "string"
+				? { signInAccountId: catalog.signInAccountId }
 				: {}),
 		},
 		modelOptions,

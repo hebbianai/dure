@@ -33,10 +33,13 @@ export function providerCatalogFailureReason(
 
 export function providerCatalogFailureText(
 	reason: ProviderCatalogFailureReason,
+	provider?: Provider,
 ): string {
 	switch (reason) {
 		case "version_unsupported":
-			return t("agents.catalog.versionUnsupported");
+			return t("agents.catalog.versionUnsupported", {
+				provider: provider ? PROVIDERS[provider].label : t("common.provider"),
+			});
 		case "not_signed_in":
 			return t("agents.catalog.notSignedIn");
 		case "failed":
@@ -46,22 +49,24 @@ export function providerCatalogFailureText(
 
 /** One status line for a model/effort menu from catalog loading and failure state. */
 export function providerCatalogStatusText({
+	provider,
 	loading = false,
 	error = false,
 	failure,
 }: {
+	provider?: Provider;
 	loading?: boolean;
 	error?: boolean;
 	failure?: ProviderCatalogFailureReason;
 }): string | undefined {
 	if (loading) return t("common.loading");
-	if (failure !== undefined) return providerCatalogFailureText(failure);
+	if (failure !== undefined) return providerCatalogFailureText(failure, provider);
 	if (error) return t("agents.catalog.loadFailed");
 	return undefined;
 }
 
 /** An older installed program that can't list models still lets a person type
- * a model ID when the provider takes a `--model` flag. */
+ * a model name when the provider takes a `--model` flag. */
 export function catalogAllowsCustomModel(
 	provider: Provider,
 	failure?: ProviderCatalogFailureReason,
@@ -70,6 +75,20 @@ export function catalogAllowsCustomModel(
 		failure === "version_unsupported" &&
 		Boolean(PROVIDERS[provider].modelFlag)
 	);
+}
+
+/** Whether a missing-login catalog refusal can offer an in-menu sign-in action
+ * matching Settings → Agents (local CLI sign-in on this computer, or backend
+ * sign-in on a remote host). */
+export function catalogAllowsSignIn(
+	provider: Provider,
+	failure?: ProviderCatalogFailureReason,
+	remote = false,
+): boolean {
+	if (failure !== "not_signed_in") return false;
+	return remote
+		? Boolean(PROVIDERS[provider].backendSignIn)
+		: Boolean(PROVIDERS[provider].loginCmd || PROVIDERS[provider].configEnv);
 }
 
 /** One backend's answer to `provider_catalog.read`. */

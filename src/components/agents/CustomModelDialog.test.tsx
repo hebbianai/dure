@@ -13,15 +13,23 @@ describe("CustomModelDialog", () => {
 		const { rerender } = render(
 			<CustomModelDialog
 				open
+				providerLabel="Grok Build"
 				value="grok-3"
 				onOpenChange={onOpenChange}
 				onSave={onSave}
 			/>,
 		);
 
-		const input = screen.getByLabelText(
-			t("agents.chat.modelLabel"),
-		) as HTMLInputElement;
+		expect(
+			screen.getByText(
+				t("agents.catalog.customModelDescription", { provider: "Grok Build" }),
+			),
+		).toBeTruthy();
+		expect(document.querySelector("label")).toBeNull();
+
+		const input = screen.getByRole("textbox", {
+			name: t("agents.catalog.customModelTitle"),
+		}) as HTMLInputElement;
 		expect(input.value).toBe("grok-3");
 
 		fireEvent.change(input, { target: { value: "bad model!" } });
@@ -43,6 +51,7 @@ describe("CustomModelDialog", () => {
 		rerender(
 			<CustomModelDialog
 				open={false}
+				providerLabel="Grok Build"
 				value="grok-4.5"
 				onOpenChange={onOpenChange}
 				onSave={onSave}
@@ -51,12 +60,15 @@ describe("CustomModelDialog", () => {
 		rerender(
 			<CustomModelDialog
 				open
+				providerLabel="Grok Build"
 				value="grok-4.5"
 				onOpenChange={onOpenChange}
 				onSave={onSave}
 			/>,
 		);
-		const reopened = screen.getByLabelText(t("agents.chat.modelLabel"));
+		const reopened = screen.getByRole("textbox", {
+			name: t("agents.catalog.customModelTitle"),
+		});
 		fireEvent.change(reopened, { target: { value: "   " } });
 		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
 		expect(onSave).toHaveBeenLastCalledWith(null);

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { isProviderModelSelection } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
-import { FormField } from "@/components/common/FormField";
 import {
 	Dialog,
 	DialogContent,
@@ -13,6 +12,7 @@ import {
 	DropdownMenuItem,
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { ErrorText } from "@/components/ui/error-text";
 import { Input } from "@/components/ui/input";
 import { SelectSeparator } from "@/components/ui/select";
 import { SelectOption } from "@/components/ui/select-field";
@@ -23,7 +23,11 @@ import { t } from "@/lib/i18n";
  * `onValueChange` checks for it before treating a value as a model. */
 export const ENTER_MODEL_VALUE = "enter model name";
 
-/** Model menu footer offering manual model ID entry when an older installed
+/** The sign-in footer row's menu value. It has spaces, so no provider model
+ * value (`isProviderModelSelection`) can equal it. */
+export const SIGN_IN_VALUE = "sign in to provider";
+
+/** Model menu footer offering manual model name entry when an older installed
  * program can't list models. Render last inside the menu. */
 export function CustomModelMenuFooter({
 	submenu = false,
@@ -64,16 +68,52 @@ export function CustomModelMenuFooter({
 	);
 }
 
-/** Dialog for entering a model ID manually when an older installed program
+/** Model menu footer offering sign-in when the catalog reports a missing
+ * login. Opens the same sign-in flow as Settings → Agents. */
+export function SignInMenuFooter({
+	providerLabel,
+	submenu = false,
+	onSelect,
+}: {
+	providerLabel: string;
+	submenu?: boolean;
+	onSelect?: () => void;
+}) {
+	const label = t("agents.catalog.signInToProvider", {
+		provider: providerLabel,
+	});
+	if (submenu) {
+		return (
+			<>
+				<DropdownMenuSeparator />
+				<DropdownMenuItem className="text-muted-foreground" onSelect={onSelect}>
+					{label}
+				</DropdownMenuItem>
+			</>
+		);
+	}
+	return (
+		<>
+			<SelectSeparator />
+			<SelectOption value={SIGN_IN_VALUE} className="text-muted-foreground">
+				{label}
+			</SelectOption>
+		</>
+	);
+}
+
+/** Dialog for entering a model name manually when an older installed program
  * can't list models. Empty input restores Auto (`null`); non-empty input is
  * validated against `isProviderModelSelection` before saving. */
 export function CustomModelDialog({
 	open,
+	providerLabel,
 	value,
 	onOpenChange,
 	onSave,
 }: {
 	open: boolean;
+	providerLabel: string;
 	value: string;
 	onOpenChange: (open: boolean) => void;
 	onSave: (value: string | null) => void;
@@ -109,20 +149,16 @@ export function CustomModelDialog({
 				<DialogHeader>
 					<DialogTitle>{t("agents.catalog.customModelTitle")}</DialogTitle>
 					<DialogDescription>
-						{t("agents.catalog.customModelDescription")}
+						{t("agents.catalog.customModelDescription", {
+							provider: providerLabel,
+						})}
 					</DialogDescription>
 				</DialogHeader>
-				<FormField
-					className="py-1"
-					label={t("agents.chat.modelLabel")}
-					error={
-						invalid ? t("agents.catalog.customModelInvalid") : undefined
-					}
-				>
+				<div className="grid gap-2 py-1">
 					<Input
 						autoFocus
+						aria-label={t("agents.catalog.customModelTitle")}
 						value={draft}
-						placeholder={t("agents.catalog.customModelPlaceholder")}
 						maxLength={256}
 						onChange={(event) => {
 							setDraft(event.target.value);
@@ -132,7 +168,12 @@ export function CustomModelDialog({
 							if (event.key === "Enter") submit();
 						}}
 					/>
-				</FormField>
+					{invalid && (
+						<ErrorText className="text-[11px]">
+							{t("agents.catalog.customModelInvalid")}
+						</ErrorText>
+					)}
+				</div>
 				<DialogActionFooter
 					cancelLabel={t("common.cancel")}
 					onCancel={() => onOpenChange(false)}

@@ -6,15 +6,19 @@ import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu
 import {
 	CustomModelDialog,
 	CustomModelMenuFooter,
+	SignInMenuFooter,
 } from "@/components/agents/CustomModelDialog";
 import { useBackendSignIn } from "@/components/agents/useBackendSignIn";
+import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { AgentLaunchSelectionPicker } from "@/components/agents/AgentLaunchSelectionControls";
 import { Cpu, Gauge } from "lucide-react";
 import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNotice";
 import {
 	catalogAllowsCustomModel,
+	catalogAllowsSignIn,
 	providerCatalogStatusText,
 } from "@/lib/agents/providerModels";
+import { providerCatalogSignIn } from "@/lib/agents/providerSignIn";
 import { launchPermissionDescription } from "@/lib/agents/providerPermissions";
 import { ChevronDown } from "lucide-react";
 import {
@@ -64,9 +68,12 @@ export function WorkNewRunLine({
 	const [accountsOpen, setAccountsOpen] = useState(false);
 	const [manageOpen, setManageOpen] = useState(false);
 	const [customModelOpen, setCustomModelOpen] = useState(false);
+	const localSignIn = useSignInDialog();
 	const { choices, change, hosts, accountChoices, models, efforts, providers } =
 		state;
+	const providerLabel = PROVIDERS[choices.provider].label;
 	const catalogStatus = providerCatalogStatusText({
+		provider: choices.provider,
 		loading: state.catalog.loading,
 		error: state.catalog.error,
 		failure: state.catalog.failure,
@@ -115,6 +122,27 @@ export function WorkNewRunLine({
 	const accountName = account
 		? accountChoiceLabel(account)
 		: t("agents.quickDispatch.defaultAccount");
+	const allowSignIn = choices.hostId
+		? Boolean(
+				signIn.actions?.add &&
+					catalogAllowsSignIn(choices.provider, state.catalog.failure, true),
+			)
+		: catalogAllowsSignIn(choices.provider, state.catalog.failure, false);
+	const openCatalogSignIn = () => {
+		if (choices.hostId) {
+			signIn.actions?.add();
+			return;
+		}
+		void localSignIn.open(
+			providerCatalogSignIn(
+				choices.provider,
+				choices.accountId ?? undefined,
+				() => {
+					void state.catalog.refresh();
+				},
+			),
+		);
+	};
 	const modelOption = models.options.find(
 		(option) => option.value === choices.model,
 	)?.label;
@@ -304,11 +332,22 @@ export function WorkNewRunLine({
 								display={model}
 								status={catalogStatus}
 								footer={
-									allowCustomModel && (
-										<CustomModelMenuFooter
-											submenu
-											onSelect={() => setCustomModelOpen(true)}
-										/>
+									(allowCustomModel || allowSignIn) && (
+										<>
+											{allowCustomModel && (
+												<CustomModelMenuFooter
+													submenu
+													onSelect={() => setCustomModelOpen(true)}
+												/>
+											)}
+											{allowSignIn && (
+												<SignInMenuFooter
+													submenu
+													providerLabel={providerLabel}
+													onSelect={openCatalogSignIn}
+												/>
+											)}
+										</>
 									)
 								}
 								onOpenChange={state.catalog.onOpenChange}
@@ -411,8 +450,10 @@ export function WorkNewRunLine({
 			</DropdownMenu>
 			{manageOpen && <AccountsDialog onClose={() => setManageOpen(false)} />}
 			{signIn.dialog}
+			{localSignIn.dialog}
 			<CustomModelDialog
 				open={customModelOpen}
+				providerLabel={providerLabel}
 				value={choices.model ?? ""}
 				onOpenChange={setCustomModelOpen}
 				onSave={(model) => change({ model, effort: null })}

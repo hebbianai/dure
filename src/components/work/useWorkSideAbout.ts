@@ -8,6 +8,7 @@ import {
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useAgentRuntimeReplacing } from "@/components/work/useAgentRuntimeReplacing";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { agentLoginAccount } from "@/lib/agents/agentAccountChoices";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import {
 	AmbiguousAgentRuntimeTargetError,
@@ -49,7 +50,7 @@ import {
 	workTeamGithubCache,
 } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 type WorkSideAgentRunState = "working" | "resting" | "ended";
 
@@ -166,6 +167,7 @@ export function useWorkSideAboutLaunch(
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
+	readonly signInAccount?: AccountProfile;
 	readonly onSelectField: (
 		field: "model" | "effort",
 		value: string | null,
@@ -303,6 +305,10 @@ export function useWorkSideAboutLaunch(
 		() => pendingLaunchSelectionChange(storedAgent, selection),
 		[storedAgent, selection],
 	);
+	const signInAccount = useMemo(
+		() => agentLoginAccount(resolvedAgent, resolvedProject, accounts),
+		[resolvedAgent, resolvedProject, accounts],
+	);
 	const facts = useMemo(
 		() =>
 			resolveAboutLaunchFacts({
@@ -313,6 +319,9 @@ export function useWorkSideAboutLaunch(
 				catalogLoading: catalog.loading,
 				catalogError: catalog.error,
 				catalogFailure: catalog.failure,
+				catalogRemote:
+					resolvedProfileId !== undefined &&
+					resolvedProfileId !== LOCAL_BACKEND_PROFILE,
 				editable,
 				busy: switching,
 				unread,
@@ -325,6 +334,7 @@ export function useWorkSideAboutLaunch(
 			catalog.loading,
 			catalog.error,
 			catalog.failure,
+			resolvedProfileId,
 			editable,
 			switching,
 			unread,
@@ -451,6 +461,7 @@ export function useWorkSideAboutLaunch(
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,
+		signInAccount,
 		onSelectField,
 		onCheckUpdates,
 	};

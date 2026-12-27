@@ -70,6 +70,7 @@ describe("launch selection presentation", () => {
 			catalog: {
 				offered: true,
 				status: "failed" as const,
+				provider: "grok" as const,
 				failure: "version_unsupported" as const,
 				allowCustomModel: true as const,
 			},
@@ -85,7 +86,10 @@ describe("launch selection presentation", () => {
 			catalog: {
 				offered: true,
 				status: "failed" as const,
+				provider: "grok" as const,
 				failure: "not_signed_in" as const,
+				allowSignIn: true as const,
+				signInAccountId: "acc-1",
 			},
 		};
 		expect(
@@ -103,7 +107,19 @@ describe("launch selection presentation", () => {
 		expect(
 			parseAgentLaunchSelectionPresentation({
 				...base,
+				catalog: { offered: true, status: "failed", provider: "unknown" },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...base,
 				catalog: { offered: true, status: "failed", allowCustomModel: false },
+			}),
+		).toBeUndefined();
+		expect(
+			parseAgentLaunchSelectionPresentation({
+				...base,
+				catalog: { offered: true, status: "failed", allowSignIn: false },
 			}),
 		).toBeUndefined();
 	});

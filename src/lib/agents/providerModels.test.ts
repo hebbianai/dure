@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	catalogAllowsCustomModel,
+	catalogAllowsSignIn,
 	catalogEffortOptions,
 	catalogModelMenu,
 	humanizeModelId,
@@ -199,13 +200,13 @@ describe("provider catalog failure reasons", () => {
 		).toBe("failed");
 		expect(providerCatalogFailureReason(new Error("boom"))).toBe("failed");
 
-		expect(providerCatalogFailureText("version_unsupported")).toBe(
-			t("agents.catalog.versionUnsupported"),
+		expect(providerCatalogFailureText("version_unsupported", "grok")).toBe(
+			t("agents.catalog.versionUnsupported", { provider: "Grok Build" }),
 		);
-		expect(providerCatalogFailureText("not_signed_in")).toBe(
+		expect(providerCatalogFailureText("not_signed_in", "grok")).toBe(
 			t("agents.catalog.notSignedIn"),
 		);
-		expect(providerCatalogFailureText("failed")).toBe(
+		expect(providerCatalogFailureText("failed", "grok")).toBe(
 			t("agents.catalog.loadFailed"),
 		);
 	});
@@ -216,5 +217,15 @@ describe("provider catalog failure reasons", () => {
 		expect(catalogAllowsCustomModel("grok", "failed")).toBe(false);
 		expect(catalogAllowsCustomModel("grok", undefined)).toBe(false);
 		expect(catalogAllowsCustomModel("amp", "version_unsupported")).toBe(false);
+	});
+
+	it("offers in-menu sign-in only when missing login and the host supports sign-in for that provider", () => {
+		expect(catalogAllowsSignIn("grok", "not_signed_in", false)).toBe(true);
+		expect(catalogAllowsSignIn("grok", "not_signed_in", true)).toBe(false);
+		expect(catalogAllowsSignIn("claude", "not_signed_in", true)).toBe(true);
+		expect(catalogAllowsSignIn("grok", "version_unsupported", false)).toBe(
+			false,
+		);
+		expect(catalogAllowsSignIn("gemini", "not_signed_in", false)).toBe(false);
 	});
 });

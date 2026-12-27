@@ -12,6 +12,7 @@ import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/pre
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { openSelect } from "@/test/select";
+import { PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	readWorkClaims: vi.fn(),
@@ -112,13 +113,17 @@ it("lets a person enter a model name in Work About when the installed version ca
 	render(<WorkSideAbout agent={agent} />);
 	openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 	expect(
-		await screen.findByText(t("agents.catalog.versionUnsupported")),
+		await screen.findByText(
+			t("agents.catalog.versionUnsupported", {
+				provider: PROVIDERS[agent.provider].label,
+			}),
+		),
 	).toBeTruthy();
 	fireEvent.click(
 		screen.getByRole("option", { name: t("agents.catalog.enterModelName") }),
 	);
 	const input = await screen.findByRole("textbox", {
-		name: t("agents.chat.modelLabel"),
+		name: t("agents.catalog.customModelTitle"),
 	});
 	fireEvent.change(input, { target: { value: "custom-model-1" } });
 	fireEvent.click(screen.getByRole("button", { name: t("common.save") }));

@@ -177,7 +177,7 @@ describe("resolveAboutLaunchFacts", () => {
 		).toEqual({});
 	});
 
-	it("surfaces unsupported-version and sign-in catalog refusals and allows custom model entry only for unsupported versions", () => {
+	it("surfaces unsupported-version and sign-in catalog refusals and allows custom model entry or local sign-in accordingly", () => {
 		const unsupported = resolveAboutLaunchFacts({
 			provider: "grok",
 			selection: { model: null, effort: null },
@@ -185,9 +185,12 @@ describe("resolveAboutLaunchFacts", () => {
 			editable: true,
 		});
 		expect(unsupported.model).toMatchObject({
-			status: t("agents.catalog.versionUnsupported"),
+			status: t("agents.catalog.versionUnsupported", {
+				provider: "Grok Build",
+			}),
 			allowCustomModel: true,
 		});
+		expect(unsupported.model?.allowSignIn).toBeUndefined();
 
 		const signedOut = resolveAboutLaunchFacts({
 			provider: "grok",
@@ -197,6 +200,16 @@ describe("resolveAboutLaunchFacts", () => {
 		});
 		expect(signedOut.model?.status).toBe(t("agents.catalog.notSignedIn"));
 		expect(signedOut.model?.allowCustomModel).toBeUndefined();
+		expect(signedOut.model?.allowSignIn).toBe(true);
+
+		const remoteSignedOut = resolveAboutLaunchFacts({
+			provider: "grok",
+			selection: { model: null, effort: null },
+			catalogFailure: "not_signed_in",
+			catalogRemote: true,
+			editable: true,
+		});
+		expect(remoteSignedOut.model?.allowSignIn).toBeUndefined();
 	});
 });
 

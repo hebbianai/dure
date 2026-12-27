@@ -24,10 +24,16 @@ vi.mock("@/lib/platform/updater", async (orig) => ({
 	...(await orig<object>()),
 	checkForAppUpdatesInSettings: vi.fn(),
 }));
-const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
+const { usageRecentMock, signInDialogOpenMock } = vi.hoisted(() => ({
+	usageRecentMock: vi.fn(),
+	signInDialogOpenMock: vi.fn(),
+}));
 vi.mock("@/lib/ipc", async (orig) => ({
 	...(await orig<object>()),
 	usageRecent: usageRecentMock,
+}));
+vi.mock("@/components/agents/useSignInDialog", () => ({
+	useSignInDialog: () => ({ open: signInDialogOpenMock, dialog: null }),
 }));
 
 
@@ -35,6 +41,7 @@ describe("AgentLaunchSelectionControls", () => {
 	afterEach(() => {
 		cleanup();
 		usageRecentMock.mockReset();
+		signInDialogOpenMock.mockReset();
 	});
 
 	it("marks the model whose quota is used up on the Agent's Antigravity account, and says until when", async () => {
@@ -864,14 +871,16 @@ describe("AgentLaunchSelectionControls", () => {
 		);
 		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
 		expect(
-			await screen.findByText(t("agents.catalog.versionUnsupported")),
+			await screen.findByText(
+				t("agents.catalog.versionUnsupported", { provider: "Grok Build" }),
+			),
 		).toBeTruthy();
 		fireEvent.click(
 			screen.getByRole("option", { name: t("agents.catalog.enterModelName") }),
 		);
 
 		const input = await screen.findByRole("textbox", {
-			name: t("agents.chat.modelLabel"),
+			name: t("agents.catalog.customModelTitle"),
 		});
 		fireEvent.change(input, { target: { value: "bad model!" } });
 		fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
@@ -889,10 +898,11 @@ describe("AgentLaunchSelectionControls", () => {
 		).toEqual({ model: "grok-4.5", effort: null, permissionMode: "default" });
 	});
 
-	it("tells the person to sign in when the catalog reports a missing login without offering custom model entry", async () => {
+	it("offers provider sign-in when the catalog reports a missing login without offering custom model entry", async () => {
 		const launch = launchView({ loaded: true, model: null, effort: null });
 		const catalogSource = {
 			key: "local:grok",
+			profileId: "local",
 			load: vi.fn().mockRejectedValue(
 				new DureBackendRequestError(
 					"provider_catalog_not_signed_in",
@@ -919,5 +929,14 @@ describe("AgentLaunchSelectionControls", () => {
 				name: t("agents.catalog.enterModelName"),
 			}),
 		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("option", {
+				name: t("agents.catalog.signInToProvider", { provider: "Grok Build" }),
+			}),
+		);
+		expect(signInDialogOpenMock).toHaveBeenCalledOnce();
+		expect(signInDialogOpenMock.mock.calls[0]?.[0]).toMatchObject({
+			action: { kind: "command", command: "grok login" },
+		});
 	});
 });

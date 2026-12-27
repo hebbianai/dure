@@ -185,6 +185,7 @@ function Fixture() {
 				{(scene === "dialog" || scene === "dialog-invalid") && (
 					<CustomModelDialog
 						open={dialogOpen}
+						providerLabel="Grok Build"
 						value={scene === "dialog-invalid" ? "bad model!" : "grok-4.5"}
 						onOpenChange={setDialogOpen}
 						onSave={(model) => setSelection((current) => ({ ...current, model }))}
