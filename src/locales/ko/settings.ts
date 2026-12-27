@@ -34,7 +34,7 @@ export const settings: Record<string, string> = {
 	"settings.agents.any": "여유 있는 모든 계정",
 	"settings.agents.chosen": "선택한 계정 {count}개",
 	"settings.agents.chosenOne": "선택한 계정 1개",
-	"settings.agents.roomUnread": "{count}개 사용 가능, {unread}개 아직 확인 안 함",
+	"settings.agents.roomUnread": "{count}개 여유 있음, {unread}개 미확인",
 	"settings.agents.missing": "폴더 없음",
 	"settings.agents.readded": "다시 추가됨. 이전 로그인 사용 중 · {names}",
 	"settings.agents.hookTrust": "훅 신뢰 설정 필요",
