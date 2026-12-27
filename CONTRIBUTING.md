@@ -571,8 +571,8 @@ Hmux links the Ghostty VT core from a proof, which
 hash-checked Zig toolchain. A Mac with Apple silicon builds the proof for every
 target. A Linux x86_64 computer builds the ones for `x86_64-unknown-linux-musl`
 and `aarch64-unknown-linux-musl`, the static targets that Dure ships, with the
-same bytes; the proof script pins those bytes, so either host refuses a proof
-with others. That is enough to test Hmux and to build the Linux desktop supply.
+same bytes; the proof script pins those bytes, so either host builds a proof
+with others once more and refuses it if it differs again. That is enough to test Hmux and to build the Linux desktop supply.
 The Windows proof also needs a reviewed `rust-objcopy`, a macOS ARM64
 executable:
 

@@ -948,12 +948,23 @@ jobs:
         env:
           # Empty on a queue runner: the script's default root persists there.
           DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.environment == 'github-hosted' && format('{0}/dure-ghostty-vt', runner.temp) || '' }}
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
           TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install 1.85.0 --profile minimal
           proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target "$TARGET")"
           test -d "$proof"
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
+      - name: Upload a terminal core library with other bytes
+        # As in the Linux supply (linux-desktop-build.yml).
+        if: always() && matrix.target
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-hmux-tests-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Keep the finished Ghostty VT proof
         # As in the Hmux checks; one part keeps it.
         if: matrix.part == 'ghostty:managed' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
