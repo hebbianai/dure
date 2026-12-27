@@ -80,7 +80,7 @@ pub(super) async fn exercise(
         .await
         .map_err(|error| error.to_string())?;
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         let body = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Emulation fixture</title><style>body{margin:0;background:#426f90}button{position:fixed;right:8px;bottom:8px;width:80px;height:40px} @media print{body{background:#935277}}</style><button id=corner onclick='window.clicks++'>Corner</button><a id=download href=data:application/octet-stream;base64,cGFnZQ== download=page.bin>Download</a><script>window.clicks=0</script>";
         while let Ok((mut socket, _)) = listener.accept().await {
             let mut request = [0; 4096];

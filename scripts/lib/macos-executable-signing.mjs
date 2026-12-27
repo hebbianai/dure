@@ -78,7 +78,13 @@ export function verifyMacosAppCode(app, identity, check) {
 	if (!team) throw new Error("macos_distribution_developer_id_required");
 	check("app_signature", "codesign", ["--verify", "--deep", "--strict", "--test-requirement", `${developerId} and certificate leaf[subject.OU] = "${team}"`, app]);
 	requireProtection(check("app_identity", "codesign", ["--display", "--verbose=4", app]), "app");
-	for (const file of machOExecutablesUnder(path.join(app, "Contents", "Resources"))) {
+	verifyMacosExecutables(machOExecutablesUnder(path.join(app, "Contents", "Resources")), check);
+}
+
+/** Programs that no app signature vouches for: each has a Developer ID, the
+ * hardened runtime and a secure timestamp of its own. */
+export function verifyMacosExecutables(files, check) {
+	for (const file of files) {
 		// Vendor-signed Node keeps its own valid Developer ID and entitlements.
 		check("resource_signature", "codesign", ["--verify", "--strict", "--all-architectures", "--test-requirement", developerId, file]);
 		requireProtection(check("resource_identity", "codesign", ["--display", "--verbose=4", file]), "resource");

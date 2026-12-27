@@ -299,6 +299,22 @@ impl SessionHost {
         Ok(replay.attention_response_admitted(response, read, Instant::now()))
     }
 
+    /// How a Host that can not settle the provider's output read it before a
+    /// write at `now`; see `TerminalReplay::read_without_settling`.
+    pub fn read_without_settling(
+        &self,
+        expected_fence: &SessionFence,
+        now: Instant,
+    ) -> Result<ProgramStatusRead, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.read_without_settling(now))
+    }
+
     /// Whether one attention response waits at `now` before its key is
     /// written; see `TerminalReplay::attention_response_waits`.
     pub fn attention_response_waits(

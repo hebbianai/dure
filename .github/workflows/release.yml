@@ -37,15 +37,15 @@ jobs:
   source:
     if: github.repository == 'hebbianai/dure' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: read
     outputs:
       tag: ${{ steps.admission.outputs.tag }}
       source_sha: ${{ steps.admission.outputs.sourceSha }}
-      # The newest published release; the next version follows it even while
-      # main's version lines are still behind it (#1598).
+      # The newest version a release run reserved, published or not; the next
+      # version follows it even while main's version lines are behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
       # Only a release of main itself, whose source is a first-parent commit of
@@ -470,6 +470,14 @@ jobs:
             set --
             package=src-tauri/tauri.macos-package.conf.json
             if [ -f "$package" ]; then set -- --config "$package"; fi
+            # The SSH host programs are files of the release, and the app
+            # lists their digests (#4117). The app's own build packs them
+            # after it signed them. An earlier source carries them itself.
+            tools=src-tauri/tauri.host-tools.conf.json
+            if [ -f "$tools" ]; then
+              set -- "$@" --config "$tools"
+              export DURE_HOST_TOOLS_ARCHIVES="$RUNNER_TEMP/host-tools"
+            fi
             node ../scripts/run-with-foreground-priority.mjs --label "release build" -- node scripts/run-with-build-storage.mjs full -- corepack pnpm tauri build --config src-tauri/tauri.beta.conf.json "$@" --bundles app
           )
           # Tauri signs every target with one entitlements file, and the Hmux
@@ -530,7 +538,7 @@ jobs:
         run: >-
           node ../scripts/validate-release-assets.mjs src-tauri/target/release/bundle "$GITHUB_OUTPUT"
           ${PROFILE:+--entitlements "$ENTITLEMENTS" --profile "$PROFILE"}
-      - name: Stage four immutable files
+      - name: Stage the immutable files
         env:
           TAG: ${{ needs.version.outputs.tag }}
           DMG: ${{ steps.assets.outputs.dmg }}
@@ -540,6 +548,10 @@ jobs:
           node ../scripts/build-latest-json.mjs "${TAG#v}" "$SIGNATURE" Dure.app.tar.gz hebbianai/dure beta
           mkdir "$RUNNER_TEMP/release-assets"
           cp "$DMG" "$ARCHIVE" "$SIGNATURE" latest.json "$RUNNER_TEMP/release-assets/"
+          if [ -d "$RUNNER_TEMP/host-tools" ]; then cp "$RUNNER_TEMP"/host-tools/*.tar.gz "$RUNNER_TEMP/release-assets/"; fi
+          # An app that downloads its SSH host programs never leaves here
+          # without the files it lists.
+          node ../scripts/host-tools.mjs check src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources "$RUNNER_TEMP/release-assets" "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-${{ needs.version.outputs.tag }}
@@ -584,6 +596,7 @@ jobs:
       tauri-config: src-tauri/tauri.beta.conf.json
       artifact-prefix: linux-packages-${{ needs.version.outputs.tag }}
       telemetry: true
+      published-host-tools: true
       # As the macOS build, a release of main starts from the compiled
       # dependencies of the last one and keeps its own.
       release-dependencies: ${{ needs.source.outputs.release_of_main == 'true' }}
@@ -655,6 +668,21 @@ jobs:
           pattern: linux-packages-${{ needs.version.outputs.tag }}-{x86_64,aarch64}
           merge-multiple: true
           path: ${{ runner.temp }}/linux-packages
+      # The Debian packages' lists are compared with the archives in the draft,
+      # `verify` and `publish`, which also hold every package to these bytes.
+      - name: Check the AppImages' lists of the SSH host programs
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          if [ ! -f src-tauri/tauri.host-tools.conf.json ]; then
+            echo "This source's packages carry the programs; nothing to check."
+            exit 0
+          fi
+          if ! command -v unsquashfs >/dev/null; then
+            sh ../scripts/ci-apt-update.sh
+            sudo apt-get install -y --no-install-recommends squashfs-tools
+          fi
+          node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages" "${TAG#v}"
       - name: Sign the Linux packages
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

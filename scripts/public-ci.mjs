@@ -60,9 +60,8 @@ import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { entryReplaced, mergeQueueEntryBase, mergeQueueEntryPullRequest, queueBranchCommits } from "./lib/main-merge-queue.mjs";
-import { isReleaseTag } from "./lib/public-release-contract.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
-import { replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
+import { isReleaseTag, replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
 import {
   classifyChangedPaths,
   gitDiffNameOnlyArgs,
@@ -186,6 +185,7 @@ const CODE_RESULTS = Object.freeze({
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   HMUX_LINUX_RESULT: "RUN_HMUX_CHECKS",
   APP_LINTS_RESULT: "RUN_APP_CHECKS",
+  APP_BUILD_RESULT: "RUN_APP_TESTS",
   APP_RESULT: "RUN_APP_TESTS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
