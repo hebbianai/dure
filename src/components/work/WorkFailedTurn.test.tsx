@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
+import { HubModelOffers } from "@/components/hub/HubModelOffers";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
@@ -17,9 +18,12 @@ import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
+import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
@@ -43,9 +47,12 @@ vi.mock("@/lib/toast", async (original) => ({
 	showErrorToast: calls.toast,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
-vi.mock("@/components/work/useWorkLaunchSelection", () => ({
-	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false, catalogSource: { key: "models", load: async () => ({ models }) } }),
-}));
+vi.mock("@/components/work/useWorkLaunchSelection", async () => {
+	const { useAgentRuntimeReplacing } = await import("@/components/work/useAgentRuntimeReplacing");
+	return {
+		useWorkLaunchSelection: (agent: Agent) => ({ launch: calls.launch(), busy: useAgentRuntimeReplacing(agent), catalogSource: { key: "models", load: async () => ({ models }) } }),
+	};
+});
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
 	useBackendLogins: (profileId?: string) => calls.logins(profileId),
@@ -848,6 +855,91 @@ it("offers the same in the Chat beside the card, and a press in either answers b
 	expect(calls.tell).toHaveBeenCalledOnce();
 	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
 	height.mockRestore();
+});
+
+it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and says on its row what came of it (#4621)", async (kind) => {
+	const switched = groupLimit(2);
+	const itemId = "failed-phone";
+	if (kind === "terminal") stoppedAtGroup(14_020);
+	else {
+		const { page } = chatComposerSessionFixture("claude");
+		failed("usage_limit", { page: page && { ...page, latestFailure: { itemId, createdAtMs: 14_021, reason: "usage_limit", userInput: "Review the login" } } }, groupedChat);
+		useAgentAttention.setState({ chatLimits: { chatty: resetsAtMs } });
+	}
+	cleanup();
+	useStore.setState({ agents: [kind === "terminal" ? grouped : groupedChat] });
+	render(<HubModelOffers />);
+	const offered = () => useModelOffers.getState().chatty?.offer;
+	await waitFor(() => expect(offered()).toMatchObject({ group: claudeGroup, model: "gemini-4-neon", name: "Gemini 4 Neon" }));
+	expect(offered()).not.toHaveProperty("moving");
+	const { stop = "", model = "" } = offered() ?? {};
+	if (kind === "chat") expect(stop).toBe(itemId);
+	const answers: unknown[] = [];
+	const fromPhone = (setting: { stop: string; model: string }) =>
+		act(() => answerHubAgentSetting(
+			{ request_id: "r", agent_id: "chatty", setting: { kind: "go_on_with_model", ...setting } },
+			async (_, reply) => void answers.push(reply.applied || reply.code),
+		));
+
+	// A stop or a model the row no longer shows changes nothing.
+	await fromPhone({ stop: "an-earlier-stop", model });
+	await fromPhone({ stop, model: "claude-opus-5.5" });
+	expect(answers).toEqual(["apply_failed", "apply_failed"]);
+	expect(switched).not.toHaveBeenCalled();
+
+	calls.tell.mockResolvedValue({ taken: false, notice: { reason: "unavailable" } });
+	await fromPhone({ stop, model });
+	await waitFor(() => expect(offered()?.failed).toBe("untold"));
+	calls.tell.mockResolvedValue({ taken: true });
+	await fromPhone({ stop, model });
+	expect(answers.slice(2)).toEqual([true, true]);
+	expect(calls.tell).toHaveBeenCalledTimes(2);
+	// It was told: nothing is offered, and a late second press tells it nothing.
+	await waitFor(() => expect(offered()).toBeUndefined());
+	await fromPhone({ stop, model });
+	expect(answers.slice(4)).toEqual(["apply_failed"]);
+	expect(calls.tell).toHaveBeenCalledTimes(2);
+});
+
+it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	stoppedAtGroup(14_023);
+	cleanup();
+	useStore.setState({ agents: [grouped] });
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	await act(async () => useModelOffers.getState().chatty?.run());
+	expect(calls.tell).toHaveBeenCalledOnce();
+	// The model's own runtime took over. The backend still lists the old stop.
+	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+});
+
+it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
+	groupLimit(2);
+	stoppedAtGroup(14_024);
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	let ended = () => {};
+	act(() => { ended = beginManagedCredentialSwitchTransition("chatty"); });
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+	// Its model stays, so the button doesn't say that it changes.
+	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
+	act(() => ended());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	expect(useModelOffers.getState().chatty).toBeDefined();
+});
+
+it("offers a phone no model once the agent stands on its limit no more (#4621)", async () => {
+	groupLimit(2);
+	stoppedAtGroup(14_022);
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	act(() => useAgentAttention.setState({ recoveryLimits: {} }));
+	expect(useModelOffers.getState().chatty).toBeUndefined();
 });
 
 it("offers no model where the login's other group is used up too (#4621)", async () => {

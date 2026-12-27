@@ -22,7 +22,8 @@
 // `cloud_unanswered` once Dure took its question back.
 // `failed_words`, `failed_limit` and `failed_again` are a turn that failed:
 // with the provider's words alone, at a limit, and for a cause that may pass.
-// `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
+// After the button of a cloud's missing step, `-waiting`, `-other` and `-sent`
+// show what Dure does about it. `-narrow` draws a narrow pane, and `-ko` reads it in Korean.
 // The session is a fixture: nothing runs behind it.
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -31,12 +32,14 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { CloudPushes } from "@/components/settings/CloudPushes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
+import { beginCloudStepWait, updateCloudStepWait } from "@/lib/agents/chat/cloudStepWait";
 import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 import "@/index.css";
 
 const params = new URLSearchParams(location.search);
@@ -465,6 +468,28 @@ if ((cloud || cloudResult || cloudPush || cloudQuestion || lost) && base.page) {
 	base.page.binding.providerId = "codex";
 	base.page.place = { kind: "cloud" };
 	if (cloud && !followup) base.page.binding.providerConversationRef = null;
+}
+
+// After the button of a cloud's missing step: Dure looks for it, found another
+// environment, or sent the message again.
+const step = (["waiting", "other", "sent"] as const).find((state) => variants.includes(state));
+if (cloud && step && base.page) {
+	const itemId = SCENES[scene][3].item.itemId;
+	base.page.binding.executionProfile = {
+		kind: "credential_reference",
+		reference_id: "qa-work",
+		credential_generation: "1",
+	};
+	useStore.setState({
+		agents: [{ id: identity.agentId, name: "tests", provider: "codex", projectId: "qa-project" } as Agent],
+	});
+	beginCloudStepWait(itemId);
+	updateCloudStepWait(itemId, { before: [] });
+	if (step === "other") updateCloudStepWait(itemId, { other: { id: "asenvcfg_web", name: "Web app" } });
+	if (step === "sent") {
+		updateCloudStepWait(itemId, { sent: true });
+		base.resentFailureItemId = itemId;
+	}
 }
 
 function EndedChat() {

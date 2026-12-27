@@ -77,6 +77,7 @@ import { agentSignIn } from "@/lib/agents/chat/agentSignIn";
 import { latestTurnFailure, withChosenLogin } from "@/lib/agents/chat/turnFailureCause";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import { providerMoveTarget } from "@/lib/agents/providerMove";
+import { noteProviderSignedIn } from "@/lib/agents/providerSignIn";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import {
 	supportsAccounts,
@@ -702,6 +703,10 @@ export function StructuredAgentPanel({
 							title,
 							command: signIn.command,
 							closeOnSuccess: true,
+							onExit: ({ exitCode }) => {
+								if (exitCode === 0)
+									noteProviderSignedIn(agent.provider, accountChoices.localAccount(credentialReferenceId));
+							},
 						});
 					} else {
 						await openTerminal(panelProps.containerApi, {
