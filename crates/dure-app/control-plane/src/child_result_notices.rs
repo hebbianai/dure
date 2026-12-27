@@ -110,7 +110,7 @@ async fn pass(
     for other in std::mem::take(&mut notice.others) {
         notice.withdraw(&other).await?;
     }
-    Ok(notice.parts.into_values().collect())
+    Ok(notice.recorded.into_values().collect())
 }
 
 /// Serves one agent conversation operation for a client, a read in `form`
@@ -307,6 +307,7 @@ impl<'a> Notice<'a> {
                 state => (id, state),
             };
             match state {
+                InputState::Awaiting => self.leave_open(&id),
                 InputState::Queued if self.waiting.is_none() => self.waiting = Some(id),
                 InputState::Queued => {
                     self.others.push(id);
@@ -320,6 +321,13 @@ impl<'a> Notice<'a> {
         Ok(())
     }
 
+    // Keep an open steer in the store, out of the notice this pass can
+    // revise or send. Other children can still report their results.
+    fn leave_open(&mut self, id: &AgentClientMessageIdV1) {
+        self.parts
+            .retain(|_, part| part.pending.as_ref().is_none_or(|p| &p.input_id != id));
+    }
+
     async fn apply(&mut self, update: NoticeUpdate) -> Result<(), BackendDispatchError> {
         let NoticeUpdate {
             operation_id,
@@ -327,6 +335,9 @@ impl<'a> Notice<'a> {
             outcome,
         } = update;
         let known = self.parts.get(&operation_id);
+        if known.is_none() && self.recorded.contains_key(&operation_id) {
+            return Ok(());
+        }
         // Nothing to report, or back at what its parent heard: nothing of it
         // waits.
         let outcome =
@@ -423,6 +434,20 @@ impl<'a> Notice<'a> {
             .steer_background_input(&intent)
             .await
             .map_err(failed)?;
+        // A detached steer can already have queued its own copy. Settle
+        // that ID on the next pass instead of also revising it into this one.
+        if steered == InputState::Awaiting
+            || (steered == InputState::SteerRefused
+                && self
+                    .input_state(
+                        &refused_steer_requeue_id(&intent.client_message_id).map_err(failed)?,
+                    )
+                    .await?
+                    != InputState::Undelivered)
+        {
+            self.leave_open(&intent.client_message_id);
+            return Ok(());
+        }
         for (operation_id, before) in held_before {
             let Some(part) = self.parts.get_mut(&operation_id) else {
                 continue;
@@ -477,6 +502,7 @@ impl<'a> Notice<'a> {
             .await
             .map_err(failed)?;
         match held.state {
+            InputState::Awaiting => (),
             InputState::Queued => self.hold(&held.client_message_id),
             InputState::Taken | InputState::Canceled => self.hear(&intent.client_message_id),
             InputState::Undelivered | InputState::SteerRefused => {
@@ -565,7 +591,7 @@ impl<'a> Notice<'a> {
                     _ => "child_result_notice_store_failed",
                 })
             })?;
-        self.recorded = self.parts.clone();
+        self.recorded.extend(self.parts.clone());
         Ok(())
     }
 

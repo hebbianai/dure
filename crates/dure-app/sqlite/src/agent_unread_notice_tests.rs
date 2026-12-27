@@ -214,6 +214,25 @@ async fn a_notice_that_joined_a_cut_turn_waits_again_behind_the_message_that_beg
     let queue = tail(&store).await.queued_inputs.inputs;
     assert_eq!(queue[0].notice, None);
     assert_eq!(queue[1].notice.as_ref(), Some(&notice));
+
+    // Unlike a client's copy, the notice stays Dure's own, which is told
+    // again when the answer to its claim is lost.
+    provider_is_up(&store, 2, 1).await;
+    store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .expect("the new runtime starts the message");
+    let claimed = store
+        .claim_queued_agent_steer(&session(), &runtime(2), 171)
+        .await
+        .unwrap()
+        .expect("the notice joins that turn");
+    assert_eq!(
+        claimed.effect.intent.client_message_id,
+        id("client-link-1-queued")
+    );
+    assert!(!claimed.sent);
 }
 
 /// What became of a Run the agent started began the turn, and the frozen

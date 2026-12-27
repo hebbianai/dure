@@ -2,6 +2,7 @@ use super::*;
 use dure_app::AgentSpawnJournalStore;
 mod claude;
 pub(super) mod conversation;
+pub(super) mod late_prompt;
 mod lifecycle;
 mod progress;
 mod target;
