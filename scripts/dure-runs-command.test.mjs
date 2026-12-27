@@ -6831,3 +6831,30 @@ it("finishes on the execution host and only prints Finish for an applying restar
   expect(unavailable).not.toContain("Finish");
   expect(unavailable).toContain("Recover:");
 });
+
+it.each(["handover", "compact"])("requests %s by name or ID without a confirmation round trip", async (action) => {
+  const operation = "agent_runtime.reduce_context.v1";
+  for (const byName of [true, false]) {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: [operation] };
+    const agentId = f.entry.agentId;
+    const opts = parseRunsOptions([action, byName ? f.entry.name : agentId, "--json"]);
+    const requestBackend = vi.fn((profile, request) => request.operation === operation
+      ? { result: { schemaVersion: 1, agentId, action, state: "waiting" } } : f.requestBackend(profile, request));
+    const report = await collectRunsCommand({ ...f, opts, requestBackend });
+    expect(report).toMatchObject({ ok: true, action, state: "waiting" });
+    expect(formatRunsCommand(report)).toContain("Starts when the agent finishes its current turn.");
+    expect(requestBackend.mock.calls.map(([,r]) => r).filter(r => r.operation === operation)).toEqual([
+      expect.objectContaining({ requiredCapabilities: [operation], body: { schemaVersion: 1, agentId, action } }),
+    ]);
+    expect(RUNS_HELP).toContain("dure runs " + action);
+  }
+});
+
+it("does not send context commands to a remote backend", async () => {
+  const f = fixture();
+  f.backend.profile.transport.kind = "ssh";
+  const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(["handover", f.entry.name]) });
+  expect(report.error.message).toBe("This command needs a running Claude agent on this computer.");
+  expect(operations(f)).not.toContain("agent_runtime.reduce_context.v1");
+});

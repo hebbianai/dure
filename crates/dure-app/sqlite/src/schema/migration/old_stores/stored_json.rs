@@ -77,6 +77,10 @@ const READS: &[(&str, Read)] = &[
         read::<SessionCheckoutIdentityV1>,
     ),
     (
+        "agent_context_actions.record_json",
+        read::<crate::ContextAction>,
+    ),
+    (
         "agent_dispatch_stops.runtime_authority_json",
         read::<AgentRuntimeBindingAuthorityV1>,
     ),

@@ -750,12 +750,21 @@ async fn replace_runtime_on(
     let next_revision = replay_revision;
     // A replacement that resumes another conversation opens a new, empty
     // timeline epoch whose history the target seeds.
-    let target_timeline_epoch = current.replacement_timeline_epoch(
-        replacement.provider_conversation_ref.as_deref(),
-        &replacement.target,
-    )?;
+    let handover = replacement.provider_conversation_ref.is_none()
+        && replacement.target_provider_id.is_none()
+        && current.provider_conversation_ref.is_some()
+        && crate::agent_queue::context::held(connection, &current.interaction_session_id, true)
+            .await?;
+    let target_timeline_epoch = if handover {
+        current.new_timeline_epoch(&replacement.target, "")?
+    } else {
+        current.replacement_timeline_epoch(
+            replacement.provider_conversation_ref.as_deref(),
+            &replacement.target,
+        )?
+    };
     let opens_timeline = target_timeline_epoch != current.timeline_epoch;
-    if opens_timeline {
+    if opens_timeline && !handover {
         crate::agent_queue::cancel_pending_on(connection, &current, replacement.replaced_at_ms)
             .await?;
     }
@@ -871,7 +880,7 @@ async fn replace_runtime_on(
     .bind(replacement.replaced_at_ms)
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
-    .bind(opens_timeline)
+    .bind(opens_timeline && !handover)
     .bind(
         replacement
             .target_provider_id

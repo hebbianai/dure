@@ -357,3 +357,15 @@ it("sends only the offered schedule revision on the same route and selection", a
 		expect(invokeCommand).toHaveBeenCalledTimes(1);
 	}
 });
+
+it("accepts a durable inbox receipt while a handover holds terminal input", async () => {
+	const invokeCommand = vi
+		.fn()
+		.mockResolvedValueOnce(projection())
+		.mockResolvedValueOnce(
+			inputResponse({ terminalEpoch: "terminal-1", state: "kept_in_inbox" }),
+		);
+	await expect(
+		sendNativeAgentPrompt(target, "Keep me", { invokeCommand }),
+	).resolves.toEqual({ terminalEpoch: "terminal-1", recordId: null });
+});

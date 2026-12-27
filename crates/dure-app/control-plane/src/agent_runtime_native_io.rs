@@ -216,7 +216,21 @@ pub(super) async fn dispatch(
                 )
                 .await
             }
-            None => send(state, &selection, &authority, &body.text.unwrap()).await,
+            None => {
+                let text = body.text.unwrap();
+                if state
+                    .store
+                    .context_holds_terminal(&authority.binding.session_id, None)
+                    .await
+                    .map_err(|_| "agent_queue_store_failed")?
+                {
+                    return crate::agent_compaction::handover::hold_input(
+                        state, &selection, &authority, text,
+                    )
+                    .await;
+                }
+                send(state, &selection, &authority, &text, None).await
+            }
         },
         Operation::AnswerApproval => {
             answer_approval(
@@ -436,11 +450,12 @@ fn answer_refusal(code: &str) -> &str {
     }
 }
 
-async fn send(
+pub(crate) async fn send(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     text: &str,
+    at_rest: Option<&str>,
 ) -> Result<Value, BackendDispatchError> {
     let fence = authority_fence(authority)?;
     // The conversation this exact generation runs now: the Host's verified
@@ -460,14 +475,19 @@ async fn send(
     let conversation =
         crate::agent_runtime_transition_apply::native_source_conversation(authority, &observed)
             .ok_or("agent_runtime_native_conversation_missing")?;
+    if at_rest.is_some_and(|id| id != conversation || !observed.is_agent_at_rest()) {
+        return Err("agent_runtime_native_changed".into());
+    }
     let expected =
         ProviderConversationIdentitySeed::new(selection.provider_id.as_str(), &conversation)
             .map_err(|_| "agent_runtime_native_conversation_missing")?;
     // A provider whose prompt takes typed input during a turn is sent to while
     // it works, as typing in its terminal would; the Host still refuses while
     // a question, an approval or the person's unsent input is open.
-    let accepts_input_while_working =
-        dure_provider_adapter::native_provider_accepts_input_while_working(&selection.provider_id);
+    let accepts_input_while_working = at_rest.is_none()
+        && dure_provider_adapter::native_provider_accepts_input_while_working(
+            &selection.provider_id,
+        );
     let root = state.hmux_identity.discovery_root.clone();
     let text = text.to_owned();
     tokio::task::spawn_blocking(move || {

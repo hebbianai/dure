@@ -217,6 +217,7 @@ async fn agent_load_follows_the_bound_file_and_keeps_the_window_over_local_midni
     assert_eq!(
         keys,
         std::collections::BTreeSet::from([
+            "canHandover",
             "line",
             "long",
             "compactionCount",
@@ -391,4 +392,169 @@ async fn compaction_an_open_question_starts_no_pause() {
         &AgentIdV1::new("coordinator-1").unwrap(),
     )
     .await;
+}
+
+#[tokio::test]
+async fn handover_joins_the_same_pending_request_and_rejects_untrusted_text() {
+    let (_root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let mut request = orchestration_backend_request(&state, "handover", "", Value::Null);
+    request.operation = "agent_runtime.reduce_context.v1".into();
+    request.expected.required_capabilities = vec![request.operation.clone()];
+    request.body = json!({"schemaVersion":1,"agentId":"coordinator-1","action":"handover"});
+    let first = dispatch(&state, &request).await.unwrap();
+    assert_eq!(first["state"], "waiting");
+    assert_eq!(dispatch(&state, &request).await.unwrap(), first);
+    request.body["text"] = json!("/clear");
+    assert!(dispatch(&state, &request).await.is_err());
+}
+
+#[tokio::test]
+async fn handover_never_retypes_an_uncertain_terminal_write_or_takes_an_earlier_answer() {
+    use crate::agent_compaction::handover::{advance, ask};
+    use dure_app_sqlite::ContextStep;
+    let (root, _destination, mut state) = claude_agent(None).await;
+    make_fixture_mutation_authority(&mut state);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    let body = json!({"schemaVersion":1,"agentId":id,"action":"handover"});
+    append_records(root.path(), &turn(NOW, NOW, "opus"));
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"activity":"working"}),
+        false,
+        None,
+    );
+    ask(&state, &body).await.unwrap();
+    advance(&state, &id).await.unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    assert_eq!(job.step, ContextStep::Waiting);
+    job.step = ContextStep::Writing {
+        turns: 1,
+        offset: 0,
+    };
+    state.store.keep_context_action(&job, None).await.unwrap();
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    advance(&state, &id).await.unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        ContextStep::Failed("interrupted".into())
+    );
+    ask(&state, &body).await.unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    job.step = ContextStep::Writing {
+        turns: 0,
+        offset: 0,
+    };
+    state.store.keep_context_action(&job, None).await.unwrap();
+    advance(&state, &id).await.unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        ContextStep::Failed("unconfirmed".into())
+    );
+    ask(&state, &body).await.unwrap();
+    write_restart_inspection_for(&mut state, "claude", json!({}), false, None, "different");
+    advance(&state, &id).await.unwrap();
+    assert_eq!(
+        state.store.context_action(&id).await.unwrap().unwrap().step,
+        ContextStep::Failed("changed".into())
+    );
+}
+
+#[tokio::test]
+async fn terminal_handover_recovers_the_saved_answer_across_stop_commit_and_first_prompt() {
+    use crate::agent_compaction::handover::{advance, ask, prompt};
+    use dure_app_sqlite::ContextStep;
+    let (root, _destination, mut state, launcher) =
+        setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+    make_fixture_mutation_authority(&mut state);
+    let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_restart_inspection(&mut state, "claude", json!({}), false, None);
+    let id = AgentIdV1::new("coordinator-1").unwrap();
+    ask(
+        &state,
+        &json!({"schemaVersion":1,"agentId":id,"action":"handover"}),
+    )
+    .await
+    .unwrap();
+    let mut job = state.store.context_action(&id).await.unwrap().unwrap();
+    let path = root.path().join(format!(
+        ".claude/projects/original-project/{CONVERSATION}.jsonl"
+    ));
+    let offset = fs::metadata(&path).unwrap().len();
+    job.step = ContextStep::Writing { turns: 1, offset };
+    state.store.keep_context_action(&job, None).await.unwrap();
+    append_records(
+        root.path(),
+        &[
+            json!({"type":"user","uuid":"asked","timestamp":NOW,"message":{"role":"user","content":prompt(&job)}}),
+            json!({"type":"assistant","uuid":"wrote","timestamp":NOW,"message":{"role":"assistant","content":"Work remains.","stop_reason":"end_turn"}}),
+        ],
+    );
+    write_restart_inspection(
+        &mut state,
+        "claude",
+        json!({"turn_completed_count":"2"}),
+        false,
+        None,
+    );
+    advance(&state, &id).await.unwrap();
+    let kept = state.store.context_action(&id).await.unwrap().unwrap();
+    let ContextStep::Ready(message) = kept.step else {
+        panic!("expected durable answer, got {:?}", kept.step)
+    };
+    assert!(message.ends_with("\n\nWork remains."));
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(admitted.intent.idempotency_key, job.key);
+    assert!(deliverer.requests().is_empty());
+    advance(&state, &id).await.unwrap();
+    assert!(launcher.requests().is_empty());
+    write_restart_inspection_for(
+        &mut state,
+        "claude",
+        json!({}),
+        false,
+        Some(&admitted.intent.operation_id),
+        "019f0000-0000-7000-8000-000000000190",
+    );
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: admitted.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    let outcome = agent_runtime_transition_apply::drive_locked(&state, stopped, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+    ));
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].provider_conversation_ref.is_none());
+    assert!(
+        !launches[0]
+            .provider_arguments
+            .iter()
+            .any(|v| v.contains(CONVERSATION) || v.contains("Work remains."))
+    );
+    assert!(
+        state
+            .store
+            .context_holds_terminal(&launches[0].session_id, None)
+            .await
+            .unwrap()
+    );
+    advance(&state, &id).await.unwrap();
+    advance(&state, &id).await.unwrap();
+    assert_eq!(deliverer.requests().len(), 1);
+    assert_eq!(deliverer.requests()[0].handoff, message);
+    assert!(state.store.context_action(&id).await.unwrap().is_none());
 }

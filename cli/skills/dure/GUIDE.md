@@ -617,6 +617,18 @@ work can go to another agent:
 - **The person or the project's instructions say not to hand work over:** then
   don't.
 
+If the conversation itself takes too long to compact, use one of these
+commands with a local Claude agent's ID or name, in Chat or a terminal.
+
+- `dure runs handover AGENT --json` asks it for a handover and starts a fresh
+  conversation from its answer. The same agent continues in the same folder
+  with the same account and model. The old conversation stays in History.
+- `dure runs compact AGENT --json` keeps the goal, decisions, open tasks and
+  changed files. The agent loses the other details.
+
+The command is consent. Both wait for the current turn to end. If you ask
+for yourself, finish your turn so the request can start.
+
 ### How to hand work over
 
 Hand over one part at a time, and see whether it helped before you hand over

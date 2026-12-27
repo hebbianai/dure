@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { focusByKeyboard } from "@/test/keyboardFocus";
+import { refreshAgentLoad } from "@/lib/agents/agentLoad";
 import { setLang } from "@/lib/i18n";
 import { WorkAgentLoad } from "@/components/work/WorkAgentLoad";
 import { managedAgentFixture } from "@/test/agentFixtures";
@@ -17,10 +18,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { ChatComposer } from "./ChatComposer";
 import { AgentLoadFacts } from "@/components/work/WorkSideFacts";
-import { AgentLoadInMainConversation } from "./AgentLoadLine";
-import { readAgentLoad } from "@/lib/ipc/dureAgentLoad";
+import { NativeAgentLoad, AgentLoadInMainConversation } from "./AgentLoadLine";
+import { readAgentLoad, reduceAgentContext } from "@/lib/ipc/dureAgentLoad";
 
-vi.mock("@/lib/ipc/dureAgentLoad", () => ({ readAgentLoad: vi.fn() }));
+vi.mock("@/lib/ipc/dureAgentLoad", () => ({
+	readAgentLoad: vi.fn(),
+	reduceAgentContext: vi.fn(),
+}));
 beforeEach(() => setLang("en"));
 const facts = {
 	heldUpSeconds: 5400,
@@ -66,7 +70,8 @@ it.each([true, false])(
 		expect(action.dataset.variant).toBe("outline");
 		expect(action.dataset.size).toBe("xs");
 		expect(sentence.contains(action)).toBe(false);
-		expect(action.parentElement?.classList.contains("flex-col")).toBe(true);
+		expect(action.parentElement?.classList.contains("flex-wrap")).toBe(true);
+		expect(screen.queryByText("Start fresh with a handover")).toBeNull();
 		fireEvent.click(action);
 		expect(screen.getByRole("dialog").textContent).toContain(
 			"The summary keeps the goal, open work and the files changed, and leaves out the other details of the conversation. The agent can't recall those details afterwards.",
@@ -458,4 +463,121 @@ it("drops a waiting command if the terminal was replaced", async () => {
 	});
 	await expect(result).rejects.toThrow("agent_runtime_native_changed");
 	expect(sendNativeAgentPrompt).not.toHaveBeenCalled();
+});
+
+it("offers a handover before compact only when supported and asks before starting", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({ ...facts, canHandover: true });
+	vi.mocked(reduceAgentContext).mockResolvedValue({ state: "writing" });
+	render(
+		<ChatComposer
+			session={chatComposerSessionFixture("claude")}
+			disabled={false}
+		/>,
+	);
+	const start = await screen.findByText("Start fresh with a handover");
+	expect(start.nextElementSibling?.textContent).toBe(button);
+	fireEvent.click(start);
+	expect(screen.getByText("Start a fresh conversation?")).toBeTruthy();
+	fireEvent.click(screen.getByText("Keep this conversation"));
+	expect(reduceAgentContext).not.toHaveBeenCalled();
+	fireEvent.click(start);
+	fireEvent.click(screen.getByText("Start fresh"));
+	expect(await screen.findByText("Writing a handover…")).toBeTruthy();
+	expect(reduceAgentContext).toHaveBeenCalledTimes(1);
+	expect(screen.queryByText(button)).toBeNull();
+	vi.mocked(readAgentLoad).mockResolvedValue(undefined);
+	act(() => refreshAgentLoad("local", undefined));
+	await waitFor(() =>
+		expect(screen.queryByText("Writing a handover…")).toBeNull(),
+	);
+});
+
+it.each(["often", "messages"] as const)(
+	"never offers actions for %s",
+	async (line) => {
+		vi.mocked(readAgentLoad).mockResolvedValue({
+			...facts,
+			canHandover: true,
+			line,
+			messageCount: 55,
+			compactionCount: 8,
+		});
+		render(
+			<ChatComposer
+				session={chatComposerSessionFixture("claude")}
+				disabled={false}
+			/>,
+		);
+		await screen.findByRole("button", { name: "Hide" });
+		expect(screen.queryByText("Start fresh with a handover")).toBeNull();
+		expect(screen.queryByText(button)).toBeNull();
+	},
+);
+
+it.each([
+	["waiting", "Starts when the agent finishes its current turn."],
+	["writing", "Writing a handover…"],
+	[
+		"failed",
+		"The handover couldn't be written: no answer. This conversation is unchanged.",
+	],
+] as const)("restores %s after reopening", async (state, words) => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state, reason: "empty" },
+	});
+	render(
+		<ChatComposer
+			session={chatComposerSessionFixture("claude")}
+			disabled={false}
+		/>,
+	);
+	expect(await screen.findByText(words)).toBeTruthy();
+});
+
+it("an unconfirmed handover shows its own failure without sending compact", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({ ...facts, canHandover: true });
+	vi.mocked(reduceAgentContext).mockRejectedValue(new Error("not admitted"));
+	render(
+		<ChatComposer
+			session={chatComposerSessionFixture("claude")}
+			disabled={false}
+		/>,
+	);
+	fireEvent.click(await screen.findByText("Start fresh with a handover"));
+	fireEvent.click(screen.getByText("Start fresh"));
+	expect(
+		await screen.findByText(
+			"The handover couldn't be written: the request could not be confirmed. This conversation is unchanged.",
+		),
+	).toBeTruthy();
+	expect(screen.queryByText(button)).toBeNull();
+});
+
+it("keeps a terminal handover failure visible when the agent ends", async () => {
+	vi.mocked(readAgentLoad).mockResolvedValue({
+		...facts,
+		handover: { state: "failed", reason: "changed" },
+	});
+	render(
+		<NativeAgentLoad
+			profile="local"
+			agent={managedAgentFixture({ provider: "claude" })}
+			runtime={{
+				activity: "waiting",
+				lifecycle: "exited",
+				attention: "none",
+				terminalEpoch: "before",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				source: "provider_event",
+			}}
+		/>,
+	);
+	expect(
+		await screen.findByText(
+			"The handover couldn't be written: the agent changed or ended. This conversation is unchanged.",
+		),
+	).toBeTruthy();
+	expect(screen.queryByText(button)).toBeNull();
 });

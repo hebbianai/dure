@@ -723,7 +723,7 @@ async fn type_message(
             start_wait: None,
         }
     } else {
-        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None, false)
+        interaction_wake::prepare_wake_request(state, &session, typed_key, text, None, false, None)
             .await
             .map_err(BackendDispatchError::from)?
     };

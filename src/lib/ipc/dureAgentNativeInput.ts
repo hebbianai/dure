@@ -116,7 +116,7 @@ export async function sendNativeAgentPrompt(
 	if (
 		result?.schemaVersion !== 1 ||
 		receipt?.terminalEpoch !== target.expectedTerminalEpoch ||
-		receipt.state !== "written_to_pty"
+		(receipt.state !== "written_to_pty" && receipt.state !== "kept_in_inbox")
 	) {
 		throw refused(
 			"agent_runtime_native_input_unconfirmed",

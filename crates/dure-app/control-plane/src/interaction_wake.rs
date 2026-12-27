@@ -303,6 +303,7 @@ async fn prepare_claim(
         handoff,
         claim.backlog.as_ref().and_then(held_messages),
         separate,
+        Some(reference),
     )
     .await?;
     Ok(PreparedClaim {
@@ -345,7 +346,16 @@ pub(crate) async fn prepare_wake_request(
     handoff: String,
     held_messages: Option<HeldMessagesV1>,
     work_message: bool,
+    receipt: Option<&str>,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
+    if state
+        .store
+        .context_holds_terminal(&session.session_id, receipt)
+        .await
+        .map_err(|_| "provider_wake_authority_unavailable")?
+    {
+        return Err("workflow_prompt_provider_busy");
+    }
     let run_authority = state
         .store
         .orchestration_run_authority_for_exact_session(session)

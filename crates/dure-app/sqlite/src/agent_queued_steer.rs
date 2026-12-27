@@ -280,6 +280,9 @@ pub(crate) async fn candidate_on(
     let Some(active) = active_turn_for_session(connection, binding).await? else {
         return Ok(None);
     };
+    if crate::agent_queue::context::held(connection, session, true).await? {
+        return Ok(None);
+    }
     // Nothing joins a turn the person asked to stop (#3633).
     if crate::agent_turn_stop::asked_on(connection, binding, &active.turn_id).await? {
         return Ok(None);

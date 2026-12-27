@@ -14,6 +14,9 @@ type AgentLoadSenderV1 =
 
 /** Load v1 fixes the rolling window at three hours. Today's counts use the person's midnight. */
 export interface AgentLoadV1 {
+	/** Absent on older backends and unsupported agents. */
+	readonly canHandover?: boolean;
+	readonly handover?: Handover;
 	readonly line?: "often" | "messages" | "long";
 	/** The time threshold also holds, even when "often" takes precedence. */
 	readonly long?: boolean;
@@ -54,16 +57,7 @@ export async function readAgentLoad(
 	hideEpisode?: string,
 	invokeCommand?: DureBackendInvoke,
 ): Promise<AgentLoadV1 | undefined> {
-	const request = createDureBackendRequester({
-		profileId,
-		invokeCommand,
-		invalidResponseCode: "agent_load_response_invalid",
-		invalidResponseMessage: "ipc.dureRun.invalidResponse",
-		backendChangedCode: "agent_load_backend_changed",
-		backendChangedMessage: "ipc.dureBackend.generationChanged",
-		requestFailedCode: "agent_load_transport_failed",
-		requestFailedMessage: "ipc.dureRun.requestFailed",
-	});
+	const request = loadRequester(profileId, invokeCommand);
 	try {
 		const { result } = await request(operation, {
 			schemaVersion: 1,
@@ -95,7 +89,12 @@ export async function readAgentLoad(
 			)
 		)
 			return;
-		const { line, ...load } = fact;
+		const { line, canHandover, handover: progress, ...load } = fact;
+		if (profileId === "local") {
+			if (canHandover === true) load.canHandover = true;
+			const status = handover(progress);
+			if (status) load.handover = status;
+		}
 		if (line === "often" || line === "messages" || line === "long")
 			load.line = line;
 		// The difference from messageCount is shown under Others.
@@ -107,4 +106,55 @@ export async function readAgentLoad(
 	} catch (error) {
 		if (!dureBackendCapabilityMissing(error, operation)) throw error;
 	}
+}
+
+export type Handover = {
+	state: "waiting" | "writing" | "failed";
+	reason?: string;
+};
+
+function handover(value: unknown): Handover | undefined {
+	const status = asRecord(value);
+	if (!status) return;
+	const { state, reason } = status;
+	if (state === "waiting" || state === "writing") return { state };
+	if (state === "failed" && typeof reason === "string")
+		return { state, reason };
+}
+
+const invalidResponseCode = "agent_load_response_invalid";
+function loadRequester(profileId: string, invokeCommand?: DureBackendInvoke) {
+	return createDureBackendRequester({
+		profileId,
+		invokeCommand,
+		invalidResponseCode,
+		invalidResponseMessage: "ipc.dureRun.invalidResponse",
+		backendChangedCode: "agent_load_backend_changed",
+		backendChangedMessage: "ipc.dureBackend.generationChanged",
+		requestFailedCode: "agent_load_transport_failed",
+		requestFailedMessage: "ipc.dureRun.requestFailed",
+	});
+}
+
+export async function reduceAgentContext(
+	agentId: string,
+	invokeCommand?: DureBackendInvoke,
+): Promise<Handover> {
+	const { result } = await loadRequester("local", invokeCommand)(
+		"agent_runtime.reduce_context.v1",
+		{
+			schemaVersion: 1,
+			agentId,
+			action: "handover",
+		},
+	);
+	const status = handover(result);
+	if (
+		!status ||
+		result.schemaVersion !== 1 ||
+		result.agentId !== agentId ||
+		result.action !== "handover"
+	)
+		throw new Error(invalidResponseCode);
+	return status;
 }

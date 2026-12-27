@@ -440,3 +440,9 @@ UPDATE schedule_occurrences SET progress_json = '{"kind":"blocked","reason":"no_
 WHERE idempotency_key = 'schedule_occurrences.idempotency_key.succeeded';
 UPDATE schedules SET auto_pause_json = '{"reason":"no_turn","atMs":1699999980000}', progress_since_revision = 1
 WHERE schedule_id = 'schedules.schedule_id';
+
+-- step 107 -> 108
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, record_json)
+VALUES ('agent-1', 'chat-1', NULL, 'handover-1', 1, '{"agent":"agent-1","revision":1,"conversation":"old-1","chat":"chat-1","terminal":null,"key":"handover-1","compact":false,"earlier":[],"step":"Waiting"}');
+INSERT INTO agent_context_actions (agent_id, chat, terminal, input_id, active, record_json)
+VALUES ('agent-2', NULL, 'terminal-2', 'handover-2', 1, '{"agent":"agent-2","revision":2,"conversation":"old-2","chat":null,"terminal":"terminal-2","key":"handover-2","compact":false,"earlier":[],"step":{"Ready":"Message"}}');

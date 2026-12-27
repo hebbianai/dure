@@ -490,3 +490,157 @@ async fn a_legacy_queue_claim_cannot_hide_or_resubmit_an_unanswered_cloud_attemp
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn handover_has_a_durable_place_even_without_a_chat_binding() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("handover.sqlite");
+    let store = provision(&path).await;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_context_actions")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn handover_survives_each_queue_boundary_and_preserves_later_input() {
+    use crate::{ContextAction, ContextStep};
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("ordered.sqlite");
+    let store = provision(&path).await;
+    let old = interaction_binding();
+    let request = queued_input(2);
+    let session = &old.interaction_session_id;
+    let id = &old.agent_id;
+    let mut action = ContextAction {
+        agent: id.clone(),
+        revision: 1,
+        conversation: "conversation-1".into(),
+        chat: Some(session.clone()),
+        terminal: None,
+        key: request.client_message_id.to_string(),
+        compact: false,
+        earlier: Default::default(),
+        step: ContextStep::Waiting,
+    };
+    store
+        .enqueue_agent_turn(&queued_input(1), None)
+        .await
+        .unwrap();
+    store
+        .keep_context_action(&action, Some(&request))
+        .await
+        .unwrap();
+    for i in [3, 4] {
+        store
+            .enqueue_agent_turn(&queued_input(i), None)
+            .await
+            .unwrap();
+    }
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.context_actions().await.unwrap(),
+        std::slice::from_ref(id)
+    );
+    assert_eq!(
+        store.context_action(id).await.unwrap(),
+        Some(action.clone())
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|i| i.client_message_id.clone())
+            .collect::<Vec<_>>(),
+        (1..=4)
+            .map(|i| queued_input(i).client_message_id)
+            .collect::<Vec<_>>()
+    );
+    store
+        .cancel_queued_agent_turn(&cancel(&queued_input(1)), 150)
+        .await
+        .unwrap();
+    let claim = store
+        .prepare_queued_agent_turn(session, &old.runtime, 160)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.intent.client_message_id, request.client_message_id);
+    assert!(
+        store
+            .prepare_queued_agent_steer(session, &old.runtime, 169)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    action.step = ContextStep::Ready("A handover".into());
+    store.keep_context_action(&action, None).await.unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.context_action(id).await.unwrap(),
+        Some(action.clone())
+    );
+    let mut next = replacement(1, 2, 1, 200);
+    next.provider_conversation_ref = None;
+    let target = store
+        .replace_agent_interaction_runtime(&next)
+        .await
+        .unwrap();
+    assert_ne!(target.timeline_epoch, old.timeline_epoch);
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(
+        store
+            .prepare_queued_agent_turn(session, &runtime(2), 210)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut first = queued_input(5);
+    first.client_message_id = AgentClientMessageIdV1::new(format!("{}-first", action.key)).unwrap();
+    first.runtime = runtime(2);
+    first.requested_at_ms = 215;
+    action.step = ContextStep::Starting;
+    store
+        .keep_context_action(&action, Some(&first))
+        .await
+        .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(
+        store
+            .cancel_queued_agent_turn(&cancel(&first), 219)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .prepare_queued_agent_turn(session, &runtime(2), 220)
+            .await
+            .unwrap()
+            .unwrap()
+            .intent
+            .input,
+        first.input
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .queued_inputs
+            .inputs
+            .iter()
+            .map(|i| i.client_message_id.clone())
+            .collect::<Vec<_>>(),
+        [
+            queued_input(3).client_message_id,
+            queued_input(4).client_message_id
+        ]
+    );
+}

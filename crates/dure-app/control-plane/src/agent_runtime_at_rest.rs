@@ -336,6 +336,7 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 pub(crate) async fn round(state: &ServiceState, tick: bool) {
     let mut settle = BTreeSet::new();
     if tick {
+        state.compactions.retry_actions();
         let rows = match state.store.agent_runtime_at_rest_changes().await {
             Ok(rows) => rows,
             Err(error) => {

@@ -1,6 +1,7 @@
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
-import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
+import { randomUUID } from "node:crypto";
+import { backendCapabilityUnsupported, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
@@ -62,6 +63,9 @@ export const RUNS_HELP = `Usage:
                            --expected-operation-id ID --expected-revision REVISION [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
+  dure runs handover <agent> [--json]   Start fresh from the agent's written handover
+  dure runs compact <agent> [--json]    Compact with a short summary
+  Both take a local Claude agent name or ID and wait for its current turn to end.
   dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
@@ -444,7 +448,7 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "lifecycle", "response", "rename"]
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "keep-awake", "lifecycle", "response", "rename", "handover", "compact"]
         .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
@@ -469,6 +473,15 @@ export async function collectRunsCommand({
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
+    const reduce = action === "handover" || action === "compact";
+    const operation = "agent_runtime.reduce_context.v1";
+    if (reduce && backend.profile.transport.kind !== "local") return failure({
+      code: "agent_context_unsupported", message: "This command needs a running Claude agent on this computer.",
+    });
+    if (reduce) {
+      const refused = backendCapabilityUnsupported(backend, operation, "reduce an agent's conversation");
+      if (refused) return failure(refused);
+    }
     // A project as people type it (project-selector.mjs); the move names its whole ID.
     const project = action === "move" ? await wholeProjectId(opts.project, { backend, requestBackend }) : {};
     if (project.error) return failure(project.error);
@@ -515,6 +528,18 @@ export async function collectRunsCommand({
         name: opts.rest[2], called, environment, loadRegistry, callerBackend });
       return renamed.error ? failure(renamed.error, owner()) : { ...base, ok: true,
         ...owner({ ...selected, givenName: renamed.name }), name: renamed.name, changed: renamed.changed, called };
+    }
+    if (reduce) {
+      const { agentId } = selected;
+      const { result } = await requestBackend(backend.profile, {
+        requestId: randomUUID(), operation, requiredCapabilities: [operation],
+        body: { schemaVersion: 1, agentId, action },
+      }, backend.transportOptions);
+      if (result?.schemaVersion !== 1 || result.agentId !== agentId || result.action !== action ||
+          !["waiting", "writing", "compacting"].includes(result.state)) {
+        return failure({ code: "runs_response_invalid", message: "The backend did not confirm the request." }, owner());
+      }
+      return { ...base, ...owner(), ok: true, state: result.state };
     }
     if (action === "response") {
       const { answer, error } = await readFinalResponse({ backend, requestBackend, agentId: selected.agentId });
@@ -780,6 +805,9 @@ function runsReportText(report, nowMs) {
   if (report.action === "resume") return formatRunRecovery(report.recovery, reference).join("\n");
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
+  if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
+    ? "Starts when the agent finishes its current turn."
+    : report.action === "handover" ? "Writing a handover…" : "Compacting";
   if (report.action === "keep-awake") return formatKeepAwake(report.keepAwake, reference.name);
   if (report.action === "lifecycle") return formatAgentLifecycle(report.lifecycle, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);

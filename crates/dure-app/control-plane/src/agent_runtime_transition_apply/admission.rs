@@ -900,6 +900,26 @@ pub(super) async fn load_or_admit_with_activation(
     // Another provider starts a conversation of its own.
     let (target_provider_id, target_conversation) = match &target_provider {
         Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
+        None if idempotency_key.starts_with("handover-") => {
+            let action = state
+                .store
+                .context_action(&source.agent_id)
+                .await
+                .map_err(store_error)?
+                .filter(|a| {
+                    a.key == idempotency_key
+                        && a.revision == source.revision
+                        && matches!(a.step, dure_app_sqlite::ContextStep::Ready(_))
+                        && Some(a.conversation.as_str()) == provider_conversation_ref.as_option()
+                });
+            if action.is_none() {
+                return Err("agent_runtime_transition_conflict".into());
+            }
+            (
+                &source.provider_id,
+                AgentProviderConversationPlanV1::fresh(),
+            )
+        }
         None => (&source.provider_id, provider_conversation_ref.clone()),
     };
     let target_checks = async {

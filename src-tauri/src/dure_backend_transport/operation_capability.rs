@@ -698,6 +698,7 @@ mod tests {
             local,
             [
                 "agent_runtime.native_session.resolve.v1",
+                "agent_runtime.reduce_context.v1",
                 "agent_spawn.cloud_environments",
                 "client_link.consent.ask",
                 "client_link.consent.put",
@@ -725,6 +726,10 @@ mod tests {
             super::window_operation_capability("agent_runtime.load.v1", false),
             Some(super::AGENT_LOAD)
         );
+        assert_eq!(
+            super::window_operation_capability("agent_runtime.reduce_context.v1", false),
+            Some("agent_runtime.reduce_context.v1")
+        );
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             super::ONLY_HERE,
@@ -739,6 +744,7 @@ mod tests {
             super::PROJECT_TRUST,
             super::MOVE_AVAILABILITY,
             super::AGENT_LOAD,
+            "agent_runtime.reduce_context.v1",
             super::CONVERSATION_HOLDER,
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",

@@ -669,11 +669,17 @@ impl AgentRuntimeTransitionIntentV1 {
         self.target_provider_id.is_some()
     }
 
+    /// Only the backend generates this namespace, after the writing turn.
+    /// Public transition attempts always receive a hashed runtime-attempt key.
+    pub fn starts_from_handover(&self) -> bool {
+        self.idempotency_key.starts_with("handover-")
+    }
+
     /// The conversation the target resumes: the source's, except on another
     /// provider, which starts a new one. `provider_conversation_ref` stays
     /// the source's exact conversation, which its stop is fenced by.
     pub fn target_conversation_plan(&self) -> AgentProviderConversationPlanV1 {
-        if self.moves_provider() {
+        if self.moves_provider() || self.starts_from_handover() {
             AgentProviderConversationPlanV1::fresh()
         } else {
             self.provider_conversation_ref.clone()
@@ -1822,6 +1828,20 @@ mod tests {
         };
         authority.binding.provider_conversation_id = provider_conversation_id.map(str::to_string);
         binding_authority
+    }
+
+    #[test]
+    fn handover_keeps_the_source_fence_and_starts_without_resume() {
+        let mut plan = intent();
+        plan.idempotency_key = "handover-1234".into();
+        plan.target_execution_profile = plan.source.execution_profile.clone();
+        plan.target_interaction_profile = plan.source.interaction_profile;
+        plan.target_launch_selection = None;
+        assert!(plan.provider_conversation_ref.as_option().is_some());
+        assert_eq!(
+            plan.target_conversation_plan(),
+            AgentProviderConversationPlanV1::fresh()
+        );
     }
 
     fn intent() -> AgentRuntimeTransitionIntentV1 {

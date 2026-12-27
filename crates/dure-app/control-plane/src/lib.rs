@@ -4857,6 +4857,7 @@ async fn dispatch_authorized(
         | "agent_runtime.idle.inspect"
         | agent_runtime_resting::OPERATION
         | agent_compaction::OPERATION
+        | agent_compaction::handover::OPERATION
         | agent_turn_model::OPERATION
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION

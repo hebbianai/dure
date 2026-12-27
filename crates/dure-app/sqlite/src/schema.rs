@@ -2126,6 +2126,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_queue::context::CREATE,
     crate::agent_read_marks::CREATE_READ_MARKS,
     crate::agent_mutes::CREATE_MUTES,
     crate::held_agent_starts::CREATE_HELD_STARTS,
@@ -4192,6 +4193,18 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                         crate::pull_request_events::CREATE_URL_KIND_INDEX,
                     ],
                     "migrate_v106_to_v107",
+                )
+                .await?;
+            }
+            107 => {
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    107,
+                    108,
+                    &[crate::agent_queue::context::CREATE],
+                    "migrate_v107_to_v108",
                 )
                 .await?;
             }

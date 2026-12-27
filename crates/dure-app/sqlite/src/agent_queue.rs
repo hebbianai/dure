@@ -1,3 +1,4 @@
+pub(crate) mod context;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
@@ -470,17 +471,18 @@ pub(crate) async fn ensure_direct_input_order_on(
     delivery: DirectInput,
 ) -> Result<(), DomainStoreErrorV1> {
     let session = &intent.interaction_session_id;
-    let waiting = match delivery {
-        DirectInput::Start => has_pending_on(connection, session).await?,
-        DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
-            next_on(connection, session, Waiting::Person)
+    let waiting = context::held(connection, session, true).await?
+        || match delivery {
+            DirectInput::Start => has_pending_on(connection, session).await?,
+            DirectInput::Steer(Some(AgentInputOriginV1::Person)) => {
+                next_on(connection, session, Waiting::Person)
+                    .await?
+                    .is_some()
+            }
+            DirectInput::Steer(None) => next_for_person_turn_on(connection, session)
                 .await?
-                .is_some()
-        }
-        DirectInput::Steer(None) => next_for_person_turn_on(connection, session)
-            .await?
-            .is_some(),
-    };
+                .is_some(),
+        };
     if waiting
         && turn_effect_on(connection, session, &intent.client_message_id)
             .await?
@@ -1039,6 +1041,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 entity: "agent_queued_turn",
                 id: request.client_message_id.to_string(),
             })?;
+            if request.client_message_id.as_str().ends_with("-first") && sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS(SELECT 1 FROM agent_context_actions WHERE chat=?1 AND input_id=?2 AND active)")
+                .bind(request.interaction_session_id.as_str()).bind(request.client_message_id.as_str()).fetch_one(&mut *tx).await
+                .map_err(|e|map_sqlx("cancel_queued_turn",e))?{
+                return Err(conflict(&request.client_message_id,"the handover starts this conversation"));
+            }
             match receipt.state {
                 AgentQueuedTurnStateV1::Canceled => return Ok(receipt),
                 AgentQueuedTurnStateV1::Dispatched => {
@@ -1195,6 +1203,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("prepare_queued_turn", error))?;
             let binding = validate_current_runtime(&mut tx, session, runtime).await?;
+            if context::held(&mut tx, session, false).await? {
+                return Ok(None);
+            }
             let QueueStart::Open { unanswered, next } =
                 queue_start_on(&mut tx, &binding, quiet).await?
             else {

@@ -11,6 +11,11 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
         .service()
         .on_accepted_input(move |id| accepted.changed(id));
     state.wait_for_mutation_authority().await;
+    if let Ok(ids) = state.store.context_actions().await {
+        for id in ids {
+            state.compactions.watch_action(&id, true);
+        }
+    }
     let mut after = None;
     while let Ok(page) = state
         .store
@@ -57,6 +62,17 @@ pub(super) async fn process(
     change: Change,
     binding: &tokio::sync::Semaphore,
 ) -> AgentIdV1 {
+    if change != Change::Append
+        && state
+            .compactions
+            .actions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&id)
+        && let Err(error) = Box::pin(handover::advance(state, &id)).await
+    {
+        tracing::warn!(agent_id=%id, code=%error.code, "context action will retry at rest");
+    }
     let permit;
     let slot = if change >= Change::Bind {
         permit = Some(binding.acquire().await.expect("binding slots stay open"));

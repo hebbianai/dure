@@ -26,7 +26,12 @@ import {
 } from "@/lib/agents/agentLoad";
 import { t, tAround } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
-import { type AgentLoadV1, readAgentLoad } from "@/lib/ipc/dureAgentLoad";
+import {
+	type AgentLoadV1,
+	type Handover,
+	readAgentLoad,
+	reduceAgentContext,
+} from "@/lib/ipc/dureAgentLoad";
 
 // The Work side can open the very same chat beside a direct conversation.
 export const AgentLoadInMainConversation = createContext(false);
@@ -129,7 +134,7 @@ export function NativeAgentLoad({
 	disabled?: boolean;
 	indented?: boolean;
 }) {
-	if (runtime.lifecycle !== "running") return null;
+	if (runtime.lifecycle === "starting") return null;
 	return (
 		<AgentLoadLine
 			key={JSON.stringify([runtime.terminalEpoch, agent.conversationId])}
@@ -138,6 +143,7 @@ export function NativeAgentLoad({
 			profile={profile}
 			provider={agent.provider}
 			busy={hostTurnRuns(runtime)}
+			ended={runtime.lifecycle === "exited"}
 			disabled={
 				disabled ||
 				!hostPromptTakesMessage(runtime.attention, runtime.programStatus?.state)
@@ -147,17 +153,34 @@ export function NativeAgentLoad({
 	);
 }
 
+function handoverReason(reason?: string) {
+	switch (reason) {
+		case "empty":
+			return t("agents.handover.empty");
+		case "question":
+			return t("agents.handover.question");
+		case "interrupted":
+			return t("agents.handover.interrupted");
+		case "changed":
+			return t("agents.handover.changed");
+		default:
+			return t("agents.handover.unconfirmed");
+	}
+}
+
 export function AgentLoadLine({
 	agentId,
 	profile,
 	provider,
 	busy,
+	ended,
 	send,
 	disabled,
 	indented,
 }: Target & {
 	provider?: string;
 	busy: boolean;
+	ended?: boolean;
 	send?: (command: string) => Promise<unknown>;
 	disabled?: boolean;
 	indented?: boolean;
@@ -168,14 +191,47 @@ export function AgentLoadLine({
 		agentId,
 		profile: beside ? undefined : profile,
 	});
-	const [asking, setAsking] = useState<string>();
+	const [asking, setAsking] = useState<{ episode: string; fresh: boolean }>();
+	const [started, setStarted] = useState<{
+		fact: AgentLoadV1;
+		status: Handover;
+	}>();
 	const [waiting, setWaiting] = useState<string>();
 	const [sending, setSending] = useState(false);
 	const [failed, setFailed] = useState(false);
 	useEffect(() => {
 		if (!busy) setWaiting(undefined);
 	}, [busy]);
-	if (!fact?.line || !fact.episode) return null;
+	const status =
+		started && started.fact === fact ? started.status : fact?.handover;
+	if (status)
+		return (
+			<WaitBar tone="quiet" slot="agent-load-line" indented={indented}>
+				<span
+					role="status"
+					className="flex-1 self-center text-pretty [overflow-wrap:anywhere]"
+				>
+					{status.state === "waiting"
+						? t("agents.compaction.waiting")
+						: status.state === "writing"
+							? t("agents.handover.writing")
+							: t("agents.handover.failed", {
+									reason: handoverReason(status.reason),
+								})}
+				</span>
+				{status.state === "failed" && (
+					<IconButton
+						title={t("agents.compaction.hide")}
+						onClick={() => hide.current()}
+					>
+						<X />
+					</IconButton>
+				)}
+			</WaitBar>
+		);
+	if (ended || !fact?.line || !fact.episode) return null;
+	const fresh = asking?.fresh;
+	const offer = fact.canHandover && profile === "local" && !!command;
 	const longOnly = fact.line === "long";
 	const sources = loadSenders(fact);
 	const { episode } = fact;
@@ -184,11 +240,18 @@ export function AgentLoadLine({
 		setFailed(false);
 		setAsking(undefined);
 		setSending(true);
-		if (busy) setWaiting(episode);
+		if (busy && !fresh) setWaiting(episode);
 		try {
-			await send(command);
+			if (fresh && offer)
+				setStarted({ fact, status: await reduceAgentContext(agentId) });
+			else if (!fresh) await send(command);
 		} catch {
-			setFailed(true);
+			if (fresh)
+				setStarted({
+					fact,
+					status: { state: "failed", reason: "unconfirmed" },
+				});
+			else setFailed(true);
 			setWaiting(undefined);
 		} finally {
 			setSending(false);
@@ -222,18 +285,25 @@ export function AgentLoadLine({
 				</Titled>
 				{longOnly && failed && t("agents.nativeChat.error.unconfirmed")}
 				{longOnly && command && send && waiting !== episode && (
-					<Button
-						type="button"
-						variant="outline"
-						size="xs"
-						wrap
-						// Align the label, leaving 3px in the transcript gutter for the focus ring.
-						className={`${CHAT_QUIET_ACTION} mt-1 -ml-1.75 px-1.5`}
-						disabled={disabled || sending}
-						onClick={() => setAsking(episode)}
-					>
-						{t("agents.compaction.action")}
-					</Button>
+					<div className="mt-1 -ml-1.75 flex max-w-full flex-wrap gap-1">
+						{(offer ? [true, false] : [false]).map((handover) => (
+							<Button
+								key={String(handover)}
+								type="button"
+								variant="outline"
+								size="xs"
+								wrap
+								// Align the label, leaving 3px in the transcript gutter for the focus ring.
+								className={`${CHAT_QUIET_ACTION} px-1.5`}
+								disabled={disabled || sending}
+								onClick={() => setAsking({ episode, fresh: handover })}
+							>
+								{handover
+									? t("agents.handover.action")
+									: t("agents.compaction.action")}
+							</Button>
+						))}
+					</div>
 				)}
 			</div>
 			<IconButton
@@ -243,28 +313,38 @@ export function AgentLoadLine({
 				<X />
 			</IconButton>
 			<Dialog
-				open={longOnly && asking === episode}
+				open={longOnly && asking?.episode === episode}
 				onOpenChange={(open) => {
 					if (!open) setAsking(undefined);
 				}}
 			>
 				<DialogContent showCloseButton={false}>
 					<DialogHeader>
-						<DialogTitle>{t("agents.compaction.title")}</DialogTitle>
-						<DialogDescription>{t("agents.compaction.body")}</DialogDescription>
+						<DialogTitle>
+							{fresh
+								? t("agents.handover.title")
+								: t("agents.compaction.title")}
+						</DialogTitle>
+						<DialogDescription>
+							{fresh ? t("agents.handover.body") : t("agents.compaction.body")}
+						</DialogDescription>
 					</DialogHeader>
 					<DialogFooter className="flex-row justify-end">
 						<ConfirmationButton
 							onClick={() => void confirm()}
 							disabled={disabled || sending}
 						>
-							{t("agents.compaction.confirm")}
+							{fresh
+								? t("agents.handover.confirm")
+								: t("agents.compaction.confirm")}
 						</ConfirmationButton>
 						<ConfirmationButton
 							variant="glass"
 							onClick={() => setAsking(undefined)}
 						>
-							{t("agents.compaction.cancel")}
+							{fresh
+								? t("agents.handover.cancel")
+								: t("agents.compaction.cancel")}
 						</ConfirmationButton>
 					</DialogFooter>
 				</DialogContent>
