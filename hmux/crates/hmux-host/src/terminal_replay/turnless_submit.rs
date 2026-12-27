@@ -147,7 +147,8 @@ impl TerminalReplay {
     /// into. The Host's own Enter for a brief the program never read shares
     /// the brief's wait, but the brief's note ended as its key crossed
     /// (`forget_brief_submit`): it notes the brief's Enter anew, reaching the
-    /// program at rest, as the Host writes it only then.
+    /// program at rest, as the Host writes it only then. One for a message left
+    /// on the line during a turn (`left_message`) needs no note.
     pub(super) fn note_program_at_submit(
         &mut self,
         submitted: SubmittedInput,
@@ -178,6 +179,7 @@ impl TerminalReplay {
                 self.submit_note = self.submit_note_from_here(pressed_at, write, now);
                 return;
             }
+            let program_rests = self.program_rests();
             match &mut self.submit_note {
                 Some(SubmitNote {
                     standing:
@@ -193,7 +195,7 @@ impl TerminalReplay {
                     standing: Standing::InDialog { left_at },
                     ..
                 }) if answers_dialog => *left_at = None,
-                None if write == Some(SubmitWrite::BriefResubmit) => {
+                None if write == Some(SubmitWrite::Resubmit) && program_rests => {
                     self.submit_note = Some(SubmitNote {
                         busy_reports: self.program_status.busy_reports(),
                         at: now,
