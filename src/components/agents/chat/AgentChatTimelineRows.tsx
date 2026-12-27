@@ -8,6 +8,8 @@ import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow"
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useChatCompactingSince } from "@/components/team/useAgentNow";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
@@ -601,6 +603,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 	onLoadOlder: () => Promise<void>;
 	renderPending?: (request: AgentPendingRequestV1) => ReactNode;
 }) {
+	const agent = useIndexedAgent(page.binding.agentId);
+	const compactingSinceMs = useChatCompactingSince(agent, page.binding.interactionSessionId);
 	const { rows, waiting } = useMemo(
 		() => splitWaitingInputs(page.rows),
 		[page.rows],
@@ -756,7 +760,8 @@ export const TranscriptContents = memo(function TranscriptContents({
 						activeTurnRunningTool === null &&
 						!heldPrompts.has(shimmerTurn.clientMessageId)
 					}
-					sinceMs={liveSinceMs}
+					compacting={compactingSinceMs !== undefined}
+					sinceMs={compactingSinceMs ?? liveSinceMs}
 				/>
 			),
 		});

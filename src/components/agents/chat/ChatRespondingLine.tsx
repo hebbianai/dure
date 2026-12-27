@@ -27,16 +27,18 @@ function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
  * answers was sent. */
 export function ChatRespondingLine({
 	responding,
+	compacting,
 	sinceMs,
 	children,
 }: {
 	responding: boolean;
+	compacting: boolean;
 	sinceMs: number | null;
 	children?: ReactNode;
 }) {
 	return (
 		<div className="flex min-w-0 items-baseline gap-2 text-[0.85em]">
-			{responding && <TextShimmer className="shrink-0">{t("agents.chat.streaming")}</TextShimmer>}
+			{(responding || compacting) && <TextShimmer className="shrink-0">{t(compacting ? "agents.chat.compacting" : "agents.chat.streaming")}</TextShimmer>}
 			{children}
 			{sinceMs !== null && <LiveElapsed startedAtMs={sinceMs} />}
 		</div>

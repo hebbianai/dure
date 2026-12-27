@@ -1477,6 +1477,14 @@ mod tests {
         capabilities.push(SINCE_FORM.into());
         let told = capabilities_for(&here, &kind).unwrap();
         assert!(told.contains(&SINCE_FORM), "{told:?}");
+        const COMPACTION_FORM: &str = "agent_conversation.activity.compaction.v1";
+        assert!(!told.contains(&COMPACTION_FORM));
+        here.profile
+            .expected
+            .capabilities
+            .push(COMPACTION_FORM.into());
+        let told = capabilities_for(&here, &kind).unwrap();
+        assert!(told.contains(&COMPACTION_FORM), "{told:?}");
     }
 
     #[test]

@@ -112,6 +112,15 @@ afterEach(() => {
 });
 
 describe("TeamAgentNow", () => {
+	it("times compaction independently of the unanswered message", () => {
+		runsHere("working", { state: "working" });
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-helper": { ...runtime(undefined, false), compactingSinceUnixMs: Date.now() - 125_000 },
+		} });
+		shows();
+		expect(line()).toBe(`${t("agents.chat.compacting")}·${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says the agent works, as its mark names it: how long the person's message waits, then its program's words", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();

@@ -498,6 +498,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} Vuelve a elegir esa cuenta en el menú de cuenta para reanudar con ella.",
 	"agents.chat.retrySend": "Reintentar el mismo envío",
 	"agents.chat.send": "Enviar",
+	"agents.chat.compacting": "Compactando…",
 	"agents.chat.streaming": "Respondiendo…",
 	"agents.chat.switching": "Cambiando el runtime…",
 	"agents.chat.scrollToLatest": "Ir a lo último",

@@ -530,7 +530,8 @@ def report_claude(native, fence, deadline, root=None):
         )
     )
     if payload is None:
-        report_dropped("the Claude hook event")
+        if native.get("hook_event_name") != "PreCompact":
+            report_dropped("the Claude hook event")
         return
     response = deliver_to_hmux(payload, deadline)
     if announcement is not None and (response or {}).get(
@@ -668,6 +669,8 @@ def slim_event(native, tool_input):
     for field in (
         "hook_event_name",
         "session_id",
+        "source",
+        "trigger",
         "prompt_id",
         "notification_type",
         "error",
@@ -845,6 +848,10 @@ def main():
         and native.get("source") != "compact"
     ):
         deadline = HOOK_STARTED_AT + CLAUDE_SESSION_START_TIMEOUT_SECONDS
+    if native.get("hook_event_name") == "PreCompact":
+        # A cold Python import can spend the entire reporting budget before
+        # the event arrives. Bound the broker wait from receipt of the event.
+        deadline = min(deadline, time.monotonic() + 0.25)
     guidance = primary_checkout_guidance(native, deadline)
     if guidance is not None:
         sys.stdout.write(guidance + "\n")

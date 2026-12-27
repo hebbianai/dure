@@ -507,3 +507,29 @@ fn a_conversation_is_reported_only_once_its_transcript_exists() {
         })
     );
 }
+
+#[test]
+fn compaction_belongs_only_to_the_main_conversation() {
+    for trigger in ["auto", "manual"] {
+        for (name, began) in [
+            ("PreCompact", true),
+            ("PostCompact", false),
+            ("SessionStart", false),
+        ] {
+            let input = with(
+                event(name),
+                serde_json::json!({"trigger":trigger, "source":"compact"}),
+            );
+            let state = report(input.clone());
+            assert_eq!(state.compacting, Some(began));
+            assert!(!state.turn_completed);
+            assert!(
+                decided(
+                    with(input, serde_json::json!({"agent_id":"child"})),
+                    Some(43)
+                )
+                .is_none()
+            );
+        }
+    }
+}

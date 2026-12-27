@@ -40,6 +40,10 @@ pub struct ObserverAgentRuntimeState {
     /// without one and by older Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
+    /// This compaction's start on the Host clock, only while working.
+    /// Older Hosts omit it and older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting_since_unix_ms: Option<u64>,
     pub source: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<hmux_client::AgentProgressProjection>,
@@ -315,6 +319,7 @@ pub(crate) fn project_agent_runtime_state(
         },
         attention_id: state.attention_id,
         attention_since_unix_ms: state.attention_since_unix_ms,
+        compacting_since_unix_ms: state.compacting_since_unix_ms,
         source: match state.source {
             AgentRuntimeStateSource::ProviderEvent => "provider_event",
             AgentRuntimeStateSource::OrchestrationEvent => "orchestration_event",

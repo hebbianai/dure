@@ -32,6 +32,38 @@
         ]
       }
     ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/managed/hook.sh",
+            "args": [
+              "claude",
+              "--managed-direct",
+              "--terminal-events"
+            ],
+            "timeout": 3
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "hooks": [

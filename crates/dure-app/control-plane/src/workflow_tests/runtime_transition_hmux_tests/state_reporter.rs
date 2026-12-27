@@ -399,6 +399,7 @@ fn report_state(
             startup_gate,
             turn_failure,
             resolved_startup_gate: None,
+            compacting: None,
         },
         fence,
     )

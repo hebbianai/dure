@@ -274,6 +274,7 @@ pub(crate) fn apply(
                 scheduled_only: report.scheduled_only,
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
+                compacting: report.compacting,
                 approval_request: report.approval_request,
                 question_request: report.question_request,
                 turn_failure: report.turn_failure,
@@ -411,6 +412,7 @@ mod tests {
             question_request: None,
             turn_failure: Some(AgentTurnFailure::UsageLimit),
             resolved_startup_gate: None,
+            compacting: None,
         };
         let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
         let FrameBody::Error(error) = refused.response else {
@@ -522,6 +524,7 @@ mod tests {
             question_request: Some(request.clone()),
             turn_failure: None,
             resolved_startup_gate: None,
+            compacting: None,
         };
         let refused = apply(&mut host, &fence(), "claude", permissions, report.clone());
         let FrameBody::Error(error) = refused.response else {
@@ -600,6 +603,7 @@ mod tests {
             question_request: None,
             turn_failure: None,
             resolved_startup_gate,
+            compacting: None,
         };
         let runtime_state = |host: &SessionHost| {
             host.current_snapshot(hmux_host::local_protocol::ScreenSnapshotProfile::Full)

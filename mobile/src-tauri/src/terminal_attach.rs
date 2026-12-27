@@ -459,6 +459,7 @@ mod tests {
                 hmux_client::AgentRuntimeAttention::None
             },
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: attention_id.map(str::to_string),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: "3".into(),
@@ -503,6 +504,7 @@ mod tests {
                 AgentRuntimeAttention::None
             },
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: attention_id.map(str::to_string),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 3,

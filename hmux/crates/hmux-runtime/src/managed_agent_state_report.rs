@@ -261,6 +261,7 @@ fn into_client_report(
         turn_failure: report.turn_failure,
         // The reporter drops it for a Host that does not negotiate it.
         resolved_startup_gate: report.resolved_startup_gate,
+        compacting: report.compacting,
     }
 }
 

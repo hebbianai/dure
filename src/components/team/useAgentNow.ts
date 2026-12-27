@@ -3,6 +3,7 @@
 import { agentIndexOf } from "@/components/agents/useAgentIndex";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
 import { restingText } from "@/lib/agents/restingWords";
@@ -11,6 +12,14 @@ import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+export function useChatCompactingSince(agent: Agent | undefined, sessionId?: string) {
+	return useStore((state) => agent?.interactionProfile?.kind === "structured_protocol" &&
+		(!sessionId || agent.interactionProfile.interactionSessionId === sessionId)
+		? structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs
+		: undefined);
+}
 
 /** What one of this app's agents is doing now, read as its own mark reads
  * it, with its runtime; `null` for an agent the app doesn't run. */
@@ -18,9 +27,9 @@ export function useAppAgentNow(
 	id: string | undefined,
 	askedAtMs: number | undefined,
 ): AgentNow | undefined | null {
-	const sessionId = useStore((state) =>
-		id === undefined ? undefined : agentIndexOf(state.agents).get(id)?.sessionId,
-	);
+	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
+	const sessionId = agent?.sessionId;
+	const chatSince = useChatCompactingSince(agent);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentAttention((state) => (id === undefined ? undefined : state.displayStates[id]));
 	const runtime = useStore((state) =>
@@ -42,6 +51,7 @@ export function useAppAgentNow(
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
 		runtime,
 		observed,
+		chatCompactingSinceMs: chatSince,
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,

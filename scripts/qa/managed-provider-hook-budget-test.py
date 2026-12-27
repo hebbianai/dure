@@ -116,6 +116,26 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         self.assertTrue((self.root / "report.json").exists())
         self.assertFalse((self.root / "acknowledged").exists())
 
+    def test_pre_compact_can_still_report_after_cold_start(self):
+        self.hook = self.executable("managed-claude-hook.py", self.hook.read_text())
+        self.invoke({
+            "hook_event_name": "PreCompact", "session_id": "conversation", "trigger": "manual",
+        }, args=["claude", "--managed-direct", "--terminal-events"], input_delay=0.35, caller_timeout=1)
+        self.assertTrue((self.root / "report.json").is_file())
+
+    def test_pre_compact_is_silent_even_with_a_missing_or_unresponsive_broker(self):
+        script = self.hook.read_text()
+        self.hook = self.root / "managed-claude-hook.py"
+        self.hook.write_text(script)
+        args = ["claude", "--managed-direct", "--terminal-events"]
+        for trigger in ("manual", "auto"):
+            event = {"hook_event_name": "PreCompact", "session_id": "conversation", "trigger": trigger}
+            for payload, delay in ((json.dumps(event).encode(), 4), (b"{", 0)):
+                result = subprocess.run([sys.executable, self.hook, *args], input=payload, capture_output=True,
+                                        env={**self.environment, "REPORT_DELAY": str(delay)}, cwd=self.root, timeout=1)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+            (self.root / "runtime").unlink(missing_ok=True)
+
     def test_only_claudes_session_start_outwaits_a_slow_host(self):
         # Claude reports its start once; nothing repeats it (#3458).
         script = self.hook.read_text()

@@ -608,6 +608,10 @@ pub struct AgentRuntimeStateProjection {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention_since_unix_ms: Option<u64>,
+    /// This compaction's start on the Host clock, only while working.
+    /// Older Hosts omit it and older readers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting_since_unix_ms: Option<u64>,
     pub source: AgentRuntimeStateSource,
     // Additive turn-completion counter. Completed turns are counted rather
     // than modeled as an activity value so a completion that leaves the
@@ -927,6 +931,7 @@ impl fmt::Debug for AgentRuntimeStateProjection {
             .field("attention", &self.attention)
             .field("has_attention_id", &self.attention_id.is_some())
             .field("attention_since_unix_ms", &self.attention_since_unix_ms)
+            .field("compacting_since_unix_ms", &self.compacting_since_unix_ms)
             .field("source", &self.source)
             .field("turn_completed_count", &self.turn_completed_count)
             .field("program_status", &self.program_status)
@@ -1510,6 +1515,10 @@ pub struct AgentStateReport {
     /// report, which changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_startup_gate: Option<AgentStartupGate>,
+    /// A compaction boundary, independent of any turn boundary. True
+    /// begins it, false ends it. Absent on ordinary activity reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1738,4 +1747,26 @@ mod tests {
         assert_eq!(AgentProvider::from_id("CoDeX"), None);
         assert_eq!(AgentProvider::from_id("unknown"), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compaction_is_optional_in_both_directions() {
+    #[derive(Deserialize)]
+    struct Old {
+        activity: AgentRuntimeActivity,
+    }
+    let old = serde_json::json!({"activity":"working","attention":"none","request_id":"one","turn_completed":false});
+    let mut report: AgentStateReport = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&report).unwrap(), old);
+    report.compacting = Some(true);
+    let old_reader: Old = serde_json::from_value(serde_json::to_value(report).unwrap()).unwrap();
+    assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
+    let old = serde_json::json!({"activity":"working","attention":"none","terminal_epoch":"terminal",
+        "revision":"1","observed_through_output_seq":"1","source":"provider_event","lifecycle":"running"});
+    let mut state: AgentRuntimeStateProjection = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&state).unwrap(), old);
+    state.compacting_since_unix_ms = Some(42);
+    let old_reader: Old = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+    assert_eq!(old_reader.activity, AgentRuntimeActivity::Working);
 }

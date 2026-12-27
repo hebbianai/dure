@@ -90,6 +90,9 @@ where
                 .map_err(provider_client_error)?;
             return Ok(());
         }
+        if request_thread_id == self.thread_id {
+            self.compaction.observe(false);
+        }
         // Child agents share the root app-server connection. Their supported
         // approvals are surfaced through the root pending-request UI, but
         // their notifications never mutate the root turn or transcript.
@@ -237,6 +240,15 @@ where
             })
         {
             return Ok(());
+        }
+        if active.is_some()
+            && (method.starts_with("item/")
+                || matches!(method, "turn/started" | "turn/completed" | "error"))
+        {
+            let begins = method == "item/started" && params["item"]["type"] == "contextCompaction";
+            if self.compaction.observe(begins) {
+                let _ = self.service.invalidate_runtime(&self.binding).await;
+            }
         }
         let (turn_id, client_message_id) = active
             .as_ref()

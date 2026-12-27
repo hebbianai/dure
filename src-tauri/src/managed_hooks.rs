@@ -1186,6 +1186,8 @@ mod tests {
         for event in [
             "SessionStart",
             "UserPromptSubmit",
+            "PreCompact",
+            "PostCompact",
             "PreToolUse",
             "Stop",
             "StopFailure",

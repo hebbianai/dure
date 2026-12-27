@@ -792,6 +792,16 @@ describe("the Work list", () => {
     }
   });
 
+  it("shows just this compaction’s time in a working row", () => {
+    const screen = renderHomeScreen(model({
+      hubs: [{ hubId: "h1", hubLabel: "Laptop", reachable: true, turnClock: turnClock(NOW), sessions: [
+        agent("busy", "working", 30, { presentation: { workingSinceMs: NOW - 10 * MINUTE, compactingSinceMs: NOW - 2 * MINUTE } }),
+      ] }],
+      said: inbox([said("busy", "Done.", 5)]),
+    }), noActions, NOW);
+    expect(rowOf(screen, "busy")?.querySelector(".work-row__words")?.textContent).toBe("Compacting · 2 min");
+  });
+
   it("shares one timer across working rows and resumes only on a fresh answer", () => {
     vi.useFakeTimers({ now: NOW });
     const clock = turnClock(NOW);

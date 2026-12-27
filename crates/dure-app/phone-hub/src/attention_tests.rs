@@ -70,6 +70,7 @@ fn waiting(id: Option<&str>) -> Reading {
         attention: AgentRuntimeAttention::ApprovalRequired,
         attention_id: id.map(str::to_string),
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         startup_gate: None,
         turn_completed_count: 0,
         background_work: false,

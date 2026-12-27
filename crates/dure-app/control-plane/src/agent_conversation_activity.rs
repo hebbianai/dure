@@ -45,6 +45,7 @@ pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
 /// waits on (`wait`), which a subscriber asks for among its required
 /// capabilities (#3475). Other subscribers get today's records.
 pub const WAIT_CAPABILITY: &str = "agent_conversation.activity.wait.v1";
+const COMPACTION_CAPABILITY: &str = "agent_conversation.activity.compaction.v1";
 /// The wait form whose records also say when the open request began
 /// (`attentionSinceUnixMs`, #4149), asked for the same way.
 pub const SINCE_CAPABILITY: &str = "agent_conversation.activity.since.v1";
@@ -95,6 +96,8 @@ pub(crate) struct AgentActivityV1 {
     /// `reason_code` in its wait form.
     #[serde(skip)]
     pub(crate) attention_since_ms: Option<u64>,
+    #[serde(skip)]
+    pub(crate) compacting_since_ms: Option<u64>,
     pub(crate) timeline_epoch: AgentTimelineEpochV1,
     /// The row of the newest finished turn, as a decimal; `0` before the
     /// first. It grows exactly when a turn finishes.
@@ -187,6 +190,7 @@ pub(crate) struct ActivityFeed {
     complete: bool,
     /// The conversations that could not be read as they changed.
     unread: BTreeSet<AgentInteractionSessionIdV1>,
+    refresh: Instant,
     coalesce: Duration,
 }
 
@@ -214,6 +218,7 @@ impl ActivityFeed {
             runtimes,
             agents: BTreeMap::new(),
             sent: BTreeMap::new(),
+            refresh: Instant::now() + Duration::from_secs(2),
             complete: false,
             unread: BTreeSet::new(),
             coalesce,
@@ -283,11 +288,50 @@ impl ActivityFeed {
         loop {
             let mut changed = BTreeSet::new();
             let mut lagged = false;
-            let announced = if self.unread.is_empty() {
-                Some(self.notifications.recv().await)
+            // A Claude SDK status changes the live Query without writing
+            // anything to the timeline. Refresh working providers only,
+            // without re-reading the store or changing readiness.
+            let working = self.sent.values().any(|agent| agent.activity == "working");
+            if working && Instant::now() >= self.refresh {
+                let runtimes = &self.runtimes;
+                let readings = self
+                    .sent
+                    .values_mut()
+                    .filter(|agent| agent.activity == "working")
+                    .map(|agent| async move {
+                        let commands = runtimes.activity_commands(
+                            &agent.interaction_session_id,
+                            &agent.timeline_epoch,
+                        );
+                        let since = live_compaction(commands).await;
+                        (agent, since)
+                    });
+                // One unavailable provider cannot delay the others' reads.
+                let mut changes = Vec::new();
+                for (agent, since) in futures_util::future::join_all(readings).await {
+                    if since != agent.compacting_since_ms {
+                        agent.compacting_since_ms = since;
+                        changes.push(agent.clone());
+                    }
+                }
+                self.refresh = Instant::now() + Duration::from_secs(2);
+                if !changes.is_empty() {
+                    return Ok(ActivityEvent::Changes {
+                        changes,
+                        removed: vec![],
+                    });
+                }
+            }
+            let announced = if !self.unread.is_empty() {
+                tokio::time::timeout(READ_AGAIN, self.notifications.recv())
+                    .await
+                    .ok()
+            } else if working {
+                tokio::time::timeout_at(self.refresh, self.notifications.recv())
+                    .await
+                    .ok()
             } else {
-                let announced = self.notifications.recv();
-                tokio::time::timeout(READ_AGAIN, announced).await.ok()
+                Some(self.notifications.recv().await)
             };
             match announced {
                 Some(Ok(notification)) => absorb(&mut changed, notification),
@@ -412,6 +456,19 @@ pub(crate) async fn observe(
         .map(Some)
 }
 
+async fn live_compaction(
+    commands: Option<Arc<dyn crate::agent_conversation::AgentProviderCommands>>,
+) -> Option<u64> {
+    let since = tokio::time::timeout(Duration::from_millis(250), commands?.compacting_since_ms())
+        .await
+        .ok()??;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    (now.saturating_sub(since) < 45 * 60_000).then_some(since)
+}
+
 async fn activity(
     store: &SqliteDomainStore,
     runtimes: &AgentConversationRuntimeRegistry,
@@ -456,6 +513,11 @@ async fn activity(
         .await
         .map_err(unavailable)?
         .unwrap_or(0);
+    let compacting_since_ms = if working && attention == ConversationAttention::None {
+        live_compaction(runtimes.for_stop(&binding).ok()).await
+    } else {
+        None
+    };
     Ok(AgentActivityV1 {
         agent_id: binding.agent_id,
         interaction_session_id: binding.interaction_session_id,
@@ -468,6 +530,7 @@ async fn activity(
         },
         attention: attention.as_str(),
         attention_id,
+        compacting_since_ms,
         attention_since_ms,
         timeline_epoch: binding.timeline_epoch,
         turn_completed_sequence: completed.to_string(),
@@ -491,12 +554,15 @@ enum Form {
     Plain,
     Wait,
     Since,
+    Compaction,
 }
 
 impl Form {
     fn asked(required: &[String]) -> Self {
         let asks = |form| required.iter().any(|capability| capability == form);
-        if asks(SINCE_CAPABILITY) {
+        if asks(COMPACTION_CAPABILITY) {
+            Self::Compaction
+        } else if asks(SINCE_CAPABILITY) {
             Self::Since
         } else if asks(WAIT_CAPABILITY) {
             Self::Wait
@@ -592,6 +658,11 @@ fn records(agents: &[AgentActivityV1], form: Form) -> Value {
 /// open request began (#4149).
 fn record(agent: &AgentActivityV1, form: Form) -> Value {
     let mut record = json!(agent);
+    if form >= Form::Compaction
+        && let Some(since) = agent.compacting_since_ms
+    {
+        record["compactingSinceUnixMs"] = json!(since);
+    }
     if form >= Form::Since
         && let Some(since) = agent.attention_since_ms
     {
@@ -633,6 +704,7 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
@@ -690,6 +762,7 @@ mod tests {
             attention: "error",
             attention_id: Some("login:managed_provider_credential_stale:message-1".into()),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
@@ -737,6 +810,7 @@ mod tests {
             attention: "error",
             attention_id: Some(format!("wait:{code}:message-1")),
             attention_since_ms: None,
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "3".into(),
             background_work: None,
@@ -839,6 +913,7 @@ mod tests {
             attention: "approval_required",
             attention_id: Some("permission-1".into()),
             attention_since_ms: Some(1_700_000_000_000),
+            compacting_since_ms: None,
             timeline_epoch: AgentTimelineEpochV1::new("timeline-1").unwrap(),
             turn_completed_sequence: "0".into(),
             background_work: None,
@@ -859,8 +934,29 @@ mod tests {
             let told = record(&asking, less);
             assert!(told.get("attentionSinceUnixMs").is_none(), "{told}");
         }
+        let working = AgentActivityV1 {
+            activity: "working",
+            attention: "none",
+            attention_id: None,
+            attention_since_ms: None,
+            compacting_since_ms: Some(1234),
+            ..asking.clone()
+        };
+        assert_eq!(
+            record(
+                &working,
+                form(&["agent_conversation.activity.compaction.v1"])
+            )["compactingSinceUnixMs"],
+            1234
+        );
+        assert!(
+            record(&working, Form::Since)
+                .get("compactingSinceUnixMs")
+                .is_none()
+        );
         let settled = AgentActivityV1 {
             attention_since_ms: None,
+            compacting_since_ms: None,
             ..asking
         };
         let told = record(&settled, Form::Since);

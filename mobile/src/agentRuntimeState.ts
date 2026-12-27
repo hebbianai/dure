@@ -21,6 +21,7 @@ type ProgramStatusState = "idle" | "working" | "blocked" | "done" | "error";
 
 export interface AgentRuntimeState {
   readonly lifecycle: "starting" | "running" | "exited";
+  readonly compactingSinceMs?: number;
   readonly activity: "working" | "waiting";
   readonly attention: AgentAttention;
   /** The identity of the moment that wants attention — an approval's id, while one is pending. */
@@ -165,6 +166,8 @@ export function parseAgentRuntimeRecord(bytes: Uint8Array): AgentRuntimeState | 
     lifecycle,
     activity,
     attention,
+    ...(lifecycle === "running" && activity === "working" && Number.isSafeInteger(payload.compacting_since_unix_ms)
+      ? { compactingSinceMs: payload.compacting_since_unix_ms as number } : {}),
     ...(attentionId === undefined ? {} : { attentionId }),
     revision,
     turnCompletedCount: turnCompletedCount ?? "0",

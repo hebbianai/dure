@@ -273,6 +273,18 @@ describe("talkView", () => {
 		expect(query).toHaveBeenCalledTimes(2);
 	});
 
+	it("changes just a pending step caption during compaction", async () => {
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		})]));
+		open();
+		await settle();
+		view?.agentWorks({ compactingSinceMs: AT });
+		expect(host.textContent).toContain("login-fix reads it once it has compacted.");
+		view?.agentWorks(true);
+		expect(host.textContent).toContain("reads this when its current step ends");
+	});
+
 	it("rereads the loaded page whose wait moved outside the latest page", async () => {
 		vi.useFakeTimers();
 		query.mockResolvedValueOnce(page([mine(1, "While you work", {
@@ -414,6 +426,17 @@ describe("talkView", () => {
 		await settle();
 		view?.agentWorks({ workingSinceMs: AT + 60_000 - elapsed, turnClock: turnClock(AT + 60_000, () => AT) });
 		expect(host.querySelector(".chat__status")?.textContent).toBe(expected);
+	});
+
+	it("switches to the compaction clock and back in one turn", async () => {
+		open();
+		await settle();
+		const turn = { workingSinceMs: AT - 600_000, turnClock: turnClock(AT, () => AT) };
+		view?.agentWorks(turn);
+		view?.agentWorks({ ...turn, compactingSinceMs: AT - 120_000 });
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Compacting · 2 min");
+		view?.agentWorks(turn);
+		expect(host.querySelector(".chat__status")?.textContent).toBe("Working · 10 min");
 	});
 
 	it("uses the desktop's Korean words and time, including an unconfirmed report without a start", async () => {

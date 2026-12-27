@@ -826,7 +826,10 @@ export function createClaudeAgentSdkQueryFactory({
 		let warmQuery;
 		const interactions = createClaudeQueryInteractionBroker({
 			activeTurn: () => activeTurn,
-			emit,
+			emit: (kind, payload) => {
+				if (kind === "interaction_requested" && activeTurn) delete activeTurn.compactingSinceMs;
+				return emit(kind, payload);
+			},
 			identity: binding.identity,
 		});
 
@@ -1149,6 +1152,17 @@ export function createClaudeAgentSdkQueryFactory({
 			const message = object(rawMessage, "message_invalid");
 			boundedString(message.type, "message_type_invalid");
 			validateSession(message);
+			// Status is a live Query fact. Keep it off the replay stream and
+			// forget it with this turn, even if no compact boundary arrives.
+			if (activeTurn && message.parent_tool_use_id == null) {
+				if (message.type === "system" && message.subtype === "status" && "status" in message) {
+					if (message.status === "compacting" && !message.compact_result) activeTurn.compactingSinceMs ??= Date.now();
+					else delete activeTurn.compactingSinceMs;
+				} else if (message.subtype === "compact_boundary" ||
+					["assistant", "stream_event", "user", "result", "tool_progress"].includes(message.type)) {
+					delete activeTurn.compactingSinceMs;
+				}
+			}
 			if (message.type === "system" && message.subtype === "init") {
 				if (!spawnedProcess) throw adapterError("initialize_before_spawn");
 				// Claude starts every turn with an init that names the directory
@@ -1656,6 +1670,7 @@ export function createClaudeAgentSdkQueryFactory({
 					throw adapterError("stale_turn_identity");
 				}
 				if (!turn.interruptPromise) {
+					delete turn.compactingSinceMs;
 					turn.interruptPromise = (async () => {
 						// Dispatch in the same JS turn as the identity check. The host
 						// owns successor admission until this control request settles.
@@ -1679,6 +1694,7 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				return turn.interruptPromise;
 			},
+			compactingSinceMs: () => activeTurn?.compactingSinceMs,
 			backgroundTaskCount: () =>
 				reportedTask === undefined ? backgroundTaskCount : Math.max(backgroundTaskCount, 1),
 			invalidate: (reason) => stop(reason),

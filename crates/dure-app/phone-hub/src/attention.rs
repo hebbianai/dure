@@ -39,6 +39,9 @@ pub struct Reading {
     /// older Host does not say.
     #[serde(default, deserialize_with = "readable")]
     pub attention_since_unix_ms: Option<u64>,
+    /// Presentation only. Never enters the attention rule.
+    #[serde(default, deserialize_with = "readable")]
+    pub compacting_since_unix_ms: Option<u64>,
     /// The prompt the provider is stopped at, such as its sign-in.
     #[serde(default)]
     pub startup_gate: Option<AgentStartupGate>,

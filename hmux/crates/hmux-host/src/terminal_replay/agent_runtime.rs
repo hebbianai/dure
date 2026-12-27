@@ -148,6 +148,9 @@ pub struct AgentStateReportObservation {
     /// The startup gate the provider moved past without a turn; see
     /// `AgentStateReport::resolved_startup_gate`.
     pub resolved_startup_gate: Option<AgentStartupGate>,
+    /// A compaction boundary, independent of any turn boundary. True
+    /// begins it, false ends it. Absent on ordinary activity reports.
+    pub compacting: Option<bool>,
 }
 
 impl AgentStateReportObservation {
@@ -619,6 +622,9 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
+        if observation.lifecycle == AgentRuntimeLifecycle::Exited {
+            self.compaction = None;
+        }
         let working_observation = observation.activity == AgentRuntimeActivity::Working;
         let controller_submit =
             observation.source == AgentRuntimeStateSource::ControllerInput && working_observation;
@@ -907,6 +913,7 @@ impl TerminalReplay {
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
+            && !self.compaction_changed()
             && !wait_changes
             && !self.offered_dialog_changes(now)
         {
@@ -942,6 +949,24 @@ impl TerminalReplay {
             self.agent_runtime_changed_at = Some(now);
         }
         Ok(self.publish_agent_runtime_state(now))
+    }
+
+    pub(super) fn compaction_changed(&self) -> bool {
+        self.compaction.map(|(_, since)| since)
+            != self
+                .agent_runtime_state()
+                .and_then(|state| state.compacting_since_unix_ms)
+    }
+
+    pub(super) fn publish_compaction(
+        &mut self,
+        now: Instant,
+    ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        Ok(self
+            .republish_presentation(now)?
+            .map_or(AgentStateReportFold::NoOp, |state| {
+                AgentStateReportFold::Applied(Box::new(state))
+            }))
     }
 
     /// Whether the terminal's input is its person's right now: they typed
@@ -1017,6 +1042,7 @@ impl TerminalReplay {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
         }
+        self.compaction = None;
         self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();
         self.person_answered_dialog(now);
@@ -1377,6 +1403,7 @@ impl TerminalReplay {
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
+        self.compaction = None;
         self.launch_conversation_in_doubt |= submitted != SubmittedInput::DialogAnswer;
         self.person_answered_dialog(now);
         self.program_status.forget_turn();

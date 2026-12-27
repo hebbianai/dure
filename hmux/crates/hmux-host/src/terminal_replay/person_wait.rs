@@ -229,6 +229,17 @@ impl TerminalReplay {
         } else if let Some(request) = published.question_request.as_mut() {
             request.dialog_name = offered.dialog_name;
         }
+        if published.lifecycle != AgentRuntimeLifecycle::Running
+            || published.attention != AgentRuntimeAttention::None
+        {
+            self.compaction = None;
+        }
+        if let Some((_, since)) = self.compaction {
+            published.activity = AgentRuntimeActivity::Working;
+            published.background_work = false;
+            published.scheduled_only = false;
+            published.compacting_since_unix_ms = Some(since);
+        }
         published.attention_since_unix_ms = self.attention_since(&published);
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
@@ -391,6 +402,7 @@ mod tests {
             activity,
             attention,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: (attention != AgentRuntimeAttention::None).then(|| "attention-5".into()),
             source: AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: 1,

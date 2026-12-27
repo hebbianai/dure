@@ -1,4 +1,4 @@
-import { DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
+import { AGENT_STEP, DELIVERY_WAITING, followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -321,7 +321,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	): { lines: readonly (readonly TextPart[])[]; waiting: boolean } {
 		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
 			partsAround(
-				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
+				reason === AGENT_STEP && principal === agent?.principal && typeof works === "object" && works.compactingSinceMs !== undefined
+					? "talk.delivery.compacting" : DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
 				"agent",
 				row.with.find((party) => party.principal === principal)?.name ?? agentName,
 			),
@@ -476,7 +477,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			// The status is a live region. Leave its loader and unchanged words
 			// mounted when a different row or just the program's report changed.
 			const words = status.querySelector<HTMLElement>(".working-turn");
-			if (!drawnTurn || !words) {
+			if (!drawnTurn || !words || drawnTurn.compactingSinceMs !== turn.compactingSinceMs) {
 				status.replaceChildren(...(turn.progressUnconfirmed ? [] : [loader(12)]), workingWords(turn));
 			} else {
 				if (drawnTurn.progressUnconfirmed !== turn.progressUnconfirmed) {
@@ -832,7 +833,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		agentWorks(now) {
 			if (works === now) return;
 			if (typeof works === "object" && typeof now === "object" &&
-				works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
+				works.compactingSinceMs === now.compactingSinceMs && works.workingSinceMs === now.workingSinceMs && works.progressUnconfirmed === now.progressUnconfirmed &&
 				works.programReport === now.programReport) {
 				if (works.turnClock !== now.turnClock) {
 					works = now;
@@ -840,7 +841,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				}
 				return;
 			}
+			const wasCompacting = typeof works === "object" && works.compactingSinceMs !== undefined;
 			works = now;
+			if (wasCompacting !== (typeof works === "object" && works.compactingSinceMs !== undefined) &&
+				hasDeliveryWait(pages?.messages ?? [])) paintRows();
 			paintStatus();
 			frame.followEnd();
 		},

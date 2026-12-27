@@ -901,6 +901,8 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
         for event in [
             "SessionStart",
             "UserPromptSubmit",
+            "PreCompact",
+            "PostCompact",
             "PreToolUse",
             "Stop",
             "StopFailure",

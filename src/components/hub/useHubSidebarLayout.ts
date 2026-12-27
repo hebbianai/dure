@@ -36,6 +36,7 @@
  * them keeps to the change-only rule above.
  */
 
+import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { readerMessageWaits } from "@/lib/team/recentConversations";
@@ -235,16 +236,18 @@ export function useHubSidebarLayoutForSpaces(
 			);
 			if (displayState !== "working") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
+			const chat = structuredAgentTierInputs(agent, tiers, undefined);
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
+				chatCompactingSinceMs: chat?.hmux?.compactingSinceUnixMs,
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
 				askedAtMs: row && readerMessageWaits(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
 			});
 			return { displayState, now };
 		},
-		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity],
+		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity, tiers],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the

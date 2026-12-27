@@ -72,6 +72,7 @@ export interface HmuxAgentRuntimeState {
 	/** When that attention began, on the Host's clock (Unix ms). Older Hosts
 	 * omit it. */
 	attentionSinceUnixMs?: number;
+	compactingSinceUnixMs?: number;
 	source:
 		| "provider_event"
 		| "orchestration_event"

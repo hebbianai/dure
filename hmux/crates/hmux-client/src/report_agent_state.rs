@@ -145,6 +145,9 @@ pub struct AgentStateReport {
     /// without `agent_state_report_startup_gate_resolved_v1` receive the
     /// plain waiting report, which keeps the episode.
     pub resolved_startup_gate: Option<AgentStartupGate>,
+    /// A compaction boundary, independent of any turn boundary. True
+    /// begins it, false ends it. Absent on ordinary activity reports.
+    pub compacting: Option<bool>,
 }
 
 impl AgentStateReport {
@@ -171,6 +174,7 @@ impl AgentStateReport {
             question_request: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compacting: None,
         }
     }
 
@@ -808,6 +812,7 @@ impl LocalSession {
                 scheduled_only: report.scheduled_only,
                 startup_gate: report.startup_gate,
                 resolved_startup_gate: report.resolved_startup_gate,
+                compacting: report.compacting,
                 approval_request: report.approval_request,
                 question_request: report.question_request,
                 turn_failure: report.turn_failure,
@@ -994,6 +999,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compacting: None,
             },
             None,
         );
@@ -1026,6 +1032,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compacting: None,
         };
         let older = ended.clone().without_background_work();
         assert_eq!(older.activity, AgentRuntimeActivity::Working);
@@ -1069,6 +1076,7 @@ mod tests {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compacting: None,
         };
         let reports = [
             AgentStateReport {
@@ -1221,6 +1229,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compacting: None,
             },
             None,
         );
@@ -1286,6 +1295,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compacting: None,
             },
             None,
         );
@@ -1338,6 +1348,7 @@ mod tests {
             startup_gate: None,
             turn_failure: Some(AgentTurnFailure::RateLimit),
             resolved_startup_gate: None,
+            compacting: None,
         }
     }
 
@@ -1514,6 +1525,7 @@ mod tests {
             attention: AgentRuntimeAttention::None,
             turn_failure: None,
             resolved_startup_gate: Some(AgentStartupGate::Login),
+            compacting: None,
             ..failed_turn_report()
         }
     }
@@ -1533,6 +1545,7 @@ mod tests {
             older,
             AgentStateReport {
                 resolved_startup_gate: None,
+                compacting: None,
                 ..report
             }
         );
@@ -1592,6 +1605,7 @@ mod tests {
                 startup_gate: None,
                 turn_failure: None,
                 resolved_startup_gate: None,
+                compacting: None,
             },
             None,
         );

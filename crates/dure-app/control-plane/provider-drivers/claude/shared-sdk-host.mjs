@@ -1676,7 +1676,11 @@ class SharedClaudeSdkHost {
 			.map((record) => {
 				const afterSequence = cursors[record.binding.identity.runtimeGeneration] ?? 0;
 				const pendingInteractionCount = controllerPendingInteractionCount(record.controller);
+				const compactingSinceMs = record.state === "running" && !record.interrupting && !pendingInteractionCount
+					? record.controller.compactingSinceMs?.()
+					: undefined;
 				return Object.freeze({
+					...(compactingSinceMs !== undefined && { compactingSinceMs }),
 					backgroundTaskCount: controllerBackgroundTaskCount(record.controller),
 					identity: record.binding.identity,
 					pendingInteractionCount,

@@ -203,6 +203,7 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
         "hook_event_name",
         "session_id",
         "source",
+        "trigger",
         "prompt_id",
         "notification_type",
         "error",
@@ -397,7 +398,7 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
 /// event decides how long that is. Provider input is never included in failure
 /// output.
 pub async fn run() -> Result<(), HookFailure> {
-    let sequence = source_sequence()?;
+    let sequence = source_sequence();
     let environment = FENCE_VARIABLES
         .iter()
         .filter_map(|variable| {
@@ -407,7 +408,7 @@ pub async fn run() -> Result<(), HookFailure> {
         })
         .collect();
     let parent_process = hook_parent_process();
-    let fence = session_fence(&environment)?;
+    let fence = session_fence(&environment);
     let runtime = std::env::var_os(RUNTIME_ENV)
         .map(PathBuf::from)
         .filter(|runtime| runtime.is_absolute());
@@ -423,6 +424,34 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
+    // Claude includes PreCompact output in the summary. Even broken
+    // input may be that hook. Never write guidance or diagnostics for it.
+    let event = serde_json::from_slice::<Value>(&raw).ok();
+    let Some(name) = event
+        .as_ref()
+        .and_then(|event| event["hook_event_name"].as_str())
+    else {
+        return Ok(());
+    };
+    if name == "PreCompact" {
+        if let (Some(runtime), Ok(fence), Ok(sequence)) = (runtime, fence, sequence) {
+            let _ = tokio::time::timeout_at(
+                (started + Duration::from_millis(250)).into(),
+                report_to_broker(
+                    runtime,
+                    coalescing::stamp_root(),
+                    fence,
+                    sequence,
+                    parent_process,
+                    raw,
+                ),
+            )
+            .await;
+        }
+        return Ok(());
+    }
+    let sequence = sequence?;
+    let fence = fence?;
     // A compaction reports a start too, but can come inside a turn.
     let begins_session = session_start(&raw)
         .is_some_and(|event| event.get("source").and_then(Value::as_str) != Some("compact"));

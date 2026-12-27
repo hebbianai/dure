@@ -1802,6 +1802,36 @@ function compactionMessages(trigger, summary, { typed = false } = {}) {
 const RECORDED_SUMMARY =
 	"This session is being continued.\n\n<system-reminder>\n<tools-used-before-summary>Bash</tools-used-before-summary>\n</system-reminder>\nSummary:\n1. Fix the menu";
 
+test("a live status times just one compaction without adding a timeline event", async () => {
+	const prepared = binding();
+	const observed = observations(prepared);
+	let output;
+	const status = (status) => ({ type: "system", subtype: "status", status, session_id: SESSION_ID });
+	const controller = await createController(prepared, observed, steeredQuery(observed, (stream) => {
+		output = stream;
+		stream.push(status("compacting"));
+	}));
+	assert.equal(controller.compactingSinceMs(), undefined);
+	const turn = controller.startTurn({ clientMessageId: "compact-turn", input: "build" });
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push({ ...status(null), parent_tool_use_id: "child" });
+	output.push(status("compacting"));
+	output.push(status("requesting"));
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	output.push(status("compacting"));
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push({ ...status(null), compact_result: "failed" });
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	output.push(status("compacting"));
+	await waitForCondition(() => controller.compactingSinceMs() > 0);
+	output.push(compactionMessages("auto", RECORDED_SUMMARY)[0]);
+	await waitForCondition(() => controller.compactingSinceMs() === undefined);
+	answerPrompt(output, observed.inputs.at(-1).uuid, "done", "message-1");
+	await turn;
+	assert.equal(observed.events.some(({ payload }) => payload?.status === "compacting"), false);
+	await controller.close();
+});
+
 test("a compaction is one summary event in the turn it ran in", async () => {
 	const summaries = async (index, input, messages) => {
 		const prepared = binding(index, null);

@@ -53,6 +53,7 @@ fn reported(report: &AgentStateReport, sequence: u64) -> AgentStateReportObserva
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
+        compacting: None,
         approval_request: report.approval_request.clone(),
         question_request: report.question_request.clone(),
         turn_failure: None,

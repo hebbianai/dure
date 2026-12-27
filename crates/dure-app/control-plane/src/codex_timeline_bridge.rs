@@ -130,6 +130,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     connection_generation: String,
     active_turn: Mutex<Option<ActiveTurn>>,
     conversation_established: Mutex<bool>,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
@@ -176,6 +177,7 @@ where
             connection_generation: connection_generation()?,
             active_turn: Mutex::new(None),
             conversation_established: Mutex::new(conversation_established),
+            compaction: Default::default(),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),
             pending_routes: Mutex::new(BTreeMap::new()),
@@ -2175,6 +2177,10 @@ mod tests {
                 })
                 .await
                 .unwrap();
+            assert_eq!(
+                bridge.compacting_since_ms().await.is_some(),
+                method == "item/started"
+            );
         }
         let rows = timeline_rows(&service, &binding)
             .await

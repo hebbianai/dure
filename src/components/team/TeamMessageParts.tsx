@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { useAgentNow } from "@/components/team/useAgentNow";
 import { AGENT_STEP, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
 import { nameInWords, principalNames } from "@/lib/team/principalLine";
@@ -360,6 +361,15 @@ export function ThreadLine({
 	);
 }
 
+function StepWords({ agent }: { agent: string }) {
+	const { snapshot } = useTeamChannels();
+	const now = useAgentNow(snapshot.directory.get(agent), undefined);
+	return t(now?.kind === "responding" && now.compactingSinceMs !== undefined
+		? "team.notDelivered.compacting" : "team.notDelivered.agentStep", {
+		agent: nameInWords(principalName(snapshot.directory, agent)),
+	});
+}
+
 export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 	const { snapshot } = useTeamChannels();
 	const openTerminal = useContext(OpenAgentTerminal);
@@ -375,7 +385,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 					<CircleSlash aria-hidden="true" className="size-3 shrink-0 translate-y-0.5" />
 					<span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5">
 					<span>
-						{t(notDeliveredKey(each.reason), {
+						{each.reason === AGENT_STEP ? <StepWords agent={each.agent} /> : t(notDeliveredKey(each.reason), {
 							agent: nameInWords(principalName(snapshot.directory, each.agent)),
 						})}
 					</span>

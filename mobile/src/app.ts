@@ -118,7 +118,7 @@ import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerC
 import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
-import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
+import { type ChatController, type ChatViewOptions, chatSession, createChatView } from "./chatView";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
@@ -3891,7 +3891,7 @@ export function startApp(root: HTMLElement): () => void {
     chat?.dispose();
     const created = createChatView({
       queueKey: key,
-      terminalEpoch: screenState.session.terminal_epoch,
+      ...chatSession(screenState.session),
       ...chatChannel(screenState, key),
       copyText,
       openTerminal: () => switchSessionView("terminal"),

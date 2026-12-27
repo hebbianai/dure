@@ -821,6 +821,19 @@ where
     S: AgentTimelineStore + 'static,
     T: ClaudeDch1Transport,
 {
+    fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
+        Box::pin(async move {
+            let snapshot = self.transport.call("snapshot", json!({})).await.ok()?;
+            let identity = json!(self.identity);
+            snapshot["queries"]
+                .as_array()?
+                .iter()
+                .find(|query| query["identity"] == identity)?
+                .get("compactingSinceMs")?
+                .as_u64()
+        })
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,

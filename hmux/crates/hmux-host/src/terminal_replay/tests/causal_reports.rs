@@ -1606,3 +1606,203 @@ fn a_failed_turn_admits_the_next_prompt_to_its_conversation_but_no_fresh_brief()
         );
     }
 }
+
+fn compacting(began: bool) -> AgentStateReportObservation {
+    let mut report = causal(0, "turn", false);
+    report.causality.as_mut().unwrap().work_id = None;
+    report.activity = AgentRuntimeActivity::Waiting;
+    report.working_ttl_ms = None;
+    report.compacting = Some(began);
+    report
+}
+
+#[test]
+fn manual_compaction_ends_on_escape_or_a_different_conversation_without_an_end_hook() {
+    for escape in [false, true] {
+        let mut session = Session::new();
+        session
+            .replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        let identity = |id| {
+            ProviderConversationIdentityObservation::new(
+                "claude",
+                id,
+                ProviderConversationIdentitySource::ProviderEvent,
+            )
+        };
+        session
+            .replay
+            .observe_provider_conversation_identity(identity("first"))
+            .unwrap();
+        session
+            .enter(SubmitWrite::OrdinaryEnter)
+            .report(compacting(true));
+        assert!(
+            session
+                .replay
+                .agent_runtime_state()
+                .unwrap()
+                .compacting_since_unix_ms
+                .is_some()
+        );
+        if escape {
+            session
+                .replay
+                .record_controller_interrupt_request()
+                .unwrap();
+        } else {
+            let mut next = identity("second");
+            next.previous_conversation_id = Some("first".into());
+            let mut start = state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+            );
+            start.causality = Some(AgentStateReportCausality {
+                sequence: 2,
+                work_id: None,
+            });
+            session
+                .replay
+                .apply_agent_state_report_with_identity_at(start, Some(next), session.now)
+                .unwrap();
+        }
+        session.assert_at_rest_after(0);
+        assert!(
+            session
+                .replay
+                .agent_runtime_state()
+                .unwrap()
+                .compacting_since_unix_ms
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn compaction_survives_reattach_and_a_repeated_begin_but_never_completes_a_turn() {
+    for in_turn in [false, true] {
+        let mut session = Session::new();
+        if in_turn {
+            session.works("turn");
+        } else {
+            session.replay = provider_ready_for_agent_prompt().0;
+        }
+        session.report(compacting(true));
+        let began = session
+            .replay
+            .agent_runtime_state()
+            .unwrap()
+            .compacting_since_unix_ms
+            .unwrap();
+        session.report(compacting(true));
+        session.now += Duration::from_secs(1800);
+        session
+            .replay
+            .expire_agent_runtime_state(session.now)
+            .unwrap();
+        for profile in [
+            ScreenSnapshotProfile::Full,
+            ScreenSnapshotProfile::ViewportOnly,
+        ] {
+            let snapshot = session
+                .replay
+                .snapshot(profile)
+                .unwrap()
+                .agent_runtime_state
+                .unwrap();
+            assert_eq!(snapshot.activity, AgentRuntimeActivity::Working);
+            assert_eq!(snapshot.compacting_since_unix_ms, Some(began));
+        }
+        // PostCompact, then Claude's SessionStart with source compact.
+        session.report(compacting(false)).report(compacting(false));
+        assert_eq!(
+            session
+                .replay
+                .agent_runtime_state()
+                .unwrap()
+                .compacting_since_unix_ms,
+            None
+        );
+        if in_turn {
+            session.assert_working_after(0);
+            session.stops("turn").assert_at_rest_after(1);
+        } else {
+            session.assert_at_rest_after(0);
+        }
+    }
+}
+
+#[test]
+fn a_missing_compaction_end_cannot_outlive_the_next_foreground_fact_or_its_bound() {
+    for end in [
+        "tool",
+        "prompt",
+        "approval",
+        "question",
+        "failure",
+        "stop",
+        "interrupt",
+        "exit",
+        "lost",
+    ] {
+        let mut session = Session::new();
+        session.works("turn").report(compacting(true));
+        assert!(
+            session
+                .replay
+                .agent_runtime_state()
+                .unwrap()
+                .compacting_since_unix_ms
+                .is_some()
+        );
+        match end {
+            "tool" | "prompt" => {
+                session.works(if end == "tool" { "turn" } else { "next" });
+            }
+            "stop" => {
+                session.stops("turn");
+            }
+            "interrupt" => {
+                session
+                    .replay
+                    .record_controller_interrupt_request()
+                    .unwrap();
+            }
+            "exit" => {
+                session
+                    .replay
+                    .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+                    .unwrap();
+            }
+            "lost" => {
+                session
+                    .replay
+                    .expire_agent_runtime_state(session.now + Duration::from_secs(3600))
+                    .unwrap();
+            }
+            _ => {
+                let mut report = causal(0, "turn", false);
+                report.activity = AgentRuntimeActivity::Waiting;
+                report.attention = match end {
+                    "approval" => AgentRuntimeAttention::ApprovalRequired,
+                    "question" => AgentRuntimeAttention::InputRequired,
+                    _ => AgentRuntimeAttention::Error,
+                };
+                session.report(report);
+            }
+        }
+        assert_eq!(
+            session
+                .replay
+                .agent_runtime_state()
+                .unwrap()
+                .compacting_since_unix_ms,
+            None,
+            "{end}"
+        );
+    }
+}

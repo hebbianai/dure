@@ -382,6 +382,22 @@ describe("the terminal the agent runs in (#4106)", () => {
 		expect(screen.queryByRole("menuitem", openTerminal)).toBeNull();
 	});
 
+	it("says when the compacting agent will read a message waiting on its step", async () => {
+		useAgentAttention.setState({ displayStates: { solo: "working" } });
+		const app = agent("solo");
+		useStore.setState({
+			agents: [app],
+			sessionAgentRuntimeState: { "s-solo": {
+				terminalEpoch: "epoch", revision: "1", observedThroughOutputSeq: "1", lifecycle: "running",
+				activity: "working", attention: "none", source: "provider_event", compactingSinceUnixMs: Date.now(),
+			} },
+			sessionAgentRuntimeObservers: { "s-solo": { stream: "epoch" } },
+		});
+		const source = directSource(app, "dm", { author: "prn-me", notDelivered: [{ agent: "prn-d", reason: "agent.step" }] });
+		render(<TeamChannelsProvider source={source}><WorkDirectConversation row={directRow(app)} /></TeamChannelsProvider>);
+		expect(await screen.findByText(t("team.notDelivered.compacting", { agent: "Agent solo" }))).toBeTruthy();
+	});
+
 	it("is offered beside a message the resting agent hasn't taken or one waiting on a step", async () => {
 		const app = agent("solo", { worktreePath: "/app" });
 		const source = directSource(app, "dm", {

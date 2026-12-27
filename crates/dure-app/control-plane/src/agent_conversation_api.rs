@@ -466,6 +466,16 @@ impl AgentConversationRuntimeRegistry {
         self.for_stop(binding)
     }
 
+    pub(crate) fn activity_commands(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        epoch: &dure_app::AgentTimelineEpochV1,
+    ) -> Option<Arc<dyn AgentProviderCommands>> {
+        let runtimes = self.runtimes.read().ok()?;
+        let bound = runtimes.get(session)?;
+        (&bound.binding.timeline_epoch == epoch).then(|| Arc::clone(&bound.commands))
+    }
+
     /// A close blocks new input before asking the exact runtime to stop.
     pub(crate) fn for_stop(
         &self,

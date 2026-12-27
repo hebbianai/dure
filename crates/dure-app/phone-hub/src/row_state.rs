@@ -153,6 +153,8 @@ pub struct ChatActivity {
     /// reader knows it.
     #[serde(default)]
     pub attention_since_ms: Option<u64>,
+    #[serde(default)]
+    pub compacting_since_ms: Option<u64>,
     /// The row of the newest finished turn, as a decimal.
     pub turn_completed_sequence: String,
 }
@@ -182,6 +184,7 @@ pub fn chat_reading(activity: &ChatActivity) -> Reading {
         },
         attention_id: activity.attention_id.clone(),
         attention_since_unix_ms: activity.attention_since_ms,
+        compacting_since_unix_ms: activity.compacting_since_ms,
         startup_gate: None,
         turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
         activity: match activity.activity.as_str() {

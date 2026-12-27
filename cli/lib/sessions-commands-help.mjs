@@ -115,9 +115,12 @@ backend that runs it reads it: working during a turn, otherwise waiting or the
 attention it needs. chatRuntime holds it ({agentId, name, interactionSessionId,
 timelineEpoch, lifecycle, activity, attention, attentionId, turnFailure,
 reasonCode, limitResetsAtMs, turnCompletedSequence, accountReference,
-backgroundWork, queuedInputs}); it is null on every other row and from backends that predate
+backgroundWork, compactingSinceMs, queuedInputs}); it is null on every other row and from backends that predate
 it. name is the
 Agent's name as that backend records it, null from backends that predate it.
+During compaction ACTIVITY shows compacting and its age. In --json activity stays
+working and runtime.agentRuntimeState.compactingSinceMs (chatRuntime.compactingSinceMs
+for Chat) gives the start of this compaction in Unix milliseconds when known.
 After a turn, ACTIVITY shows waiting+background, activity working and
 backgroundWork true while work its provider started, such as a shell or a
 subagent, still runs, as on a terminal row. backgroundWork is false when the

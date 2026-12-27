@@ -106,6 +106,10 @@ impl TerminalReplay {
         {
             return Ok(false);
         }
+        if report.compacting.is_some() {
+            // A new boundary can update presentation, never settle a turn.
+            return Ok(true);
+        }
         if report.turn_completed {
             return Ok(self.submitted_over_completed_turn(report).is_some()
                 || self.reports_current_turn(incoming)

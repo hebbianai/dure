@@ -357,6 +357,13 @@ pub struct SessionPresentation {
         deserialize_with = "known_unix_ms"
     )]
     pub working_since_ms: Option<u64>,
+    /// Start of this compaction, independently of the turn's start.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
+    pub compacting_since_ms: Option<u64>,
     /// The Host can no longer confirm progress on this turn.
     #[serde(
         default,
@@ -1298,6 +1305,7 @@ mod tests {
         assert_eq!(serde_json::to_value(row).unwrap(), old);
 
         let wire = serde_json::json!({
+            "compactingSinceMs":1_700_000_001_000_u64,
             "displayState":"working", "workingSinceMs":1_700_000_000_000_u64,
             "progressUnconfirmed":true, "programReport":"Running tests"
         });

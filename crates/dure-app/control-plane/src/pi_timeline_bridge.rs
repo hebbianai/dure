@@ -52,6 +52,7 @@ struct PiTimelineBridge<S> {
     journal: ProviderTimelineJournal<S>,
     projection: Mutex<Projection>,
     established: AtomicBool,
+    compaction: crate::agent_conversation::CompactionClock,
     connected: AtomicBool,
     accepting: AtomicBool,
 }
@@ -139,6 +140,7 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         journal,
         projection: Mutex::new(projection),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
+        compaction: Default::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     });
@@ -195,6 +197,8 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
     /// with its newest history; later ones read only what Pi appended.
     async fn sync(&self, projection: &mut Projection) -> Result<ProjectedHistory, Error> {
         let state = self.client.state().await?;
+        self.compaction
+            .observe(state.is_compacting && state.pending_ui.is_empty());
         let mut entries = match projection.entries.take() {
             Some(mut entries) => {
                 self.client.read_newer(&mut entries).await?;
@@ -408,6 +412,26 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
 }
 
 impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
+    fn compacting_since_ms(&self) -> crate::agent_conversation::CompactionFuture<'_> {
+        Box::pin(async move {
+            // Pi can change isCompacting without appending a message.
+            let projection = self.projection.lock().await;
+            if !self.connected.load(Ordering::SeqCst)
+                || projection
+                    .active
+                    .as_ref()
+                    .is_none_or(|turn| projection.stopped.as_ref() == Some(&turn.client_message_id))
+            {
+                return None;
+            }
+            drop(projection);
+            let state = self.client.state().await.ok()?;
+            self.compaction
+                .observe(state.is_compacting && state.pending_ui.is_empty());
+            self.compaction.since()
+        })
+    }
+
     fn start_turn<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
@@ -549,6 +573,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .request("abort", json!({}))
                 .await
                 .map_err(store_error)?;
+            self.compaction.observe(false);
             projection.stopped = Some(request.client_message_id.clone());
             Ok(receipt)
         })

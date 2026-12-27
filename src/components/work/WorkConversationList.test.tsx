@@ -336,6 +336,17 @@ describe("a Work row whose agent works (#2651)", () => {
 		});
 	}
 
+	it("dates the working row from this compaction", () => {
+		runsHere(["busy"], 12 * MINUTE);
+		const runtime = useStore.getState().sessionAgentRuntimeState["session-busy"]!;
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-busy": { ...runtime, compactingSinceUnixMs: Date.now() - 2 * MINUTE },
+		} });
+		listed.rows = [agentRow("busy", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("common.compacting")} · ${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says so in place of its newest words, with how long the person's message waits", () => {
 		runsHere(["busy"], 3 * MINUTE);
 		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];

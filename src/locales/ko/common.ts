@@ -143,6 +143,7 @@ export const common: Record<string, string> = {
 	"common.user": "사용자",
 	"common.waiting": "대기 중",
 	"common.windowOpenFailed": "창을 열지 못했습니다: {error}",
+	"common.compacting": "압축 중",
 	"common.working": "작업 중",
 	"common.workingFolder": "작업 폴더",
 	"common.worktree": "워크트리",

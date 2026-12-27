@@ -206,14 +206,14 @@ export function TeamAgentNow({
 	const messages = snapshot.messages.get(listed.key);
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
-	const worked = useWorkedFor(now?.kind === "responding" ? now.sinceMs : undefined);
+	const worked = useWorkedFor(now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
 	const nowMs = useQuietProgressNowMs(
 		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
 	);
-	const quiet = quietProgressDetail({
+	const quiet = now?.kind === "responding" && now.compactingSinceMs !== undefined ? undefined : quietProgressDetail({
 		now,
 		sideOpen,
 		progress,
@@ -268,7 +268,7 @@ export function TeamAgentNow({
 									{t("agents.progress.unconfirmed")}
 								</span>
 							) : (
-								<TextShimmer className="shrink-0">{t(AGENT_STATUS_MARK[now.display].labelKey)}</TextShimmer>
+								<TextShimmer className="shrink-0">{t(now.compactingSinceMs !== undefined ? "agents.chat.compacting" : AGENT_STATUS_MARK[now.display].labelKey)}</TextShimmer>
 							)}
 							{worked && (
 								<>

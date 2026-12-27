@@ -69,6 +69,8 @@ impl std::error::Error for ClaudeHookError {}
 enum HookState {
     /// At its prompt, with nothing for a person to attend to.
     Waiting,
+    /// Its own context is being compacted, or just finished compacting.
+    Compaction(bool),
     /// A turn runs. `background` work is a subagent's, which starts no turn
     /// of the provider's own.
     Working { background: bool },
@@ -172,9 +174,13 @@ pub fn claude_hook_report(
         question_request: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compacting: None,
     };
     match state {
         HookState::Waiting => {}
+        // An ordered waiting report cannot settle another turn on older
+        // Hosts. In particular, keep SessionStart's identity announcement.
+        HookState::Compaction(began) => report.compacting = Some(began),
         // A turn ends at a complete semantic boundary, never at a timer, so
         // working reports hold the lease for the protocol maximum, like the
         // Codex and Pi reporters: a single long tool call, or a long think
@@ -245,6 +251,15 @@ fn hook_state(
     stop_may_complete: bool,
 ) -> Result<Option<HookState>, ClaudeHookError> {
     Ok(Some(match name {
+        "PreCompact" | "PostCompact" if subagent => return Ok(None),
+        "PreCompact" => HookState::Compaction(true),
+        "PostCompact" => HookState::Compaction(false),
+        "SessionStart" if object.get("source").and_then(Value::as_str) == Some("compact") => {
+            if subagent {
+                return Ok(None);
+            }
+            HookState::Compaction(false)
+        }
         "SessionStart" => HookState::Waiting,
         // UserPromptSubmit opens the turn and PreToolUse re-reports it, so
         // the Host keeps one fresh working lease per tool call. A subagent's

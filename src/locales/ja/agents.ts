@@ -499,6 +499,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} アカウントメニューでそのアカウントをもう一度選ぶと、そのアカウントで再開します。",
 	"agents.chat.retrySend": "同じ送信を再試行",
 	"agents.chat.send": "送信",
+	"agents.chat.compacting": "圧縮中…",
 	"agents.chat.streaming": "応答中…",
 	"agents.chat.switching": "ランタイムを切り替え中…",
 	"agents.chat.scrollToLatest": "最新へ移動",

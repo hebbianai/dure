@@ -142,6 +142,11 @@ function programStatus(value, lifecycle) {
   };
 }
 
+function compaction(state, since) {
+  return state.lifecycle === "running" && state.activity === "working" && Number.isSafeInteger(since) && since > 0
+    ? { compactingSinceMs: since } : {};
+}
+
 // Project the Host's observation; terminal output and client state never infer it.
 function agentRuntimeState(value, generation, outputSequence) {
   if (
@@ -168,6 +173,7 @@ function agentRuntimeState(value, generation, outputSequence) {
     attention: value.attention,
     attentionId: value.attention_id,
     source: value.source,
+    ...compaction(value, value.compacting_since_unix_ms),
     turnCompletedCount: value.turn_completed_count,
     // Why the Host itself says a person is needed, where no provider reported it.
     ...(INPUT_REASONS.has(value.input_reason) ? { inputReason: value.input_reason } : {}),
@@ -260,6 +266,7 @@ function chatRuntime(value) {
     limitResetsAtMs: failed && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 ? resetsAtMs : null,
     turnCompletedSequence: value.turnCompletedSequence,
     accountReference: account,
+    ...compaction(value, value.compactingSinceMs),
     ...chatBackgroundWork(value),
     ...chatQueuedInputs(value),
   };

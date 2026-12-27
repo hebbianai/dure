@@ -500,6 +500,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.resumeLoginChanged": "{reason} Choose that account again in the account menu to resume with it.",
 	"agents.chat.retrySend": "Retry same send",
 	"agents.chat.send": "Send",
+	"agents.chat.compacting": "Compacting…",
 	"agents.chat.streaming": "Responding…",
 	"agents.chat.switching": "Switching the runtime…",
 	"agents.chat.scrollToLatest": "Jump to latest",

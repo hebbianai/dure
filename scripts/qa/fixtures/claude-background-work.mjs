@@ -42,7 +42,7 @@ process.exitCode=result.status ?? 1;
 `, { flag: "wx", mode: 0o600 });
   const settings = path.join(root, "settings.json");
   fs.writeFileSync(settings, JSON.stringify({ hooks: Object.fromEntries(
-    ["SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "Notification"].map(event => [event,
+    ["SessionStart", "UserPromptSubmit", "PreCompact", "PostCompact", "PreToolUse", "Stop", "Notification"].map(event => [event,
       [{ hooks: [{ type: "command", command: `${quote(process.execPath)} ${quote(recorder)}`, timeout: 4 }] }]]),
   ) }), { flag: "wx", mode: 0o600 });
   const childReceipt = path.join(evidence, "provider-child.json");

@@ -152,6 +152,8 @@ pub fn claude_managed_hook_settings_v1(hook_command: &str) -> serde_json::Value 
         "hooks": {
             "SessionStart": hook_group_within(CLAUDE_SESSION_START_HOOK_TIMEOUT_SECONDS_V1),
             "UserPromptSubmit": hook_group(),
+            "PreCompact": hook_group(),
+            "PostCompact": hook_group(),
             "PreToolUse": hook_group(),
             // The permission prompt's content: tool, input and offered
             // answers. It only reports; it never answers the prompt.
@@ -326,6 +328,8 @@ mod tests {
             [
                 "Notification",
                 "PermissionRequest",
+                "PostCompact",
+                "PreCompact",
                 "PreToolUse",
                 "SessionStart",
                 "Stop",

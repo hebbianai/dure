@@ -153,10 +153,9 @@ done"#
         wait_for_file_content(&self.steps, format!("{ran_before}{name}\n").as_bytes());
     }
 
-    /// The conversation the Host says its provider runs.
-    fn conversation(&self) -> String {
+    fn observer(&self) -> LocalSessionObserver {
         let descriptor = self.created.session().descriptor();
-        let observer = LocalSessionObserver::connect(
+        LocalSessionObserver::connect(
             &LocalSessionCatalog::new(&self.discovery_root),
             &SessionSelector::new(
                 &descriptor.session_id,
@@ -164,7 +163,12 @@ done"#
             ),
             ObserverAttachOptions::default(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The conversation the Host says its provider runs.
+    fn conversation(&self) -> String {
+        let observer = self.observer();
         let conversation_id = observer
             .attachment()
             .initial_snapshot
@@ -208,6 +212,37 @@ fn turn(fixture: &ClaudeHookFixture, process: &str, conversation_id: &str, turn:
             "session_crons": [],
         }),
     );
+}
+
+#[test]
+fn a_fresh_observer_sees_a_manual_compaction_and_no_finished_turn() {
+    let fixture = ClaudeHookFixture::new();
+    let id = "conversation-first";
+    fixture.write_transcript(id);
+    fixture.run("pane", "startup", session_start("startup", id));
+    for (event, working) in [("PreCompact", true), ("PostCompact", false)] {
+        fixture.run(
+            "pane",
+            event,
+            serde_json::json!({
+                "hook_event_name": event, "session_id": id, "trigger": "manual"
+            }),
+        );
+        let observer = fixture.observer();
+        let state = observer
+            .attachment()
+            .initial_snapshot
+            .agent_runtime_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.compacting_since_unix_ms.is_some(), working);
+        assert_eq!(
+            state.activity == hmux_client::AgentRuntimeActivity::Working,
+            working
+        );
+        assert_eq!(state.turn_completed_count, "0");
+        observer.detach().unwrap();
+    }
 }
 
 /// Remote Claude reports through the script hook and this broker, never

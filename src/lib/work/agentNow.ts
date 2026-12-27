@@ -17,7 +17,7 @@ export type AgentNow =
 	/** It works, as its mark names it: what its program reports it is doing
 	 * and since when it works, where the app knows them. `unconfirmed` while
 	 * its Host has had no sign of activity for long: it may be stuck. */
-	| { kind: "responding"; display: "working" | "connecting"; reported?: string; sinceMs?: number; unconfirmed?: true }
+	| { kind: "responding"; display: "working" | "connecting"; reported?: string; sinceMs?: number; compactingSinceMs?: number; unconfirmed?: true }
 	/** It waits for its person: the wait as its mark names it, and the
 	 * program's own words for it when they say something. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string }
@@ -29,7 +29,9 @@ export type AgentNow =
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
 	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> &
-		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress">>;
+		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress" | "compactingSinceUnixMs">>;
+	/** A Chat dates compaction from the exact driver, independently of its timeline. */
+	chatCompactingSinceMs?: number;
 	/** Whether a live stream supports `runtime`; without one its program's
 	 * last report may be long over and its words are not repeated. */
 	observed?: boolean;
@@ -89,6 +91,9 @@ export function agentNow(
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
+		const compactingSinceMs = display === "working"
+			? facts.chatCompactingSinceMs ?? (observed !== false && runtime && runs(runtime) ? runtime.compactingSinceUnixMs : undefined)
+			: undefined;
 		// As the pane's own badge reads it, and never from a snapshot no live
 		// stream supports.
 		const unconfirmed =
@@ -99,9 +104,10 @@ export function agentNow(
 		return {
 			kind: "responding",
 			display,
+			...(compactingSinceMs !== undefined && { compactingSinceMs }),
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
-			...(unconfirmed ? { unconfirmed: true } : {}),
+			...(unconfirmed && compactingSinceMs === undefined ? { unconfirmed: true } : {}),
 		};
 	}
 	if (waitsForPerson(display)) {

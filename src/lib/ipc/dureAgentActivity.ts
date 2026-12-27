@@ -39,6 +39,7 @@ export interface DureAgentActivityV1 {
 	/** When that request began (Unix ms), from a backend that sends the
 	 * feed's since form. */
 	attentionSinceUnixMs?: number;
+	compactingSinceUnixMs?: number;
 	timelineEpoch: string;
 	/** The newest finished turn's row (decimal); grows exactly when a turn
 	 * finishes. */
@@ -100,6 +101,7 @@ export function parseDureAgentActivityV1(
 			"attention",
 			"attentionId",
 			"attentionSinceUnixMs",
+			"compactingSinceUnixMs",
 			"timelineEpoch",
 			"turnCompletedSequence",
 			"wait",
@@ -138,6 +140,9 @@ export function parseDureAgentActivityV1(
 			: { attentionId: candidate.attentionId }),
 		...(Number.isSafeInteger(candidate.attentionSinceUnixMs) && {
 			attentionSinceUnixMs: candidate.attentionSinceUnixMs as number,
+		}),
+		...(candidate.lifecycle === "running" && candidate.activity === "working" && Number.isSafeInteger(candidate.compactingSinceUnixMs) && {
+			compactingSinceUnixMs: candidate.compactingSinceUnixMs as number,
 		}),
 		timelineEpoch: candidate.timelineEpoch,
 		turnCompletedSequence: candidate.turnCompletedSequence,

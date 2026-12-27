@@ -222,6 +222,20 @@ describe("dure ls canonical session projection", () => {
     expect(result.stdout).toContain("working");
   });
 
+  it("shows compacting but keeps working in the JSON activity", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1, {
+      agentRuntimeState: {
+        terminal_epoch: "terminal-1", revision: "3", observed_through_output_seq: "11",
+        lifecycle: "running", activity: "working", attention: "none", source: "provider_event",
+        compacting_since_unix_ms: 1700000000000, turn_completed_count: "0", attention_id: null,
+      },
+    })], { capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    expect(runSessionCli(root, hmux, ["ls"]).stdout).toMatch(/compacting for \d+[dhms]/u);
+    const row = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0];
+    expect(row.runtime.agentRuntimeState).toMatchObject({ activity: "working", compactingSinceMs: 1700000000000 });
+  });
+
   it("shows a ready prompt with background work in flight", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

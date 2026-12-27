@@ -104,6 +104,7 @@ fn runtime_state(attention: AgentRuntimeAttention) -> AgentRuntimeStateDescripto
         activity: AgentRuntimeActivity::Waiting,
         attention,
         attention_since_unix_ms: None,
+        compacting_since_unix_ms: None,
         attention_id: None,
         source: AgentRuntimeStateSource::ProviderEvent,
         progress: None,

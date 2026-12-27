@@ -21,6 +21,7 @@ struct FakeSession {
     entries: Vec<Value>,
     /// Whether an agent run is still going, as Pi's `isStreaming` says.
     running: bool,
+    compacting: bool,
     /// Whether Pi refuses the next prompt, as without a key for its model.
     refuses: bool,
     /// Each prompt's status, by its client message ID.
@@ -70,7 +71,7 @@ impl FakeSession {
         Ok(match request["method"].as_str().unwrap() {
             "get_state" => json!({
                 "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
-                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
+                "isCompacting": self.compacting, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
                 "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
             }),
             "get_entries" => {
@@ -290,6 +291,7 @@ async fn attached() -> (
         journal,
         projection: Mutex::default(),
         established: AtomicBool::new(true),
+        compaction: Default::default(),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     };
@@ -772,12 +774,18 @@ async fn a_compaction_pi_goes_on_after_is_in_the_turn() {
         send(&service, &binding, &bridge, 1).await.unwrap();
         pi.session().answer("length");
         if synced_between {
+            pi.session().compacting = true;
             sync(&bridge).await;
+            let since = bridge.compacting_since_ms().await.unwrap();
+            sync(&bridge).await;
+            assert_eq!(bridge.compacting_since_ms().await, Some(since));
+            pi.session().compacting = false;
         }
         push_compaction(&pi, "compaction-0");
         pi.session().answer("stop");
         pi.session().running = false;
         sync(&bridge).await;
+        assert_eq!(bridge.compacting_since_ms().await, None);
         let rows = rows(&newest_page(&service, &binding).await);
         assert_eq!(
             rows.iter()

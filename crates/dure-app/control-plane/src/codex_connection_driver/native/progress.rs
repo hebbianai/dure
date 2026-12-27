@@ -23,6 +23,7 @@ pub(super) fn wake_message(message: &Value) -> Option<String> {
 }
 
 pub(super) struct Progress {
+    pub(super) compaction_edge: Option<bool>,
     source: String,
     sequence: u64,
     turn: Option<String>,
@@ -39,6 +40,7 @@ impl Default for Progress {
     fn default() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
+            compaction_edge: None,
             source: format!(
                 "codex-{}-{}-{}",
                 std::process::id(),
@@ -133,6 +135,11 @@ impl Progress {
                     return false;
                 };
                 let kind = message.pointer("/params/item/type").and_then(Value::as_str);
+                if kind == Some("contextCompaction") {
+                    self.compaction_edge = Some(method == "item/started");
+                    self.advance();
+                    return true;
+                }
                 if !matches!(
                     kind,
                     Some(

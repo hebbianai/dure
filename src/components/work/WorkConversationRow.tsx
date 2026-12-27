@@ -86,7 +86,7 @@ function useAgentWords(
 		},
 	);
 	const time = useWorkedFor(
-		now?.kind === "responding" ? now.sinceMs : undefined,
+		now?.kind === "responding" ? now.compactingSinceMs ?? now.sinceMs : undefined,
 	);
 	const resting = useRestingText(
 		now && now.kind !== "responding" ? now.restingSinceMs : undefined,
@@ -106,7 +106,7 @@ function useAgentWords(
 		};
 	}
 	const word = t(
-		now.unconfirmed
+		now.compactingSinceMs !== undefined ? "common.compacting" : now.unconfirmed
 			? "agents.progress.unconfirmed"
 			: AGENT_STATUS_MARK[now.display].labelKey,
 	);

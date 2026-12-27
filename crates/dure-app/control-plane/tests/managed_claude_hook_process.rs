@@ -128,10 +128,14 @@ fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -
         Some(input)
     } else {
         let report = serde_json::json!({
-            "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
+            "hook_event_name": event, "source": source, "trigger": source, "session_id": "fixture-conversation",
             "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
         });
-        input.write_all(report.to_string().as_bytes()).unwrap();
+        if source == "broken" {
+            input.write_all(b"{").unwrap();
+        } else {
+            input.write_all(report.to_string().as_bytes()).unwrap();
+        }
         // Closing stdin ends the event, as Claude does.
         drop(input);
         None
@@ -262,4 +266,29 @@ fn input_that_never_arrives_is_still_a_failed_hook() {
     let run = run_hook(ANSWERING, true);
     assert_failed(&run, "managed_hook_input_unavailable");
     assert!(run.reported.is_empty());
+}
+
+#[test]
+fn pre_compact_is_always_silent_and_never_waits_for_a_slow_host() {
+    for (source, runtime) in [
+        ("auto", ANSWERING),
+        ("manual", Runtime::Unnamed),
+        ("manual", Runtime::Missing),
+        ("broken", ANSWERING),
+        (
+            "auto",
+            Runtime::Broker {
+                delay: Duration::from_secs(5),
+                answer: REFUSED,
+            },
+        ),
+    ] {
+        let run = run_hook_for("PreCompact", source, runtime, false);
+        assert!(run.output.status.success(), "{}", stderr(&run.output));
+        assert!(run.output.stdout.is_empty() && run.output.stderr.is_empty());
+        assert!(run.elapsed < Duration::from_secs(1), "{:?}", run.elapsed);
+        if source == "auto" {
+            assert_eq!(run.reported, ["PreCompact"]);
+        }
+    }
 }

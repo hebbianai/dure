@@ -405,6 +405,7 @@ impl Lifecycle {
         let mut report = self.protect_report(report);
         if !report.identity_only {
             report.progress = self.progress.take(now, working);
+            report.compacting = self.progress.compaction_edge.take();
         }
         Ok(Some(report))
     }
@@ -932,6 +933,7 @@ impl Lifecycle {
             startup_gate: None,
             turn_failure: None,
             resolved_startup_gate: None,
+            compacting: None,
         }
     }
 }

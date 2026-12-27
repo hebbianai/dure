@@ -517,7 +517,7 @@ impl Watch {
     /// What the feed of the chat agents has to say.
     async fn chat_news(&mut self, news: ChatNews) {
         match news {
-            ChatNews::Shows(activity) => self.look_at_chat(activity).await,
+            ChatNews::Shows(activity) => self.look_at_chat(*activity).await,
             ChatNews::Left(agent) => {
                 self.limits.forget(&agent);
                 self.untold.remove(&agent);

@@ -594,6 +594,18 @@ describe("the chat view", () => {
       );
     });
 
+    it("explains a compaction without changing where the message waits", async () => {
+      const { options, container } = open({ agentName: "reader", promptWhileWorking: true });
+      controller?.observe(working({ compactingSinceMs: Date.now() }));
+      type(container, "Also lint");
+      await flush();
+      expect(container.querySelector(".chat__row--sent")?.textContent).toContain("reader reads it once it has compacted.");
+      type(container, "And format");
+      await flush();
+      expect(options.send).toHaveBeenCalledTimes(1);
+      expect(container.querySelector(".chat__row--queued")?.textContent).toContain("Queued on this phone · sends after compaction");
+    });
+
     it("waits for idle where the computer does not take a prompt during a turn", async () => {
       const { options, container } = open();
       controller?.observe(working());

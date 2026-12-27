@@ -84,6 +84,7 @@ fn a_launch_frees_the_review_its_resumed_conversation_shows() {
                     startup_gate: None,
                     turn_failure: None,
                     resolved_startup_gate: None,
+                    compacting: None,
                 },
             )
     };

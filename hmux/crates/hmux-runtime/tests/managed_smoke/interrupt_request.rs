@@ -20,6 +20,7 @@ fn turn_working() -> AgentStateReport {
         scheduled_only: false,
         startup_gate: None,
         resolved_startup_gate: None,
+        compacting: None,
         turn_failure: None,
     }
 }

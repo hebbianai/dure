@@ -68,6 +68,24 @@ fn a_digest_wake_turn_is_correlated_to_the_delivery_it_names() {
 }
 
 #[test]
+fn a_main_thread_compaction_reports_both_edges_without_completing_a_turn() {
+    let mut projection = selected();
+    projection
+        .provider(
+            1,
+            &event("turn/started", "turn-main", "inProgress"),
+            &fence(),
+        )
+        .unwrap();
+    for (method, starts) in [("item/started", true), ("item/completed", false)] {
+        let item = json!({"method":method,"params":{"threadId":"thread-main","turnId":"turn-main","item":{"id":"compact-1","type":"contextCompaction"}}});
+        let report = projection.provider(1, &item, &fence()).unwrap().unwrap();
+        assert_eq!(report.compacting, Some(starts));
+        assert!(!report.turn_completed);
+    }
+}
+
+#[test]
 fn progress_delta_is_scoped_and_throttled_without_fabricating_completion() {
     let mut projection = selected();
     let first = projection
