@@ -1256,6 +1256,29 @@ async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delive
     chat.state.phone_hub.shutdown().await;
 }
 
+/// `dure diagnostics` counts it, and that its next try got through (#2891).
+#[tokio::test]
+async fn a_refused_input_and_what_became_of_its_next_try_are_written_down() {
+    let chat = Chat::idle().await;
+    let id = "refused-then-sent";
+    chat.delivered(id).await;
+    assert_eq!(
+        chat.refused(id, "Something else").await,
+        "agent_conversation_conflict"
+    );
+    super::refused_start_tests::written(&chat.state, 1).await;
+    chat.delivered_twice(id).await;
+    let lines = super::refused_start_tests::written(&chat.state, 2).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["operation"], "send");
+    assert_eq!(lines[0]["stage"], "delivery");
+    assert_eq!(lines[0]["reason"], "agent_conversation_conflict");
+    assert_eq!(lines[1]["result"], "succeeded");
+    assert_eq!(lines[0]["link"], lines[1]["link"]);
+    let text = format!("{lines:?}");
+    assert!(!text.contains("Something") && !text.contains(id), "{text}");
+}
+
 #[tokio::test]
 async fn an_input_without_a_conversation_or_with_an_unusable_id_is_refused() {
     let chat = Chat::idle().await;

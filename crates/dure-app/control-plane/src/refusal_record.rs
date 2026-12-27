@@ -1,6 +1,6 @@
 //! Refusals that no other record holds: a start that a check stopped outside its
-//! stages leaves no failure in the start's journal, so `dure diagnostics`
-//! could not count it (#2891).
+//! stages leaves no failure in the start's journal, and a refused message
+//! ([`sends`]) leaves nothing, so `dure diagnostics` could not count them (#2891).
 //!
 //! One JSON line per refusal in `<backend>/logs/refusals.jsonl`: the time, the
 //! Dure release that decided, the operation, how far it had come, a reason
@@ -12,6 +12,8 @@
 //! stays on this computer. It is written after the answer is known, on a thread
 //! of its own, and a line that can't be written is dropped: counting never
 //! delays, changes or repeats what was asked.
+
+mod sends;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,7 +30,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::bounded_log::LOGS_DIRECTORY;
 use crate::{
-    BackendDispatchError, ControlPlaneError, ServiceState, agent_start,
+    BackendDispatchError, BackendRequest, ControlPlaneError, ServiceState, agent_start,
     control_plane_release_version, ensure_owner_subdirectory, now_ms, owner_append_file,
     private_record,
 };
@@ -55,8 +57,10 @@ const REASONS: &[&str] = &[
     "workflow_provider_plan_invalid",
     "worktree_git_failed",
 ];
-/// How the backend's own codes for a start begin.
+/// How the backend's own codes for a start or a message begin.
 const REASON_FAMILIES: &[&str] = &[
+    "agent_conversation_",
+    "agent_runtime_native_",
     "agent_runtime_observation_",
     "agent_spawn_",
     "backend_project_",
@@ -64,6 +68,7 @@ const REASON_FAMILIES: &[&str] = &[
     "cloud_",
     "codex_app_server_credential_",
     "credential_",
+    "hmux_",
     "managed_provider_credential_",
     "provider_account_login_",
     "provider_credential_profile_",
@@ -72,8 +77,10 @@ const REASON_FAMILIES: &[&str] = &[
     "provider_runtime_",
     "workspace_",
 ];
-/// Answers that don't say whether the start was stopped.
+/// Answers that don't say whether the start or the message was stopped.
 const UNDECIDED: &[&str] = &[
+    "agent_conversation_store_failed",
+    "agent_runtime_native_input_unconfirmed",
     "backend_request_deadline_exceeded",
     "backend_request_worker_failed",
 ];
@@ -88,11 +95,11 @@ enum AskedBy {
     Unknown,
 }
 
-/// How far a refused start had come.
+/// How far a refused start or message had come.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
-    /// The backend took no start at all then.
+    /// The backend took no request at all then.
     Admission,
     /// Only a plan was asked for: by a preview, or as a start's first step.
     Preview,
@@ -102,6 +109,8 @@ enum Stage {
     Launch,
     /// A stage had begun, and the journal doesn't say that it failed.
     Begun,
+    /// The message was refused where it would have gone.
+    Delivery,
 }
 
 #[derive(Debug, Serialize)]
@@ -113,7 +122,33 @@ struct Refusal {
     stage: Stage,
     reason: String,
     asked_by: AskedBy,
-    link: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+}
+
+/// A request whose refusal is written down, kept until its answer is known.
+pub(crate) enum Asked {
+    Start(AskedStart),
+    Send(sends::AskedSend),
+}
+
+impl Asked {
+    pub(crate) fn of(request: &BackendRequest) -> Option<Self> {
+        AskedStart::of(&request.operation, &request.body)
+            .map(Self::Start)
+            .or_else(|| sends::AskedSend::of(request).map(Self::Send))
+    }
+
+    pub(crate) fn answered(
+        self,
+        state: &Arc<ServiceState>,
+        answer: &Result<Value, BackendDispatchError>,
+    ) {
+        match self {
+            Self::Start(start) => start.answered(state, answer),
+            Self::Send(send) => send.answered(state, answer),
+        }
+    }
 }
 
 enum Request {
@@ -169,7 +204,7 @@ impl AskedStart {
                 return;
             };
             drop(state);
-            let _ = tokio::task::spawn_blocking(move || append(&root, &refusal)).await;
+            let _ = tokio::task::spawn_blocking(move || append(&root, refusal.at, &refusal)).await;
         });
     }
 
@@ -220,7 +255,7 @@ impl AskedStart {
             stage,
             reason,
             asked_by,
-            link: link(&key),
+            link: Some(link(&key)),
         })
     }
 }
@@ -256,7 +291,7 @@ fn link(key: &str) -> String {
 }
 
 /// The reason a line names for `refused`, or None when nobody knows whether
-/// the start was stopped. A provider's check stands for the refusal it caused.
+/// it was stopped. A provider's check stands for the refusal it caused.
 fn reason(refused: &BackendDispatchError) -> Option<String> {
     if UNDECIDED.contains(&refused.code.as_str()) {
         return None;
@@ -283,13 +318,13 @@ fn is_listed(code: &str) -> bool {
                 .any(|family| code.starts_with(family)))
 }
 
-fn append(backend_root: &Path, refusal: &Refusal) -> Result<(), ControlPlaneError> {
-    let mut line = serde_json::to_vec(refusal)
-        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+fn append(backend_root: &Path, at: i64, line: &impl Serialize) -> Result<(), ControlPlaneError> {
+    let mut line =
+        serde_json::to_vec(line).map_err(|error| ControlPlaneError::Message(error.to_string()))?;
     line.push(b'\n');
     let _alone = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = ensure_owner_subdirectory(backend_root, LOGS_DIRECTORY)?.join(FILE);
-    make_room(&path, refusal.at, line.len())?;
+    make_room(&path, at, line.len())?;
     Ok(owner_append_file(&path)?.write_all(&line)?)
 }
 

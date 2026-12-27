@@ -4,7 +4,7 @@
 // counts and codes, never an agent, an account, an ID, a path or message text.
 import { existsSync } from "node:fs";
 import { hasTable, inSnapshot, openStoreReadOnly, readTransitionRecord } from "./backend-records.mjs";
-import { fellBackToChat, readRefusedStarts, refusalLink } from "./refusal-records.mjs";
+import { fellBackToChat, readRefusals, refusalLink } from "./refusal-records.mjs";
 import { waitsForPerson } from "./run-startup-gate.mjs";
 
 const WINDOW_DAYS = 30;
@@ -16,13 +16,15 @@ const REASON_CODE = /^[a-z0-9_]{1,128}$/u;
 const DISCARDED = "agent_spawn_discarded";
 /** What the records can't say yet, so that nobody takes the counts for all. */
 const GAPS = [
-  // A refused send, attachment, connection or disabled button, and a request
-  // the backend refused before it read what it asks. A start stopped outside its
-  // stages has a record only from the release that began it.
+  // A refused attachment, connection or disabled button, a request the backend
+  // refused before it read what it asks, and a message that another part refused:
+  // the CLI, the phone's hub, the session's host or the agent's provider. A start
+  // stopped outside its stages, and a message the backend refused, have a record
+  // only from the release that began it.
   "refusals_before_a_record",
   // Whether someone wanted the start, or only a look at its plan.
   "refused_preview_or_start",
-  // Only refusals outside a start's stages name these two.
+  // Only messages and refusals outside a start's stages name these two.
   "deciding_release",
   // Who asked, or took the next step: a person, an agent or Dure itself. A
   // kept sleep can also be a restart someone asked for.
@@ -99,6 +101,18 @@ function readStarts(store, sinceMs, refusedBefore) {
     }
   }
   return [...starts, ...[...unplanned.values()].map((refused) => readStart(null, refused))].filter(Boolean);
+}
+
+/** One refused message as an action, from its tries in order, or `null` when its refusal isn't here. */
+function readSend(messageTries) {
+  const first = messageTries.findIndex((item) => !item.result);
+  if (first < 0) return null;
+  const { error_code, release, askedBy } = messageTries[first];
+  const next = messageTries[first + 1];
+  return {
+    operation: "send", eligible: false, review: false, refusals: messageTries.filter((item) => !item.result).length,
+    reason: error_code, release, askedBy, nextTry: next ? next.result ?? "refused" : "notObserved",
+  };
 }
 
 function transitionOperation({ record, intent, movesAccount }) {
@@ -230,11 +244,14 @@ export async function inspectLocalRefusals({ storePath, now = Date.now(), timeou
         WHERE created_at_ms >= ? ORDER BY created_at_ms, operation_id
       `).all(sinceMs).map(readTransition);
       const transitions = read.filter(Boolean);
-      const refusedStarts = readRefusedStarts(storePath, sinceMs);
+      const refused = readRefusals(storePath, sinceMs);
       return summarize({
-        actions: [...readStarts(store, sinceMs, refusedStarts.byLink), ...transitionActions(transitions)],
+        actions: [
+          ...readStarts(store, sinceMs, refused.starts), ...transitionActions(transitions),
+          ...refused.sends.map(readSend).filter(Boolean),
+        ],
         sleeps: transitions.filter((transition) => transition.operation === "sleep"),
-        unreadable: read.length - transitions.length + refusedStarts.unreadable,
+        unreadable: read.length - transitions.length + refused.unreadable,
       });
     });
   } catch (error) {

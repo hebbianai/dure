@@ -41,16 +41,17 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
-Its `refusals` section counts the starts, account moves and restarts that a check
+Its `refusals` section counts the starts, messages, account moves and restarts that a check
 stopped on this computer in the last 30 days, by first reason, and whether the
 next try got through. It reads the local backend's records without starting the
 backend, sends nothing and never changes the exit status. `coverage: partial`
 means that some refusals leave no record yet; `not_recorded` names them.
 
-A start stopped outside its recorded stages leaves no other record, so the
-backend adds a line to `backend/logs/refusals.jsonl` in the Dure home: the time,
-the Dure release, how far the start came, a reason code, whether a person or an
-agent asked, and a digest that ties its tries together. Only you can open the
+A start stopped outside its recorded stages and a message the backend refused
+leave no other record, so the backend adds a line to `backend/logs/refusals.jsonl` in the Dure home: the time,
+the Dure release, how far the start or message came, a reason code, whether a
+person or an agent asked, what became of the next try, and a digest that ties the
+tries together. It never holds the message. Only you can open the
 file. It stays on this computer, keeps at most 256 KiB, and drops lines after 30
 days.
 

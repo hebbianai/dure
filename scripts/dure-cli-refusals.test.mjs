@@ -198,6 +198,49 @@ describe("counting starts refused before a record", () => {
   });
 });
 
+describe("counting refused messages", () => {
+  const send = (more) => ({ operation: "send", stage: "delivery", reason: "agent_conversation_runtime_unavailable", ...more });
+
+  it("ties the tries of one message together, and reports the first after the refusal", async () => {
+    const records = store();
+    const later = NOW - DAY + 5;
+    records.refusedBefore(
+      send({ link: "through", askedBy: "person" }),
+      // Written first, at the same moment.
+      JSON.stringify({ at: NOW - DAY, operation: "send", link: "at-once", result: "succeeded" }),
+      send({ link: "at-once" }),
+      JSON.stringify({ at: later, operation: "send", link: "through", result: "succeeded" }),
+      send({ link: "again" }), send({ link: "again", at: later }),
+      JSON.stringify({ at: later + 1, operation: "send", link: "again", result: "succeeded" }),
+      send({ link: "lost" }), JSON.stringify({ at: later, operation: "send", link: "lost", result: "unknown" }),
+      JSON.stringify({ at: later, operation: "send", link: "refusal-gone", result: "succeeded" }),
+    );
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 4, rawRefusals: 5, nextTry: tries({ succeeded: 2, refused: 1, unknown: 1 }),
+      askedBy: { person: 1, agent: 0, unknown: 3 }, reliability: { eligible: 0, needsReview: 0 },
+    });
+    expect(counted.rows).toMatchObject([{ operation: "send", firstReason: "agent_conversation_runtime_unavailable", release: "0.3.82" }]);
+    expect(counted.gaps).not.toContain("unreadable_records");
+  });
+
+  it("counts each message refused in a terminal by itself", async () => {
+    const records = store();
+    const refused = send({ reason: "agent_runtime_native_not_idle", askedBy: "person" });
+    records.refusedBefore(refused, refused);
+    expect(await records.count()).toMatchObject({ blockedActions: 2, rawRefusals: 2, nextTry: tries({ notObserved: 2 }) });
+  });
+
+  it("takes no other word for what became of a message", async () => {
+    const records = store();
+    records.refusedBefore(JSON.stringify({ at: NOW - DAY, operation: "send", link: "one", result: "secret" }));
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 0 });
+    expect(counted.gaps).toContain("unreadable_records");
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
+  });
+});
+
 describe("counting refused moves, restarts and sleeps", () => {
   it("joins a retry to the refused try its record names, and nothing else", async () => {
     const records = store();
