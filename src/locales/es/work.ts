@@ -171,6 +171,8 @@ export const work: Record<string, string> = {
 	"work.new.modelLimited": "{selected} alcanzó su {limit} para {scope} hasta {reset}.",
 	"work.new.accountLimited": "{selected} alcanzó su {limit} hasta {reset}.",
 	"work.new.accountSwitched": "Se inició con {chosen}.",
+	"work.new.accountFirst": "Se inició con {chosen}: queda un {left} %.",
+	"work.new.accountFirstWeek": "Se inició con {chosen}: queda un {left} % y su semana termina en {time}.",
 	"work.new.accountAlternative": "Se mantuvo {chosen} como pediste. {alternative} tiene cuota disponible.",
 	"work.new.defaultAccountSubject": "La cuenta predeterminada",
 	"work.new.defaultAccount": "la cuenta predeterminada",

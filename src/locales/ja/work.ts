@@ -171,6 +171,8 @@ export const work: Record<string, string> = {
 	"work.new.modelLimited": "{selected} は{scope}の{limit}に達しました。{reset} にリセットされます。",
 	"work.new.accountLimited": "{selected} は{limit}に達しました。{reset} にリセットされます。",
 	"work.new.accountSwitched": "{chosen} で開始しました。",
+	"work.new.accountFirst": "{chosen} で開始しました。残り {left}% です。",
+	"work.new.accountFirstWeek": "{chosen} で開始しました。残り {left}% で、週の終わりまであと {time} です。",
 	"work.new.accountAlternative": "選択した {chosen} のままです。{alternative} には余裕があります。",
 	"work.new.defaultAccountSubject": "デフォルトのアカウント",
 	"work.new.defaultAccount": "デフォルトのアカウント",

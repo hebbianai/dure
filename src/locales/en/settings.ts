@@ -15,7 +15,7 @@ export const settingsEnglishTranslations = {
 	"settings.nav.serverMessages": "Server message permissions",
 	"settings.recovery.moveUp": "Move {account} up",
 	"settings.recovery.moveDown": "Move {account} down",
-	"settings.recovery.orderHint": "Accounts with lower observed usage are preferred. This order breaks ties and orders accounts with unknown usage. Automatic recovery stops when no allowed account is available.",
+	"settings.recovery.orderHint": "Dure first uses the account whose usage would be lost soonest. Where one model's weekly limit is used up, agents on other models go first. The order here breaks ties and sorts accounts with unknown usage. Automatic recovery stops when no allowed account is available.",
 	"settings.recovery.title": "Automatic account recovery · Beta",
 	"settings.recovery.description": "When a conversation reaches its usage limit, the server switches to an allowed account and continues the same request, even with Dure closed.",
 	"settings.recovery.continueAfterReset": "Continue when the limit resets",

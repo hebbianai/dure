@@ -12,7 +12,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.serverMessages": "서버 메시지 권한",
 	"settings.recovery.moveUp": "{account} 위로 이동",
 	"settings.recovery.moveDown": "{account} 아래로 이동",
-	"settings.recovery.orderHint": "확인된 사용량이 적은 계정을 먼저 사용합니다. 사용량이 같거나 알 수 없는 계정은 지정한 순서를 따릅니다. 사용할 수 있는 허용 계정이 없으면 자동 복구를 멈춥니다.",
+	"settings.recovery.orderHint": "Dure는 남은 사용량이 가장 먼저 사라질 계정부터 씁니다. 한 모델의 주간 한도를 다 쓴 계정은 다른 모델을 쓰는 에이전트가 먼저 씁니다. 여기 순서는 조건이 같을 때와 사용량을 모르는 계정에 적용됩니다. 허용한 계정을 모두 쓸 수 없으면 자동 복구가 멈춥니다.",
 	"settings.recovery.title": "자동 계정 복구 · Beta",
 	"settings.recovery.description": "대화가 사용량 한도에 도달하면 서버가 허용된 계정으로 전환하고 같은 요청을 이어갑니다. Dure 앱을 닫아도 계속됩니다.",
 	"settings.recovery.continueAfterReset": "한도가 초기화되면 이어서 진행",

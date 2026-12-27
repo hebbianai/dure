@@ -6,6 +6,7 @@ import {
 } from "@/lib/agents/agentAccountChoices";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
 import { sentences, t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import { accountLimitMessage } from "@/lib/agents/accountLimitNotice";
 import type { AccountProfile, Provider } from "@/types";
 import type { CloudPlace } from "./cloudPlace";
@@ -68,12 +69,30 @@ export function launchAccountNote(account: LaunchAccountNotice, replied: boolean
 	};
 }
 
+/** Whole days from two days on, then whole hours, at least one. */
+function timeUntil(ms: number): string {
+	const hours = Math.max(1, Math.floor((ms - Date.now()) / 3_600_000));
+	return compactDuration(hours >= 48 ? [[Math.floor(hours / 24), "day"]] : [[hours, "hour"]]);
+}
+
+/** When the note's reason ends, if it says a time. */
+export function launchAccountReset({ notice }: LaunchAccountNotice): number | undefined {
+	return notice.reason === "limit" ? notice.limit.resetsAtMs
+		: notice.reason === "first" ? notice.resetsAtMs : undefined;
+}
+
 function launchAccountMessage(account: LaunchAccountNotice): string {
 	const { notice } = account;
 	const selected = account.selected ?? t("work.new.defaultAccountSubject");
 	const chosen = account.chosen ?? t("work.new.defaultAccount");
 	if (notice.reason === "planned")
 		return t("work.new.accountReplay", { chosen });
+	if (notice.reason === "first") {
+		const vars = { chosen, left: notice.leftPercent };
+		return notice.resetsAtMs === undefined
+			? t("work.new.accountFirst", vars)
+			: t("work.new.accountFirstWeek", { ...vars, time: timeUntil(notice.resetsAtMs) });
+	}
 	return sentences([accountLimitMessage(selected, notice.limit), launchOutcome(account, chosen)]);
 }
 

@@ -170,6 +170,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.modelLimited": "{selected} is at its {limit} for {scope} until {reset}.",
 	"work.new.accountLimited": "{selected} is at its {limit} until {reset}.",
 	"work.new.accountSwitched": "Started on {chosen}.",
+	"work.new.accountFirst": "Started on {chosen}: {left}% left.",
+	"work.new.accountFirstWeek": "Started on {chosen}: {left}% left, its week ends in {time}.",
 	"work.new.accountAlternative": "Kept {chosen}, as you chose it. {alternative} has room.",
 	"work.new.defaultAccountSubject": "The default account",
 	"work.new.defaultAccount": "the default account",

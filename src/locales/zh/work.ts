@@ -171,6 +171,8 @@ export const work: Record<string, string> = {
 	"work.new.modelLimited": "{selected} 已达到{scope}的{limit}，将于 {reset} 重置。",
 	"work.new.accountLimited": "{selected} 已达到{limit}，将于 {reset} 重置。",
 	"work.new.accountSwitched": "已使用 {chosen} 启动。",
+	"work.new.accountFirst": "已使用 {chosen} 启动，还剩 {left}%。",
+	"work.new.accountFirstWeek": "已使用 {chosen} 启动，还剩 {left}%，本周额度将在 {time}后重置。",
 	"work.new.accountAlternative": "已保留你选择的 {chosen}。{alternative} 仍有可用额度。",
 	"work.new.defaultAccountSubject": "默认账户",
 	"work.new.defaultAccount": "默认账户",
