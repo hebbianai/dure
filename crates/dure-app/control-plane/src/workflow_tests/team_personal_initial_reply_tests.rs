@@ -582,6 +582,7 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
     assert_eq!(start.delivery().await, DeliveryState::Taken);
 
     crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, agent).await;
+    let told = start.state.phone_hub.personal_progress.changes();
     let conversation =
         serde_json::from_value(start.sent["conversation"]["conversation"].clone()).unwrap();
     let next = dure_team::host::Command::Post {
@@ -604,7 +605,10 @@ async fn a_stopped_agents_answer_is_read_again_while_a_message_waits_for_it() {
         .path()
         .join("accounts/claude-start/projects/project");
     fs::remove_file(project.join("first-conversation.jsonl")).unwrap();
+    assert!(!told.has_changed().unwrap());
     assert!(start.pass_with(&mut route).await.waiting);
+    // An open Work list reads its row again now that the agent has ended.
+    assert!(told.has_changed().unwrap());
 
     start.turns(&[("Write release notes", Some("Done"))]);
     start.pass_with(&mut route).await;

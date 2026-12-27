@@ -138,13 +138,19 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("unread.sqlite")).await;
     let message = start_turn();
+    let agent = tail(&store).await.binding.agent_id;
+    let taken = async |of: &str| store.agent_input_taken(&agent, &id(of)).await.unwrap();
+    assert_eq!(taken("client-message-1").await, None);
     store
         .record_agent_turn_intent(&message, None)
         .await
         .unwrap();
+    assert_eq!(taken("client-message-1").await, Some(false));
     acknowledge(&store, 1, "client-message-1").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 1, 1, exited(KILLED)).await;
     store.enqueue_agent_turn(&later(), None).await.unwrap();
+    assert_eq!(taken("client-message-later").await, Some(false));
 
     store
         .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
@@ -155,6 +161,8 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
         waiting(&store).await,
         ["client-message-1-queued", "client-message-later"]
     );
+    // Its provider took it once, but it waits again.
+    assert_eq!(taken("client-message-1").await, Some(false));
     let replaced = tail(&store).await;
     assert!(replaced.active_turn.is_none());
     let newest: Vec<_> = replaced.rows.iter().rev().take(2).collect();
@@ -217,6 +225,7 @@ async fn a_message_its_provider_never_read_waits_again_ahead_of_input_queued_beh
 
     // That provider is killed on the message too.
     acknowledge(&store, 3, "client-message-1-queued").await;
+    assert_eq!(taken("client-message-1").await, Some(true));
     host_records(&store, 3, 2, exited(KILLED)).await;
     store
         .replace_agent_interaction_runtime(&replacement(3, 4, 3, 180))

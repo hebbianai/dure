@@ -12,7 +12,7 @@ use dure_app::{
     AgentTurnEffectReceiptV1, AgentTurnEffectStateV1,
 };
 use dure_team::conversation::{Delivery, DeliveryState, NotDelivered, Range};
-use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, RecentPage};
+use dure_team::host::{Answer, Event, MAX_PAGE_ITEMS, Recent, RecentPage};
 use dure_team::id::{LimitKind, PrincipalId, ResourceId};
 use futures_util::future::join_all;
 use tokio::time::{Instant, timeout_at};
@@ -156,60 +156,65 @@ pub(crate) async fn read_chat_input(
 /// Keep the preview and its author intact. Only what the records prove ends
 /// the wait for a message that the person wrote last: it was withdrawn, or
 /// its agent has it.
-pub(super) async fn annotate_recent(
-    state: &ServiceState,
-    opened: &Opened,
-    page: &mut RecentPage,
-) -> Result<(), BackendDispatchError> {
+///
+/// A record that can't be read marks nothing on its row: that message then
+/// reads as waiting, and never costs the person the list.
+pub(super) async fn annotate_recent(state: &ServiceState, opened: &Opened, page: &mut RecentPage) {
     for row in &mut page.items {
-        let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
-            continue;
-        };
-        let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
-            continue;
-        };
-        let Ok(id) = AgentIdV1::new(agent.as_str()) else {
-            continue;
-        };
-        let check = |seqs| settled(state, opened, &row.conversation, &id, seqs);
-        let Some(mut received) = check(vec![newest.seq]).await? else {
-            continue;
-        };
-        // An earlier input may still wait, or need an answer. Walk back to
-        // the last reply.
-        let Some(reply) = opened
-            .reply_status(row.conversation.clone())
-            .await
-            .map_err(personal_error)?
-        else {
-            continue;
-        };
-        let mut end = newest.seq;
-        let start = reply.answered.saturating_add(1);
-        while end > start {
-            let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
-            let earlier = opened
-                .reply_inputs(
-                    row.conversation.clone(),
-                    first - 1,
-                    Range::Before(end),
-                    (end - first) as usize,
-                )
-                .await
-                .map_err(personal_error)?;
-            let Some(more) = check(earlier.iter().map(|message| message.seq).collect()).await?
-            else {
-                break;
-            };
-            received |= more;
-            end = first;
-        }
-        if end <= start {
+        if let Ok(Some(received)) = all_settled(state, opened, row).await {
             row.messages_received = received;
             row.messages_withdrawn = !received;
         }
     }
-    Ok(())
+}
+
+/// [`settled`] for all the person wrote since the last answer, newest first.
+async fn all_settled(
+    state: &ServiceState,
+    opened: &Opened,
+    row: &Recent,
+) -> Result<Option<bool>, BackendDispatchError> {
+    let Some(newest) = row.newest.as_ref().filter(|m| m.author == opened.person) else {
+        return Ok(None);
+    };
+    let Some(agent) = row.with.iter().find_map(|party| party.agent_id.as_ref()) else {
+        return Ok(None);
+    };
+    let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
+    let check = |seqs| settled(state, opened, &row.conversation, &id, seqs);
+    let Some(mut received) = check(vec![newest.seq]).await? else {
+        return Ok(None);
+    };
+    // An earlier input may still wait, or need an answer. Walk back to the
+    // last reply.
+    let Some(reply) = opened
+        .reply_status(row.conversation.clone())
+        .await
+        .map_err(personal_error)?
+    else {
+        return Ok(None);
+    };
+    let mut end = newest.seq;
+    let start = reply.answered.saturating_add(1);
+    while end > start {
+        let first = end.saturating_sub(MAX_PAGE_ITEMS as u64).max(start);
+        let earlier = opened
+            .reply_inputs(
+                row.conversation.clone(),
+                first - 1,
+                Range::Before(end),
+                (end - first) as usize,
+            )
+            .await
+            .map_err(personal_error)?;
+        let seqs = earlier.iter().map(|message| message.seq).collect();
+        let Some(more) = check(seqs).await? else {
+            return Ok(None);
+        };
+        received |= more;
+        end = first;
+    }
+    Ok(Some(received))
 }
 
 /// None while one of the messages still waits, or nothing proves that it
@@ -290,6 +295,8 @@ async fn has(
         .await
         .map_err(unreadable)?;
     if progress.is_empty() {
+        // Typed into a terminal that has no inbox, which keeps no other
+        // record than a notice where nobody knows whether it arrived.
         let (unconfirmed, _) = opened
             .still_unconfirmed(vec![delivery.clone()])
             .await

@@ -137,8 +137,9 @@ impl SqliteDomainStore {
     }
 
     /// Whether a provider of the agent took the input, under its own ID, a
-    /// refused steer's second one or an edit's. None when no conversation of
-    /// the agent ever had it. A lost acknowledgment is no proof.
+    /// second one or an edit's. None when no conversation of the agent ever
+    /// had it. A lost acknowledgment is no proof. What its provider took and
+    /// ended without reading waits in the queue again, and that wins.
     pub async fn agent_input_taken(
         &self,
         agent: &AgentIdV1,
@@ -146,15 +147,16 @@ impl SqliteDomainStore {
     ) -> Result<Option<bool>, DomainStoreErrorV1> {
         sqlx::query_scalar(
             r#"
-            SELECT MAX(taken) FROM (
+            SELECT MAX(taken) AND NOT MAX(waits) FROM (
                 SELECT effect.state = 'accepted'
-                       AND json_extract(effect.provider_receipt_json, '$.errorCode') IS NOT ?5 AS taken
+                       AND json_extract(effect.provider_receipt_json, '$.errorCode') IS NOT ?5 AS taken,
+                       0 AS waits
                 FROM agent_interaction_sessions AS session
                 JOIN agent_turn_effects AS effect USING (interaction_session_id)
                 WHERE session.agent_id = ?1
                   AND (effect.client_message_id IN (?2, ?3) OR effect.client_message_id GLOB ?4)
                 UNION ALL
-                SELECT 0 FROM agent_interaction_sessions AS session
+                SELECT 0, queued.state = 'queued' FROM agent_interaction_sessions AS session
                 JOIN agent_queued_turns AS queued USING (interaction_session_id)
                 WHERE session.agent_id = ?1
                   AND (queued.client_message_id IN (?2, ?3) OR queued.client_message_id GLOB ?4)
