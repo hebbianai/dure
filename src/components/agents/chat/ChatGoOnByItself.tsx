@@ -45,7 +45,11 @@ export function ChatGoOnByItself({
 		offered ? login.backendProfileId : undefined,
 		from,
 	)?.goOnWith;
-	if (press === "allowed") {
+	const on = allowed?.some(
+		(account) => account.profile.providerId === notice.provider,
+	);
+	// Settings can turn it off again while this line shows.
+	if (on && press === "allowed") {
 		return (
 			<p className="pl-5" role="status">
 				{t("agents.chat.notice.byItself.on")}
@@ -56,8 +60,7 @@ export function ChatGoOnByItself({
 		!offered ||
 		!from ||
 		profile?.kind !== "credential_reference" ||
-		!allowed ||
-		allowed.some((account) => account.profile.providerId === notice.provider)
+		on !== false
 	)
 		return null;
 	return (

@@ -4537,6 +4537,40 @@ async fn another_providers_login_comes_after_every_account_of_its_own() {
     assert_eq!(none.stopped, Some(AgentRecoveryStopV1::Exhausted));
 }
 
+/// Settings keep the ticked accounts while switching between them is off, and
+/// the check before a move picks none of them either.
+#[tokio::test]
+async fn with_switching_off_no_check_moves_an_agent_to_an_account_of_its_own() {
+    let root = TempDir::new().unwrap();
+    let store = initialized_with(
+        &root.path().join("store.sqlite"),
+        going_on(ProviderRecoveryPolicyPutV1 {
+            enabled: false,
+            ..policy()
+        }),
+        vec![super::failure::failure_row(1, Some("usage_limit"))],
+    )
+    .await;
+    let record = store
+        .prepare_agent_recovery(&interaction_binding().agent_id, 300, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.other_provider(), Some(&other_provider()));
+    let checked = store
+        .reselect_agent_recovery_target(
+            record.attempt_id(),
+            &AgentRecoverySetAsideV1::default(),
+            &[],
+            None,
+            301,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(checked.other_provider(), Some(&other_provider()));
+}
+
 /// Switching between its own accounts can be off: the agent still goes on
 /// elsewhere at a limit, never because its login signed out, and never for a
 /// limit from before its person allowed it.

@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
 	ChatGoOnByItself,
 	ChatLoginContext,
 } from "@/components/agents/chat/ChatGoOnByItself";
-import type { RecoveryAccount } from "@/lib/agents/accountRecoveryContract";
+import type { RecoveryAccount, RecoveryPolicy } from "@/lib/agents/accountRecoveryContract";
+import {
+	knownBackendLogins,
+	publishRecoverySettings,
+} from "@/lib/agents/backendLoginRegistry";
 import type {
 	AgentAccountMoveNoticeV1,
 	AgentInteractionBindingV1,
@@ -35,7 +39,7 @@ const moved: AgentAccountMoveNoticeV1 = {
 	fromProvider: "claude",
 	revision: "account-move",
 };
-const policy = {
+const policy: RecoveryPolicy = {
 	schemaVersion: 1,
 	providerId: "claude",
 	revision: 4,
@@ -103,6 +107,30 @@ it("allows the next move in one press, beside the recovery settings as they are"
 		groups: policy.groups,
 		goOnWith: [codex],
 	});
+});
+
+it("offers it again once the settings turned it off", async () => {
+	backendSays([]);
+	show();
+	fireEvent.click(await screen.findByRole("button", { name: allow() }));
+	expect(await screen.findByText(t("agents.chat.notice.byItself.on"))).toBeTruthy();
+	const authority = testDureBackendRouteAuthority(`backend-${backend}`, "generation-1");
+	const known = knownBackendLogins(`backend-${backend}`, "claude");
+	if (!known) throw new Error("the line read the registry");
+	act(() =>
+		publishRecoverySettings("claude", known, {
+			providerId: "claude",
+			policy,
+			profiles: [],
+			agentRan: null,
+			ownConversations: null,
+			logins: null,
+			goOnWith: [],
+			routeAuthority: authority,
+		}),
+	);
+	expect(screen.queryByText(t("agents.chat.notice.byItself.on"))).toBeNull();
+	expect(screen.getByRole("button", { name: allow() })).toBeTruthy();
 });
 
 it("says when it couldn't, and can be pressed again", async () => {

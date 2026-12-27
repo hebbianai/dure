@@ -35,6 +35,8 @@ struct ChatRuntime {
     opens: StdMutex<Vec<StructuredProviderOpenRequestV1>>,
     /// Fails its next start once the conversation is its own.
     fail_once_published: AtomicBool,
+    /// This host has no program of the provider.
+    missing: AtomicBool,
 }
 
 impl ChatRuntime {
@@ -45,6 +47,7 @@ impl ChatRuntime {
             stops: AtomicUsize::new(0),
             opens: StdMutex::new(Vec::new()),
             fail_once_published: AtomicBool::new(false),
+            missing: AtomicBool::new(false),
         })
     }
 
@@ -104,6 +107,12 @@ impl ChatRuntime {
 impl StructuredProviderRuntime for ChatRuntime {
     fn starts_moved_conversations(&self) -> bool {
         self.provider == "codex"
+    }
+    fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
+        if self.missing.load(Ordering::SeqCst) {
+            return Err(Self::unavailable());
+        }
+        Ok(())
     }
     fn open(
         &self,
@@ -597,7 +606,7 @@ async fn a_move_cut_by_a_backend_restart_finishes_on_the_target_provider() {
 
 /// The person let Claude's Chats go on with the Codex login at a limit, and
 /// the agent's turn stopped at one.
-async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture) {
+async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture, resets_at_ms: Option<i64>) {
     let state = &fixture.state;
     let AgentExecutionProfileV1::CredentialReference {
         reference_id,
@@ -617,7 +626,7 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture) {
                 idempotency_key: "go-on-with-codex".into(),
                 enabled: false,
                 accounts: Vec::new(),
-                continue_after_reset: false,
+                continue_after_reset: resets_at_ms.is_some(),
                 groups: Vec::new(),
                 go_on_with: Some(vec![ProviderRecoveryAccountV1 {
                     profile: ProviderCredentialProfileV1 {
@@ -639,7 +648,7 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture) {
         .await
         .unwrap()
         .unwrap();
-    super::agent_recovery_tests::fail_chat(state, binding, None, failed_at_ms).await;
+    super::agent_recovery_tests::fail_chat(state, binding, resets_at_ms, failed_at_ms).await;
 }
 
 /// A full limit never makes an agent wait where its person let it go on
@@ -651,8 +660,14 @@ async fn stopped_at_a_limit_with_codex_allowed(fixture: &Fixture) {
 async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
     make_fixture_mutation_authority(&mut fixture.state);
-    stopped_at_a_limit_with_codex_allowed(&fixture).await;
+    stopped_at_a_limit_with_codex_allowed(&fixture, None).await;
     let state = Arc::new(fixture.state);
+    // Whoever is told of the stop meanwhile hears that recovery may act.
+    let stop = crate::limit_stop::limit_stop(&state, &agent(), None, now_ms().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop.recovery, crate::limit_stop::LimitRecovery::Undecided);
     let advanced = crate::agent_recovery::advance(&state, &agent()).await;
     let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
     assert_eq!(
@@ -672,7 +687,13 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
         .await
         .unwrap()
         .unwrap();
-    for _ in 0..2 {
+    for pass in 0..3 {
+        if pass == 1 {
+            the_backend_ended_before_the_handover(&state).await;
+            crate::agent_recovery::advance(&state, &agent())
+                .await
+                .unwrap();
+        }
         let queued = state
             .store
             .read_queued_agent_turns(&binding.interaction_session_id, 0)
@@ -707,6 +728,44 @@ async fn at_a_limit_a_chat_goes_on_with_the_provider_its_person_allowed() {
     assert_eq!(moves.len(), 1);
 }
 
+/// What the store holds when the backend ended between the committed move and
+/// its handover.
+async fn the_backend_ended_before_the_handover(state: &ServiceState) {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    for statement in [
+        "DELETE FROM agent_queued_turns",
+        "UPDATE agent_recoveries SET record_json = json_remove(record_json, '$.stopped')",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+}
+
+/// Another provider that can't take the agent takes nothing from it: it
+/// still waits for its own reset.
+#[tokio::test]
+async fn a_provider_that_cant_start_leaves_the_wait_for_the_reset() {
+    let mut fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+    make_fixture_mutation_authority(&mut fixture.state);
+    fixture.codex.missing.store(true, Ordering::SeqCst);
+    let resets_at_ms = now_ms().unwrap() + 3_600_000;
+    stopped_at_a_limit_with_codex_allowed(&fixture, Some(resets_at_ms)).await;
+    let state = Arc::new(fixture.state);
+    let held = crate::agent_recovery::advance(&state, &agent()).await;
+    let attempts = state.store.agent_recovery_attempts(&agent()).await.unwrap();
+    assert!(
+        matches!(held, Ok(crate::agent_recovery::AgentRecoveryHoldV1::WaitsUntil(at)) if at >= resets_at_ms),
+        "{held:?} {attempts:?}"
+    );
+    assert_eq!(attempts[0].stopped(), None);
+    assert_eq!(selected_provider(&state).await, "claude");
+    assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0);
+}
+
 /// What a person allowed is a provider, not a company's work: the move
 /// Dure makes keeps the organization rule, and a refused one stops nothing.
 #[tokio::test]
@@ -714,7 +773,7 @@ async fn at_a_limit_a_company_agent_stays_where_another_login_is_not_the_company
     for codex in [personal("user-codex"), company("org-other"), None] {
         let mut fixture = fixture(company("org-acme"), codex).await;
         make_fixture_mutation_authority(&mut fixture.state);
-        stopped_at_a_limit_with_codex_allowed(&fixture).await;
+        stopped_at_a_limit_with_codex_allowed(&fixture, None).await;
         let state = Arc::new(fixture.state);
         crate::agent_recovery::advance(&state, &agent())
             .await

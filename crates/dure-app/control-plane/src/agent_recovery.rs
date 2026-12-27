@@ -1267,6 +1267,13 @@ async fn advance_attempt(
                 record = set_aside_target(state, &record, &[], &error.code).await?;
                 continue;
             }
+            // Another provider that can't take the agent, for whatever
+            // reason, leaves it where it would have been without that
+            // provider: the next one, or the wait for the reset.
+            None if record.other_provider().is_some() => {
+                record = set_aside_target(state, &record, &[], &error.code).await?;
+                continue;
+            }
             // The login it switches to kept the source, so another account
             // may still take the conversation (#2662).
             Some(AgentRuntimeTransitionStateV1::SourceRetained) if target_kept => {

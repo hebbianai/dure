@@ -1217,7 +1217,7 @@ async fn reselect_on(
         }
     }
     *target = match &policy {
-        Some(policy) if !stays && pools_accounts(&provider_id) => {
+        Some(policy) if !stays && policy.enabled && pools_accounts(&provider_id) => {
             let skipped = [
                 unusable_targets.as_slice(),
                 other_organization_targets.as_slice(),
