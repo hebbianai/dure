@@ -13,10 +13,9 @@ pub(super) async fn personal(
     store: &SqliteDomainStore,
     backend_root: &Path,
 ) -> Result<WorkspaceIdV1, BackendDispatchError> {
-    use std::os::unix::fs::DirBuilderExt;
     let unavailable = || BackendDispatchError::terminal("browser_workspace_unavailable");
     let directory = backend_root.join("browser-workspace");
-    match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+    match dure_private_files::create_private_directory(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err(unavailable()),

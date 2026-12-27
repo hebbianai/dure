@@ -47,11 +47,10 @@ use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::identity::{self, CERTIFICATE_FILE, HubCertificate, IdentityError};
 use dure_phone_hub::listener::{ServerConfig, server_config};
+use dure_private_files::Entry;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -286,15 +285,11 @@ impl HubHome {
     pub(crate) fn try_lock_host(&self) -> Result<Option<HostLock>, ControlPlaneError> {
         let file = owner_file(&self.lock_file())?;
         loop {
-            // SAFETY: flock takes the descriptor this function owns.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Ok(Some(HostLock { _file: file }));
-            }
-            let error = io::Error::last_os_error();
-            match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => return Ok(None),
-                _ => return Err(error.into()),
+            match fs2::FileExt::try_lock_exclusive(&file) {
+                Ok(()) => return Ok(Some(HostLock { _file: file })),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if private_record::lock_contended(&error) => return Ok(None),
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -334,6 +329,8 @@ impl HubHome {
         app_data: &Path,
         owner_channel: &str,
     ) -> Result<Adoption, ControlPlaneError> {
+        #[cfg(windows)]
+        check_identity_files(app_data)?;
         let app_certificate = match identity::load_certificate(app_data) {
             Ok(certificate) => Some(certificate),
             Err(IdentityError::Missing(_)) => None,
@@ -349,6 +346,8 @@ impl HubHome {
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         let directory = self.directory();
         if directory.exists() {
+            #[cfg(windows)]
+            check_identity_files(&directory)?;
             let home_certificate = identity::load_certificate(&directory)
                 .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
             let Some(app_certificate) = app_certificate else {
@@ -516,9 +515,9 @@ impl HubHome {
                 home: home_identity(&staging)?,
             },
         )?;
-        File::open(&staging)?.sync_all()?;
+        private_record::sync_directory(&staging)?;
         fs::rename(&staging, self.directory())?;
-        File::open(&self.dure_home)?.sync_all()?;
+        private_record::sync_directory(&self.dure_home)?;
         Ok(())
     }
 
@@ -527,6 +526,8 @@ impl HubHome {
     fn fresh_subdirectory(&self, name: &str) -> Result<PathBuf, ControlPlaneError> {
         let path = self.dure_home.join(name);
         if path.exists() {
+            #[cfg(windows)]
+            crate::assert_owner_directory(&path)?;
             fs::remove_dir_all(&path)?;
         }
         Ok(ensure_owner_subdirectory(&self.dure_home, name)?)
@@ -579,8 +580,30 @@ impl HubHome {
     }
 }
 
+/// The identity and device readers open files by name. Refuse a Windows
+/// link, junction or exposed file before handing them the directory. Missing
+/// entries stay for each reader to interpret, including a missing app home.
+#[cfg(windows)]
+fn check_identity_files(directory: &Path) -> io::Result<()> {
+    match Entry::at(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(entry) if !entry.is_link() && entry.metadata().is_dir() && entry.owner_only() => {}
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
+    }
+    for name in IDENTITY_FILES.into_iter().chain([RECORD]) {
+        match Entry::at(&directory.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(entry) if private_record::private_file(&entry) => {}
+            _ => return Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+    Ok(())
+}
+
 fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    check_identity_files(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
     // One that can't serve would leave every phone out with nothing said.
     let tls = server_config(&certificate)
@@ -620,7 +643,7 @@ fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentit
 /// not be. Nothing otherwise: a link to another home, or a copy of one,
 /// proves nothing.
 fn installed_fingerprint(directory: &Path) -> Option<String> {
-    let before = fs::symlink_metadata(directory).ok()?;
+    let before = Entry::at(directory).ok()?;
     crate::assert_owner_directory(directory).ok()?;
     let record = private_record::read(&directory.join(RECORD))
         .ok()
@@ -633,25 +656,41 @@ fn installed_fingerprint(directory: &Path) -> Option<String> {
         .filter(|der| !der.is_empty())?;
     // Not a link, the same directory as before the reads, and the one its
     // record names: one look at the name itself.
-    let after = fs::symlink_metadata(directory).ok()?;
-    let here = HomeIdentity {
-        device: after.dev(),
-        inode: after.ino(),
-    };
-    (after.is_dir()
-        && !after.file_type().is_symlink()
-        && before.dev() == after.dev()
-        && before.ino() == after.ino()
+    let after = Entry::at(directory).ok()?;
+    let here = HomeIdentity::of(&after).ok()?;
+    (after.metadata().is_dir()
+        && !after.is_link()
+        && before.id() == after.id()
         && record.home.is(here))
     .then(|| identity::fingerprint_of_der(&der))
 }
 
 pub(super) fn home_identity(directory: &Path) -> Result<HomeIdentity, ControlPlaneError> {
-    let metadata = fs::metadata(directory)?;
-    Ok(HomeIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    #[cfg(unix)]
+    return HomeIdentity::of(&Entry::behind(directory)?);
+    #[cfg(windows)]
+    {
+        let entry = Entry::at(directory)?;
+        if entry.is_link() || !entry.metadata().is_dir() || !entry.owner_only() {
+            return Err(ControlPlaneError::Invalid(
+                "The hub home must be a private folder.",
+            ));
+        }
+        HomeIdentity::of(&entry)
+    }
+}
+
+impl HomeIdentity {
+    fn of(entry: &Entry) -> Result<Self, ControlPlaneError> {
+        Ok(Self {
+            device: entry.id().volume,
+            inode: entry.id().file.try_into().map_err(|_| {
+                ControlPlaneError::Invalid(
+                    "The hub folder's file number does not fit its identity record.",
+                )
+            })?,
+        })
+    }
 }
 
 /// Rename the app's copies to names no app loads, so an older app that
@@ -665,7 +704,7 @@ fn rename_app_copies(app_data: &Path) -> Result<(), ControlPlaneError> {
             Err(error) => return Err(error.into()),
         }
     }
-    File::open(app_data)?.sync_all()?;
+    private_record::sync_directory(app_data)?;
     Ok(())
 }
 

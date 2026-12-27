@@ -8,14 +8,19 @@
 //! every user such a group run logins with umask 0002, so ordinary folders
 //! there are group-writable without being shared with anyone.
 
+#[cfg(unix)]
 use std::ffi::{CStr, OsString};
 use std::fs::Metadata;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::{Mutex, PoisonError};
 
 /// A user account as the account database reports it.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Account {
     pub(crate) name: Vec<u8>,
@@ -25,6 +30,7 @@ pub(crate) struct Account {
 /// A group and the members it lists. Accounts holding the group as their
 /// primary group are not listed; `AccountDirectory::primary_group_holders`
 /// reports those.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Group {
     pub(crate) name: Vec<u8>,
@@ -33,6 +39,7 @@ pub(crate) struct Group {
 
 /// The account facts the rule reads. A lookup that cannot answer returns
 /// `None`, and the rule then refuses group write.
+#[cfg(unix)]
 pub(crate) trait AccountDirectory {
     fn account(&self, uid: u32) -> Option<Account>;
     fn group(&self, gid: u32) -> Option<Group>;
@@ -42,6 +49,7 @@ pub(crate) trait AccountDirectory {
 }
 
 /// Whether `metadata`'s permission bits let nobody but its owner write it.
+#[cfg(unix)]
 pub(crate) fn writable_only_by_owner(
     metadata: &Metadata,
     accounts: &impl AccountDirectory,
@@ -51,6 +59,7 @@ pub(crate) fn writable_only_by_owner(
         && (mode & 0o020 == 0 || is_owner_private_group(accounts, metadata.uid(), metadata.gid()))
 }
 
+#[cfg(unix)]
 fn is_owner_private_group(accounts: &impl AccountDirectory, uid: u32, gid: u32) -> bool {
     let Some(owner) = accounts
         .account(uid)
@@ -75,6 +84,7 @@ pub(crate) struct SystemAccounts;
 /// The home directory the account database records for the user this
 /// process runs as, whatever `$HOME` says: a disposable test root sets
 /// `HOME` too, so only the record tells the person's own home from it.
+#[cfg(unix)]
 pub(crate) fn account_home() -> Option<PathBuf> {
     let uid = unsafe { libc::geteuid() };
     with_entry_buffer(|buffer| {
@@ -95,12 +105,16 @@ pub(crate) fn account_home() -> Option<PathBuf> {
     })
 }
 
+#[cfg(unix)]
 const INITIAL_ENTRY_BUFFER_BYTES: usize = 1024;
+#[cfg(unix)]
 const MAX_ENTRY_BUFFER_BYTES: usize = 1 << 20;
 
 /// `getpwent` walks one cursor shared by the whole process.
+#[cfg(unix)]
 static ACCOUNT_WALK: Mutex<()> = Mutex::new(());
 
+#[cfg(unix)]
 impl AccountDirectory for SystemAccounts {
     fn account(&self, uid: u32) -> Option<Account> {
         with_entry_buffer(|buffer| {
@@ -171,6 +185,7 @@ impl AccountDirectory for SystemAccounts {
 
 /// Runs a reentrant database lookup, growing its buffer while it reports
 /// `ERANGE`.
+#[cfg(unix)]
 fn with_entry_buffer<T>(
     mut lookup: impl FnMut(&mut [libc::c_char]) -> (libc::c_int, Option<T>),
 ) -> Option<T> {
@@ -186,6 +201,7 @@ fn with_entry_buffer<T>(
     }
 }
 
+#[cfg(unix)]
 fn c_bytes(value: *const libc::c_char) -> Vec<u8> {
     if value.is_null() {
         return Vec::new();
@@ -193,6 +209,7 @@ fn c_bytes(value: *const libc::c_char) -> Vec<u8> {
     unsafe { CStr::from_ptr(value) }.to_bytes().to_vec()
 }
 
+#[cfg(unix)]
 fn c_bytes_list(mut list: *mut *mut libc::c_char) -> Vec<Vec<u8>> {
     let mut items = Vec::new();
     if list.is_null() {
@@ -210,6 +227,7 @@ fn c_bytes_list(mut list: *mut *mut libc::c_char) -> Vec<Vec<u8>> {
 
 /// Clears errno so the account walk can tell its end from a failure.
 /// Where errno cannot be reached the walk is refused.
+#[cfg(unix)]
 fn clear_errno() -> bool {
     #[cfg(target_os = "linux")]
     let errno = unsafe { libc::__errno_location() };
@@ -224,7 +242,28 @@ fn clear_errno() -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+pub(crate) trait AccountDirectory {}
+#[cfg(windows)]
+impl AccountDirectory for SystemAccounts {}
+
+/// A Windows project ACL does not yet tell us who can write. The catalog
+/// refuses an unverified root and Git pointers or common directories cannot
+/// establish repository identity. Provider profiles cannot extend repository
+/// trust to worktrees. Asked folders get no owner-only shortcut on replay.
+#[cfg(windows)]
+pub(crate) fn writable_only_by_owner(_: &Metadata, _: &impl AccountDirectory) -> bool {
+    false
+}
+
+/// No account database lookup here yet. An environment override cannot
+/// prove a disposable team test home is outside the person's real home.
+#[cfg(windows)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(all(test, unix))]
 pub(crate) mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

@@ -13,8 +13,6 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
 
@@ -238,10 +236,11 @@ fn publish_document(
     let published = match source.load() {
         Ok(document) if is_backends(&document) => Some(document),
         Ok(_) => {
-            if control_dir
-                .join(CLAUDE_HOOK_FILE)
-                .try_exists()
-                .map_err(ControlPlaneError::from)?
+            if cfg!(unix)
+                && control_dir
+                    .join(CLAUDE_HOOK_FILE)
+                    .try_exists()
+                    .map_err(ControlPlaneError::from)?
             {
                 write_files(
                     control_dir,
@@ -256,15 +255,16 @@ fn publish_document(
         Err(Requirement::DocumentMissing) => None,
         Err(requirement) => return Ok(Unavailable(requirement)),
     };
+    // The backend currently renders /bin/sh launchers. Do not advertise
+    // those scripts as executable Windows integrations.
+    if cfg!(windows) {
+        return Ok(Unavailable(Requirement::Reference));
+    }
     if published.is_none() {
         // A channel no app ran for has no directory yet.
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(control_dir)
-            .map_err(|error| {
-                NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error)
-            })?;
+        private_record::create_private_folders(control_dir).map_err(|error| {
+            NotWritten::unwritable(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, &error)
+        })?;
         if require_owner_directory(control_dir).is_err() {
             return Ok(Unavailable(Requirement::Directory));
         }
@@ -413,7 +413,7 @@ fn publish_hooks(
 ) {
     use crate::backend_log::event::{LeftOut, provider_left_out};
     let directory = control_dir.join(HOOKS_DIRECTORY);
-    let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
+    let created = match dure_private_files::create_private_directory(&directory) {
         Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
             Err(NotWritten::unwritable(HOOKS_DIRECTORY, &error))
         }
@@ -479,7 +479,7 @@ mod tests {
         let control_dir = temp.path();
         // A regular file where the hooks directory belongs stops creation
         // without needing root or chmod tricks.
-        fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
+        std::fs::write(control_dir.join(HOOKS_DIRECTORY), b"not-a-directory").unwrap();
         let mut integrations = BTreeMap::new();
         publish_hooks(
             control_dir,

@@ -39,8 +39,10 @@ impl Deadline {
 
 /// Own a separate mapping so protection and wiping touch only this value.
 /// Locking and dump exclusion are best effort, never process-wide.
+#[cfg(unix)]
 pub(super) struct Pages(&'static mut [u8]);
 
+#[cfg(unix)]
 impl Pages {
     pub(super) fn new(text: &str) -> Option<Self> {
         let len = text.len();
@@ -79,6 +81,7 @@ impl Pages {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Pages {
     fn drop(&mut self) {
         let bytes = std::mem::take(&mut self.0);
@@ -88,6 +91,34 @@ impl Drop for Pages {
         unsafe {
             libc::munmap(bytes.as_mut_ptr().cast(), bytes.len());
         }
+    }
+}
+
+// This crate cannot reach windows-sys for VirtualLock. These bytes are
+// wiped on release but can be paged out or included in a crash dump.
+#[cfg(windows)]
+pub(super) struct Pages(Box<[u8]>);
+
+#[cfg(windows)]
+impl Pages {
+    pub(super) fn new(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let mut bytes = vec![0; text.len()].into_boxed_slice();
+        bytes.copy_from_slice(text.as_bytes());
+        Some(Self(bytes))
+    }
+
+    pub(super) fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Pages {
+    fn drop(&mut self) {
+        wipe_bytes(&mut self.0);
     }
 }
 

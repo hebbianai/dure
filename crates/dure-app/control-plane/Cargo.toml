@@ -35,6 +35,8 @@ dure-app-sqlite = { path = "../sqlite" }
 # The team organizations this backend hosts: the rules, and their store.
 dure-team = { path = "../team" }
 dure-team-sqlite = { path = "../team-sqlite" }
+dunce = "1.0.5"
+fs2 = "0.4"
 getrandom = "0.4"
 futures-util = "0.3"
 dunce = "1.0.5"

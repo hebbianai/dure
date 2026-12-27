@@ -6,6 +6,7 @@
 //! caller lease. Dropping the supervisor, also when its
 //! task is aborted at shutdown, kills the provider's process group.
 
+#[cfg(unix)]
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +54,22 @@ enum Ending {
 }
 
 impl Supervision {
+    /// A Windows child cannot yet be supervised as an owned process group.
+    /// Refuse before spawning so cancellation never leaves a login running.
+    #[cfg(windows)]
+    pub(super) fn spawn(
+        _: SignInLaunch,
+        _: ProviderSignInV1,
+        _: Duration,
+        _: Duration,
+    ) -> Result<Self, SignInFailureV1> {
+        Err(SignInFailureV1::new(
+            "provider_sign_in_unavailable",
+            Some("Dure cannot supervise provider sign-in on Windows yet.".into()),
+        ))
+    }
+
+    #[cfg(unix)]
     pub(super) fn spawn(
         launch: SignInLaunch,
         initial: ProviderSignInV1,
@@ -193,6 +210,7 @@ impl Supervision {
                 }
             }
             // A login kept in the account's folder is left owner-only.
+            #[cfg(unix)]
             (Ending::Exited(Some(status)), None) if status.success() => match self
                 .account
                 .as_ref()

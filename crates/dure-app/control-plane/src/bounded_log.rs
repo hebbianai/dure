@@ -4,9 +4,13 @@
 //! replaces, so a log never holds more than twice that. Its directory and
 //! files are the owner's only, as every backend file is.
 
+use dure_private_files::Entry;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::{FileExt, MetadataExt};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_append_file};
@@ -84,7 +88,7 @@ impl BoundedLog {
         if written + line.len() as u64 > MAX_LOG_BYTES {
             self.file = None;
             ensure_owner_subdirectory(&self.backend_root, LOGS_DIRECTORY)?;
-            match fs::rename(&self.path, self.previous_path()) {
+            match crate::private_record::replace(&self.path, &self.previous_path()) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
@@ -96,6 +100,11 @@ impl BoundedLog {
         let mut last = *b"\n";
         let length = file.metadata()?.len();
         if length > 0 {
+            #[cfg(windows)]
+            if file.seek_read(&mut last, length - 1)? != 1 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            #[cfg(unix)]
             file.read_exact_at(&mut last, length - 1)?;
         }
         if &last != b"\n" {
@@ -106,8 +115,12 @@ impl BoundedLog {
 }
 
 fn is_the_file_at(file: &File, path: &Path) -> bool {
-    match (file.metadata(), fs::symlink_metadata(path)) {
-        (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
+    match (Entry::of(file), Entry::at(path)) {
+        (Ok(open), Ok(named)) => {
+            !named.is_link()
+                && open.id() == named.id()
+                && (cfg!(unix) || crate::private_record::private_file(&named))
+        }
         _ => false,
     }
 }

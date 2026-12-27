@@ -1,6 +1,7 @@
-use std::fs::{self, File, OpenOptions};
+use crate::private_record;
+use dure_private_files::Entry;
+use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -327,20 +328,16 @@ fn read_checkpoint_file(
 }
 
 fn read_owner_file(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    let metadata = match fs::symlink_metadata(path) {
+    let entry = match Entry::at(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unavailable()),
     };
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.permissions().mode() & 0o077 != 0
-        || metadata.len() > 16 * 1024
-    {
+    if !private_record::private_file(&entry) || entry.metadata().len() > 16 * 1024 {
         return Err(conflict());
     }
-    fs::read(path).map(Some).map_err(|_| unavailable())
+    let read = private_record::read_checked(path, &entry, 16 * 1024);
+    read.map(Some).map_err(|_| unavailable())
 }
 
 fn write_checkpoint(
@@ -370,16 +367,12 @@ fn write_owner_json<T: Serialize>(
     ));
     let source = serde_json::to_vec(value).map_err(|_| unavailable())?;
     let written = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
+        let mut file = dure_private_files::create_private_file(&temporary)?;
         file.write_all(&source)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
-        fs::rename(&temporary, path)?;
-        File::open(&files.directory)?.sync_all()
+        private_record::replace(&temporary, path)?;
+        private_record::sync_directory(&files.directory)
     })();
     if written.is_err() {
         cleanup_owner_file(&temporary);
@@ -389,10 +382,11 @@ fn write_owner_json<T: Serialize>(
 }
 
 fn cleanup_owner_file(path: &std::path::Path) {
-    if fs::symlink_metadata(path).is_ok_and(|metadata| {
-        metadata.is_file()
-            && !metadata.file_type().is_symlink()
-            && metadata.uid() == unsafe { libc::geteuid() }
+    if Entry::at(path).is_ok_and(|entry| {
+        entry.metadata().is_file()
+            && !entry.is_link()
+            && entry.is_this_accounts()
+            && (cfg!(unix) || private_record::private_file(&entry))
     }) {
         let _ = fs::remove_file(path);
     }
@@ -401,6 +395,7 @@ fn cleanup_owner_file(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn runtime_files_fixture(root: &std::path::Path) -> RuntimeFiles {
@@ -418,8 +413,7 @@ mod tests {
     fn owner_only_checkpoint_promotes_prepared_to_effective_and_survives_reopen() {
         let root = tempfile::tempdir().unwrap();
         let files = runtime_files_fixture(root.path());
-        fs::create_dir(&files.directory).unwrap();
-        fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&files.directory).unwrap();
         let request_digest = super::super::digest("canonical-request");
 
         assert_eq!(
@@ -450,6 +444,12 @@ mod tests {
         )
         .unwrap();
 
+        assert!(
+            Entry::at(&files.managed_create_identity)
+                .unwrap()
+                .owner_only()
+        );
+        #[cfg(unix)]
         assert_eq!(
             fs::symlink_metadata(&files.managed_create_identity)
                 .unwrap()
@@ -507,8 +507,7 @@ mod tests {
     fn malformed_checkpoint_and_context_mismatch_never_fall_back_to_source() {
         let root = tempfile::tempdir().unwrap();
         let files = runtime_files_fixture(root.path());
-        fs::create_dir(&files.directory).unwrap();
-        fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&files.directory).unwrap();
         fs::create_dir(&files.managed_create_identity).unwrap();
 
         assert!(
@@ -528,8 +527,7 @@ mod tests {
     fn presentation_predecessor_survives_the_stopped_source_runtime() {
         let root = tempfile::tempdir().unwrap();
         let files = runtime_files_fixture(root.path());
-        fs::create_dir(&files.directory).unwrap();
-        fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&files.directory).unwrap();
         let predecessor = PresentationCheckpointPredecessor::new(
             "source-session",
             "source-runner",
@@ -549,12 +547,12 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn effective_persist_failure_retains_the_exact_prepared_replay_authority() {
         let root = tempfile::tempdir().unwrap();
         let files = runtime_files_fixture(root.path());
-        fs::create_dir(&files.directory).unwrap();
-        fs::set_permissions(&files.directory, fs::Permissions::from_mode(0o700)).unwrap();
+        dure_private_files::create_private_directory(&files.directory).unwrap();
         let request_digest = super::super::digest("authorized-request");
         prepare_managed_create_checkpoint(
             &files,

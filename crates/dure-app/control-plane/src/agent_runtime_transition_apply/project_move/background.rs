@@ -8,11 +8,12 @@
 //! A worker that Claude started in advance can run such a copy and name
 //! nothing, so Claude's record of its workers is read too. Claude doesn't
 //! document that file: it only ever adds a refusal.
+use dure_private_files::Entry;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+#[cfg(test)]
 use std::fs;
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -334,24 +335,24 @@ fn roster(account: &Path, conversation: &str, sessions: &[String]) -> Result<Rec
         ..Recorded::default()
     };
     let folder = account.join("daemon");
-    match fs::symlink_metadata(&folder) {
-        Ok(metadata) if metadata.is_dir() => {}
+    match Entry::at(&folder) {
+        Ok(entry)
+            if entry.metadata().is_dir()
+                && !entry.is_link()
+                && (cfg!(unix) || entry.owner_only()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(nothing()),
         _ => return Err(UNREADABLE_RECORD),
     }
-    let mut file = match fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(folder.join("roster.json"))
-    {
+    let mut file = match crate::private_record::open_for_read(&folder.join("roster.json")) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(nothing()),
         Err(_) => return Err(UNREADABLE_RECORD),
     };
-    let metadata = file.metadata().map_err(|_| UNREADABLE_RECORD)?;
-    if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.len() > MAX_ROSTER_BYTES as u64
+    let entry = Entry::of(&file).map_err(|_| UNREADABLE_RECORD)?;
+    if !entry.metadata().is_file()
+        || !entry.is_this_accounts()
+        || (cfg!(windows) && !crate::private_record::private_file(&entry))
+        || entry.metadata().len() > MAX_ROSTER_BYTES as u64
     {
         return Err(UNREADABLE_RECORD);
     }
@@ -1067,6 +1068,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_a_plain_roster_at_its_own_place_is_read() {
         let account = tempfile::tempdir().unwrap();

@@ -1,5 +1,7 @@
-use std::fs::{DirBuilder, OpenOptions};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use dure_app::AgentIdV1;
@@ -76,14 +78,14 @@ pub(super) async fn lookup(
             if !crate::valid_project_path(path) {
                 return Err(super::invalid());
             }
-            let path = std::fs::canonicalize(path)
+            let path = dunce::canonicalize(path)
                 .map_err(|_| BackendDispatchError::terminal("backend_project_root_unavailable"))?;
             if matches!(place, Place::CurrentDirectory { .. }) {
                 let home = state
                     .agent_directory_root
                     .parent()
                     .and_then(Path::parent)
-                    .map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+                    .map(|home| dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()));
                 let agents = canonical_namespace_path(&state.agent_directory_root)
                     .unwrap_or_else(|_| state.agent_directory_root.clone());
                 if path.parent().is_none()
@@ -144,12 +146,10 @@ pub(super) fn owned(
 /// Creates the agent's own folder, private to the user. Says whether this call
 /// made it: one that was there already, empty or not, is any other folder.
 fn create_owned(root: &Path) -> std::io::Result<bool> {
-    let mut private = DirBuilder::new();
-    private.mode(0o700).recursive(true);
     if let Some(parent) = root.parent() {
-        private.create(parent)?;
+        crate::private_record::create_private_folders(parent)?;
     }
-    match private.recursive(false).create(root) {
+    match dure_private_files::create_private_directory(root) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(error),
@@ -163,7 +163,14 @@ fn create_owned(root: &Path) -> std::io::Result<bool> {
 pub(super) fn close_to_others(state: &ServiceState) -> std::io::Result<()> {
     let agents = state.agent_directory_root.as_path();
     let above = agents.parent().ok_or(std::io::ErrorKind::NotFound)?;
+    // A Windows ACL that lets others in cannot be repaired with chmod.
+    #[cfg(windows)]
+    for folder in [above, agents] {
+        dure_private_files::assert_owner_directory(folder).map_err(std::io::Error::other)?;
+    }
+    #[cfg(unix)]
     let alone = std::fs::read_dir(above)?.count() == 1;
+    #[cfg(unix)]
     for (folder, dures) in [(above, alone), (agents, true)] {
         let opened = OpenOptions::new()
             .read(true)
