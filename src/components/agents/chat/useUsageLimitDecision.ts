@@ -164,16 +164,16 @@ export function useUsageLimitDecision({
 			const seen = failureLogins.get(agentId);
 			const first = seen?.failureAtMs === failureCreatedAtMs ? seen : undefined;
 			const login = first?.login ?? `${provider}:${currentCredentialId}`;
-			const limited =
-				first?.model !== undefined
-					? first.model
-					: ofThisModel
-						? (model ?? undefined)
-						: null;
+			const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
+			// The cause can be read after its failure: what then counted as the
+			// whole account's limit was this model's.
+			const at = failureCreatedAtMs / 1000;
+			if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
+				reportedLimits.get(login)?.delete(null);
 			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
 			if (limited !== undefined) {
 				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
-				reportedLimits.set(login, times.set(limited, failureCreatedAtMs / 1000));
+				reportedLimits.set(login, times.set(limited, at));
 			}
 		}
 		let current = true;
