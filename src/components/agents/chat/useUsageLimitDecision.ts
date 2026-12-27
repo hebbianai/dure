@@ -82,6 +82,7 @@ export function useUsageLimitDecision({
 	agentId,
 	provider,
 	currentCredentialId,
+	model,
 	pool,
 	failure,
 	moveTo,
@@ -89,6 +90,8 @@ export function useUsageLimitDecision({
 	readonly agentId: string;
 	readonly provider: Provider;
 	readonly currentCredentialId: string | undefined;
+	/** The model the agent runs, none while it isn't known. */
+	readonly model: string | null | undefined;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
 	/** The provider this agent can go on with and its logins; none where it
@@ -146,6 +149,7 @@ export function useUsageLimitDecision({
 					report,
 					currentPool,
 					nowSec,
+					model,
 				).map((observation) => {
 					const reportedAt = reportedLimitAtSec.get(
 						`${provider}:${observation.credentialId}`,
@@ -199,6 +203,7 @@ export function useUsageLimitDecision({
 		agentId,
 		provider,
 		currentCredentialId,
+		model,
 		poolKey,
 		failureItemId,
 		failureReason,

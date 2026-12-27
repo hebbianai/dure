@@ -19,6 +19,7 @@ import { createTranscriptLog } from "./chatLogRow";
 import { element, loader } from "./dom";
 import { ENDED_LINE, type EndedRead, endedRead } from "./endedChat";
 import { t } from "./i18n";
+import type { ResumeProblem } from "./sessionResume";
 import type { ConversationTranscriptAnswer } from "./ipc";
 import type { OpenProblem } from "./personalCommands";
 import { relativeTime } from "./relativeTime";
@@ -38,6 +39,7 @@ export interface EndedChatOptions {
   readonly restingSinceMs?: number;
   /** Opens Work, or returns why the conversation could not open. */
   readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
+  readonly resume?: () => Promise<ResumeProblem | undefined>;
   readonly now?: () => number;
 }
 
@@ -132,13 +134,46 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
 /** Where the composer stands: the session ended, and when the agent was last
  * active; or that the agent rests, and for how long (#3928). */
 function closedLine(
-  { activityAt, restingSinceMs, write }: EndedChatOptions,
+  { activityAt, restingSinceMs, write, resume }: EndedChatOptions,
   now: number,
 ): { line: HTMLElement; listed?: () => void } {
   const line = element("p", "chat__closed");
   const resting = recoveryText({ restingSinceMs }, now);
   const state = element("span", undefined, resting ?? t("chat.ended"));
   line.append(state);
+  if (!resting && resume) {
+    state.textContent = t("sessions.recovery.ended");
+    state.setAttribute("aria-live", "polite");
+    const button = element("button", "pair-button pair-button--outline", t("terminal.recovery.resume"));
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      button.textContent = t("terminal.recovery.resuming");
+      state.textContent = t("sessions.recovery.ended");
+      let problem: ResumeProblem | undefined;
+      try {
+        problem = await resume();
+      } catch {
+        problem = "failed";
+      }
+      if (!problem) return;
+      if (problem === "refused") {
+        state.textContent = t("terminal.recovery.resumeRefused");
+        button.remove();
+        return;
+      }
+      state.textContent = problem === "account_unavailable"
+        ? t("agents.runtime.keptLogin.check", { check: t("terminal.recovery.checkOnComputer") })
+        : t(problem === "folder_gone" ? "agents.startFailure.folderGone" : "terminal.recovery.resumeFailed");
+      button.textContent = t("terminal.recovery.resume");
+      button.removeAttribute("aria-busy");
+      button.disabled = false;
+    });
+    line.append(button);
+    return { line };
+  }
   const then = resting ? t("chat.restingWake") : activityAt !== undefined && relativeTime(activityAt, now);
   if (!then) return { line };
   const dot = element("span", undefined, "·");
