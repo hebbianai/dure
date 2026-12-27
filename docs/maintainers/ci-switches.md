@@ -8,7 +8,9 @@ access, and a maintainer decides.
 ## Linux queue runners
 
 `QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
-reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
+reusable workflows, to a maintainer-owned Linux machine, except the
+[app core tests](ci.md#app-core-tests), whose programs only run where the checkout
+has the same path. The `runs-on`
 expression permits only `merge_group` in `hebbianai/dure`, reserving the pool
 for merge-queue entries. Every other value, including an absent variable, uses
 GitHub-hosted Ubuntu 24.04. Pushes to `main`, pull requests, manual dispatches,
@@ -48,8 +50,8 @@ for all outside contributors' fork runs. An organization runner group restricted
 to the main-ref workflow files provides a stronger access boundary; configuring
 that requires an organization administrator's decision and credentials.
 
-One runner service has 12 GiB for the app core control-plane matrix part,
-two have 7 GiB each for general Linux jobs, and one has 3 GiB for
+One runner service has 12 GiB and the label `dure-queue-large`, which no job
+asks for since the app core tests stay hosted (#4359); two have 7 GiB each for general Linux jobs, and one has 3 GiB for
 selected light jobs. One additional service remains stopped as standby. Every
 active service is limited to three CPU cores, with no swap and `CARGO_BUILD_JOBS=3`. The 29 GiB combined memory cap
 leaves headroom for the operating system. Each runs as a separate unprivileged
@@ -63,10 +65,8 @@ in each account's home. Runner tool caches and Cargo build output persist
 between trusted jobs, and so do the Ghostty proofs the Hmux tests build (in
 `~/.cache/Dure/ghostty-vt`, one per recipe; nothing prunes older ones). The Rust cache action runs only on hosted machines
 to protect the persistent runners' Cargo and Rustup binaries during cleanup.
-The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
 
-The current route uses `dure-queue-large` only for the control-plane part and
-`dure-queue-v3` for general Linux jobs. The 3 GiB runner serves only
+The current route uses `dure-queue-v3` for general Linux jobs. The 3 GiB runner serves only
 `dure-queue-light`; the two general runners also accept that label. Light
 routing covers selection, documentation, store-step and aggregate checks,
 dependency advisories, `scripts-slow`, and the four grouped script suites.

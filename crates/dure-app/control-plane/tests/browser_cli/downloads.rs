@@ -61,7 +61,7 @@ pub(super) async fn exercise(
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let requests = Arc::new(Mutex::new(Vec::<String>::new()));
     let observed_requests = Arc::clone(&requests);
-    let server = tokio::spawn(async move {
+    let server = crate::spawn(async move {
         let mut responses = JoinSet::new();
         loop {
             tokio::select! {

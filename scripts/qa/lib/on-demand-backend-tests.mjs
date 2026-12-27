@@ -46,14 +46,6 @@ export const NOT_IN_THE_NIGHTLY = Object.freeze({
   "workflow_tests::spawn_host_check_tests::live_codex_sandbox": "needs an installed Codex and the answer expected of its sandbox",
 });
 
-/** The test names in what `--ignored --list --format terse` prints. */
-export function listedTests(output) {
-  return output
-    .split(/\r?\n/u)
-    .filter((line) => line.endsWith(": test"))
-    .map((line) => line.slice(0, -": test".length));
-}
-
 /**
  * All that are `listed` but the ones named in `left` and those of
  * `controlPlane`, its library's own list, that a script of `providers` runs. A
