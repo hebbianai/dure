@@ -31,6 +31,11 @@ pub(crate) enum LimitDecisionV1 {
     /// (`None`: there was none) said nothing, and only a newer one decides
     /// again.
     Undecided { read_at_ms: Option<i64> },
+    /// Claude's dialog showed, but no look since `first_looked_at_ms` found
+    /// its limit message, or could read its records: Claude writes the
+    /// message apart from the dialog, so each pass asks the owner again
+    /// until a look long enough after the first decides.
+    Unread { first_looked_at_ms: i64 },
     /// No reading makes the episode a limit: agy's model has no family word,
     /// so it belongs to no group, or Claude's dialog follows no limit
     /// message of its own (#2662).
@@ -48,7 +53,7 @@ impl LimitDecisionV1 {
         match self {
             Self::Undecided { read_at_ms } => Some(read_at_ms),
             Self::Reached { read_at_ms, .. } => Some(Some(read_at_ms)),
-            Self::NeverALimit => None,
+            Self::NeverALimit | Self::Unread { .. } => None,
         }
     }
 }
@@ -134,33 +139,73 @@ impl LimitEpisodes {
         let Some(decided) = decided.get_mut(agent_id) else {
             return false;
         };
-        let unchanged = decided
-            .decision
-            .read_at_ms()
-            .is_none_or(|decided_on| decided_on == read_at_ms);
+        let unchanged = !matches!(decided.decision, LimitDecisionV1::Unread { .. })
+            && decided
+                .decision
+                .read_at_ms()
+                .is_none_or(|decided_on| decided_on == read_at_ms);
         if unchanged {
             decided.stamp = stamp;
         }
         unchanged
     }
 
-    /// Whether the pass wakes the owner for this open episode: a newer
-    /// reading may decide it again, and the app wrote its readings since the
-    /// decision, or that cannot be told.
+    /// Whether the pass wakes the owner for this open episode: the owner
+    /// looks again for Claude's limit message, or a newer reading may decide
+    /// it again, and the app wrote its readings since the decision, or that
+    /// cannot be told.
     pub(crate) fn awaits_reading(
         &self,
         (agent_id, terminal_epoch, attention_id): &Episode,
     ) -> bool {
         let stamp = {
             let decided = self.decided();
-            let Some(decided) = decided.get(agent_id).filter(|decided| {
-                decided.is(terminal_epoch, attention_id) && decided.decision.read_at_ms().is_some()
-            }) else {
+            let Some(decided) = decided
+                .get(agent_id)
+                .filter(|decided| decided.is(terminal_epoch, attention_id))
+            else {
                 return false;
             };
+            if matches!(decided.decision, LimitDecisionV1::Unread { .. }) {
+                return true;
+            }
+            if decided.decision.read_at_ms().is_none() {
+                return false;
+            }
             decided.stamp.clone()
         };
         stamp.is_none_or(|stamp| stamp.changed())
+    }
+
+    /// When the owner first looked for Claude's limit message at this open
+    /// dialog without finding it, while no look has decided it since.
+    pub(crate) fn unread_since(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+    ) -> Option<i64> {
+        let decided = self.decided();
+        let decided = decided
+            .get(agent_id)
+            .filter(|decided| decided.is(terminal_epoch, attention_id))?;
+        match decided.decision {
+            LimitDecisionV1::Unread { first_looked_at_ms } => Some(first_looked_at_ms),
+            _ => None,
+        }
+    }
+
+    /// Makes the owner's first look for Claude's limit message at the
+    /// Agent's dialog `ms` earlier than it was.
+    #[cfg(test)]
+    pub(crate) fn look_earlier(&self, agent_id: &AgentIdV1, ms: i64) {
+        if let Some(Decided {
+            decision: LimitDecisionV1::Unread { first_looked_at_ms },
+            ..
+        }) = self.decided().get_mut(agent_id)
+        {
+            *first_looked_at_ms -= ms;
+        }
     }
 
     /// The pass read the Agent's Host showing `open`, the episode of an

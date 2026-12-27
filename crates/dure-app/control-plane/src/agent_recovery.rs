@@ -1318,6 +1318,11 @@ async fn observe_native_failure(
             }
         }
         None if reads_limit_dialog && inspection.terminal_dialog() == Some(attention_id) => {
+            let unread_since = state.native_limits.unread_since(
+                agent_id,
+                &inspection.terminal_epoch,
+                attention_id,
+            );
             let read = limit_dialog(
                 state,
                 &source,
@@ -1325,6 +1330,7 @@ async fn observe_native_failure(
                 &inspection,
                 reading.as_ref(),
                 observed_at_ms,
+                unread_since,
             )
             .await;
             if let Err(decision) = read {
@@ -1433,12 +1439,19 @@ async fn observe_native_failure(
     })
 }
 
+/// How long after its first look recovery still looks for Claude's limit
+/// message at a dialog that showed without one.
+const LIMIT_MESSAGE_WAIT_MS: i64 = 10_000;
+
 /// Whether the dialog Claude shows, which the Host knows only as a dialog,
 /// is its limit's (#2662): Claude's limit message is the conversation's
 /// latest word since its latest turn, and the account's latest reading says
 /// a window that keeps the model it runs waiting is used up, as the switch
-/// that moves it reads it. A dialog that follows no such message is never a
-/// limit; one the reading does not find used up waits for a newer reading.
+/// that moves it reads it. Claude writes its message apart from the dialog,
+/// so a look that finds none, or cannot read the records, decides nothing
+/// yet: only a look at least [`LIMIT_MESSAGE_WAIT_MS`] after the first one
+/// (`unread_since`) that still finds none makes the dialog never a limit. One
+/// the reading does not find used up waits for a newer reading.
 async fn limit_dialog(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -1446,13 +1459,20 @@ async fn limit_dialog(
     inspection: &HmuxSessionInspection,
     reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
     observed_at_ms: i64,
+    unread_since: Option<i64>,
 ) -> Result<(), LimitDecisionV1> {
+    let first_looked_at_ms = unread_since.unwrap_or(observed_at_ms);
+    let unread = if observed_at_ms.saturating_sub(first_looked_at_ms) >= LIMIT_MESSAGE_WAIT_MS {
+        LimitDecisionV1::NeverALimit
+    } else {
+        LimitDecisionV1::Unread { first_looked_at_ms }
+    };
     let conversation =
         agent_runtime_transition_apply::native_source_conversation(authority, inspection)
-            .ok_or(LimitDecisionV1::NeverALimit)?;
+            .ok_or(unread)?;
     agent_runtime_transition_apply::limit_message(state, source, &conversation)
         .await
-        .ok_or(LimitDecisionV1::NeverALimit)?;
+        .ok_or(unread)?;
     let reading = reading.ok_or(LimitDecisionV1::Undecided { read_at_ms: None })?;
     if agent_runtime_transition_apply::native::reading_keeps_waiting(
         state,

@@ -291,8 +291,10 @@ async fn claudes_limit_dialog_moves_the_agent_and_is_never_typed_into() {
 }
 
 /// A dialog that follows no limit message of Claude's, or one a turn ran
-/// since, is not the limit, whatever the reading says, and stays so for its
-/// episode; the next dialog after Claude's message is.
+/// since, is not the limit, whatever the reading says. Claude writes its
+/// message apart from the dialog, so each pass has the owner look again,
+/// until a look 10 s after the first one still finds none: then it stays so
+/// for its episode. The next dialog after Claude's message is the limit.
 #[tokio::test]
 async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
     let mut claude = claude().await;
@@ -300,9 +302,17 @@ async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
     claude.read_usage(60, &[(None, 100.0)]);
     claude.show(dialog("dialog-1"));
     let mut sent = BTreeSet::new();
+    for _ in 0..2 {
+        assert_eq!(claude.scan(&mut sent).await, ["g"]);
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert!(claude.attempts().await.is_empty());
+    }
+    claude
+        .state()
+        .native_limits
+        .look_earlier(&claude.agent_id, 10_000);
     assert_eq!(claude.scan(&mut sent).await, ["g"]);
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
-    assert!(claude.attempts().await.is_empty());
     // Decided for good: neither a pass nor a look of the owner reads it again,
     // also after a newer reading.
     claude.read_usage(1, &[(None, 100.0)]);
@@ -318,6 +328,13 @@ async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
     claude.show(dialog("dialog-2"));
     assert_eq!(claude.scan(&mut sent).await, ["g"]);
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    claude
+        .state()
+        .native_limits
+        .look_earlier(&claude.agent_id, 10_000);
+    assert_eq!(claude.scan(&mut sent).await, ["g"]);
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(claude.scan(&mut sent).await, NOBODY);
     assert!(claude.attempts().await.is_empty());
     // Claude's message, then its dialog: the limit, over every model.
     claude.record(&[limit_message("weekly")]);
@@ -326,6 +343,44 @@ async fn only_a_dialog_after_claudes_limit_message_is_the_limit() {
     claude.advance().await.ok();
     let [attempt] = claude.attempts().await.try_into().unwrap();
     assert_eq!(attempt.native_failure.attention_id, "dialog-3");
+}
+
+/// Claude may show its dialog before its message is in the records, or the
+/// records may not be readable at the first look: the owner looks again on
+/// the next pass, and the Agent moves once the message is there.
+#[tokio::test]
+async fn a_limit_message_written_after_the_dialog_still_moves_the_agent() {
+    for unreadable in [false, true] {
+        let mut claude = claude().await;
+        claude.recover(true, false).await;
+        claude.read_usage(60, &[(None, 30.0), (Some("Fable 5.1"), 100.0)]);
+        let hidden = claude.transcript.with_extension("hidden");
+        if unreadable {
+            fs::rename(&claude.transcript, &hidden).unwrap();
+        }
+        claude.show(dialog("dialog-1"));
+        let mut sent = BTreeSet::new();
+        assert_eq!(claude.scan(&mut sent).await, ["g"]);
+        assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert!(claude.attempts().await.is_empty(), "{unreadable}");
+        if unreadable {
+            fs::rename(&hidden, &claude.transcript).unwrap();
+        }
+        claude.record(&[limit_message("Fable")]);
+        assert_eq!(claude.scan(&mut sent).await, ["g"]);
+        claude.advance().await.ok();
+        let [attempt] = claude.attempts().await.try_into().unwrap();
+        assert_eq!(
+            attempt.native_failure.attention_id, "dialog-1",
+            "{unreadable}"
+        );
+        assert_eq!(
+            attempt.stopped,
+            Some(AgentRecoveryStopV1::Exhausted),
+            "{unreadable}"
+        );
+        assert_eq!(claude.scan(&mut sent).await, NOBODY);
+    }
 }
 
 /// A reading that finds the window of the model the conversation runs with
