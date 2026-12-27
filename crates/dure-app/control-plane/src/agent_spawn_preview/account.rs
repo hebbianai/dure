@@ -7,6 +7,7 @@ use dure_app::{
 use serde::{Deserialize, Serialize};
 
 use crate::ServiceState;
+use crate::agent_start::proven_environment;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -210,8 +211,8 @@ async fn chosen(
     .map(|account| account.execution_profile())
 }
 
-/// The login another than the request's for a task Dure itself sends to
-/// Claude's cloud: the one to take first while the request's `may_stay`.
+/// The login another than the request's for a task Dure itself sends to the
+/// cloud: the one to take first while the request's `may_stay`.
 pub(crate) async fn for_cloud(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
@@ -332,7 +333,20 @@ pub(crate) async fn candidate(
                 continue;
             }
         }
-        if let Some(root) = cloud_root {
+        if let Some(launch) = launch
+            && cloud_root.is_some()
+            && provider.as_str() == "codex"
+        {
+            // Another login's environments say nothing about this project.
+            let project = launch.request.project_id.as_str();
+            if proven_environment(state, provider, &target, project)
+                .await
+                .is_none()
+            {
+                excluded.push(account.profile);
+                continue;
+            }
+        } else if let Some(root) = cloud_root {
             // Read the candidate's own trust before any launch preparation.
             // Preparing a profile synchronizes shared provider state.
             let credential = state

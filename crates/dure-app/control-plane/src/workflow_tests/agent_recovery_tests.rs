@@ -4754,6 +4754,65 @@ async fn a_cloud_choice_passes_over_a_login_with_a_used_up_model() {
     assert_eq!(chosen, None);
 }
 
+/// An environment belongs to its login, so Codex takes another account only
+/// where an earlier cloud task of the same project ran with it.
+#[tokio::test]
+async fn codex_cloud_takes_another_account_only_where_the_project_ran_before() {
+    let now = now_ms().unwrap();
+    let (_root, state, _, _) = recovery_pool_fixture(&["fresh", "used-before"], &[], |_, home| {
+        let snapshot = |id: &str, used: f64, days: i64| {
+            json!({"credentialId":id, "capturedAt":now/1000-10, "attemptedAt":now/1000-10,
+                "error":null, "rateLimits":[{"limitId":"codex", "usedPercent":used,
+                    "resetsAt":now/1000+600, "usedPercentWeekly":used,
+                    "weeklyResetsAt":now/1000+days*86_400}]})
+        };
+        let path = home.join("codex-usage-snapshots.json");
+        let snapshots = [snapshot("fresh", 5.0, 1), snapshot("used-before", 40.0, 5)];
+        fs::write(
+            &path,
+            json!({"schemaVersion":1, "snapshots":snapshots}).to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        false
+    })
+    .await;
+    let provider = ProviderIdV1::new("codex").unwrap();
+    let policy = state
+        .store
+        .provider_recovery_policy(&provider)
+        .await
+        .unwrap()
+        .unwrap();
+    let used = policy.accounts[1].execution_profile();
+    let intent = |key: &str, project: &str| -> dure_app::AgentSpawnPreviewIntentV1 {
+        serde_json::from_value(json!({
+            "schemaVersion":1, "idempotencyKey":key, "projectId":project, "providerId":"codex",
+            "agentName":key, "worktree":{"kind":"cloud"}
+        }))
+        .unwrap()
+    };
+    let choose = async |project: &str| {
+        let request = intent("choose", project);
+        crate::agent_spawn_preview::for_cloud(&state, &request, now, Path::new("/"), false, 15.0)
+            .await
+    };
+    assert_eq!(choose("dure").await, None, "nothing ran there yet");
+
+    let mut run = intent("ran-before", "dure");
+    run.execution_profile = used.clone();
+    run.prompt_digest = Some(dure_app::AgentSpawnPromptDigestV1::sha256("private prompt"));
+    run.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: Some("ws~asenvcfg_saved".into()),
+    };
+    crate::agent_spawn_apply::tests::apply_chat(&state.store, run, now).await;
+    assert_eq!(choose("dure").await, Some(used.clone()));
+    assert_eq!(choose("another").await, None, "another project's proof");
+    let environment =
+        crate::agent_start::proven_environment(&state, &provider, &used, "dure").await;
+    assert_eq!(environment, Some(Some("ws~asenvcfg_saved".into())));
+}
+
 async fn pending_login_switch(
     state: &ServiceState,
     agent_id: &AgentIdV1,

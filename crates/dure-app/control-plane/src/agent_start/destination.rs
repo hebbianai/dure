@@ -76,7 +76,7 @@ enum Why {
         ahead: usize,
         behind: usize,
     },
-    /// No cloud task of this project ran with this login yet, so nothing shows
+    /// No cloud task of this project ran with a usable login yet, so nothing shows
     /// that one of its environments is for this project.
     Unused,
     /// Something is missing that the start itself would be refused for.
@@ -154,28 +154,22 @@ async fn choose(
     if let Err(error) = runtime.cloud_preflight().await {
         return setup(error.code);
     }
-    let environment_id = if provider.as_str() == "codex" {
-        let runs = state
-            .store
-            .recent_cloud_runs(provider, login, Some(&resolved.project.projection().id))
-            .await
-            .map_err(|_| invalid())?;
-        let Some(run) = runs.into_iter().next() else {
-            return Ok(Err(Why::Unused));
-        };
-        match run.plan.request.worktree {
-            AgentSpawnWorktreePolicyV1::Cloud { environment_id } => environment_id,
-            _ => return Ok(Err(Why::Unused)),
-        }
-    } else {
-        if let Err(error) = claude::checkout(&root).await {
-            return setup(error.code);
-        }
-        None
-    };
+    let project = resolved.project.projection().id.clone();
+    let codex = provider.as_str() == "codex";
+    if !codex && let Err(error) = claude::checkout(&root).await {
+        return setup(error.code);
+    }
     let now = crate::now_ms().map_err(|_| invalid())?;
     let own = observe(state, provider, login, now).await;
-    let mut why = (!has_room(own.as_ref())).then_some(Why::Room);
+    let unused = codex
+        && proven_environment(state, provider, login, &project)
+            .await
+            .is_none();
+    let mut why = if unused {
+        Some(Why::Unused)
+    } else {
+        (!has_room(own.as_ref())).then_some(Why::Room)
+    };
     let profiles = &state.credential_profiles;
     if why.is_none() && profiles.login_signed_out(provider, login, now).await {
         let code = match provider.as_str() {
@@ -184,18 +178,17 @@ async fn choose(
         };
         why = Some(Why::Setup { code: code.into() });
     }
-    if why.is_none() && provider.as_str() == "claude" {
+    if why.is_none() && !codex {
         why = trust(state, provider, login, &root)
             .await?
             .map(|code| Why::Setup { code });
     }
     let mut taken = (None, own);
-    // A Codex environment belongs to its own login.
-    if provider.as_str() == "claude" && !request.account_fixed {
+    if !request.account_fixed {
         let may_leave = (taken.1.as_ref()).is_none_or(|own| own.allows_alternative(login));
         let stays = why.is_none();
         if may_leave
-            && let start = start_as(state, request, &resolved.project.projection().id).await?
+            && let start = start_as(state, request, &project).await?
             && let Some(other) = crate::agent_spawn_preview::for_cloud(
                 state,
                 &start,
@@ -218,6 +211,16 @@ async fn choose(
         return Ok(Err(why));
     }
     let (execution_profile, observed) = taken;
+    // An environment belongs to its login, so it is the taken login's own.
+    let environment_id = if codex {
+        let login = execution_profile.as_ref().unwrap_or(login);
+        match proven_environment(state, provider, login, &project).await {
+            Some(environment_id) => environment_id,
+            None => return Ok(Err(Why::Unused)),
+        }
+    } else {
+        None
+    };
     let left = observed.and_then(|login| login.week_left(None, now));
     let (left_percent, resets_at_ms) = left.unzip();
     Ok(Ok(Destination::Cloud {
@@ -226,6 +229,26 @@ async fn choose(
         left_percent,
         resets_at_ms: resets_at_ms.flatten(),
     }))
+}
+
+/// The environment of this project's last cloud task that ran with `login`:
+/// the only proof that Codex Cloud can run the project with it. The inner
+/// `None` is the login's default environment.
+pub(crate) async fn proven_environment(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    project: &str,
+) -> Option<Option<String>> {
+    let runs = state
+        .store
+        .recent_cloud_runs(provider, login, Some(project))
+        .await
+        .ok()?;
+    match runs.into_iter().next()?.plan.request.worktree {
+        AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Some(environment_id),
+        _ => None,
+    }
 }
 
 async fn observe(
