@@ -268,6 +268,10 @@ impl AgentProviderRegistry {
         self.extensions.len()
     }
 
+    pub fn provider_ids(&self) -> impl Iterator<Item = &ProviderIdV1> {
+        self.providers.keys()
+    }
+
     pub fn provider_count(&self) -> usize {
         self.providers.len()
     }

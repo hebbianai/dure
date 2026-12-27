@@ -112,6 +112,7 @@
       "agent_spawn.parents.v1",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",
+      "agent_spawn.provider_choice.v1",
       "agent_spawn.send_delivery.v1",
       "agent_spawn.status",
       "agent_spawn.start.v1",

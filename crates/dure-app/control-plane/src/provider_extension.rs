@@ -137,16 +137,20 @@ struct ChannelProviderRuntimeIntegrationSource {
     left_out: LeftOutProviders,
 }
 
+pub(crate) fn app_channel() -> Option<String> {
+    let configured = std::env::var_os(APP_CHANNEL_ENV);
+    match configured {
+        None => Some(STABLE_CHANNEL.into()),
+        Some(value) => value
+            .to_str()
+            .filter(|value| is_app_channel_name_v1(value))
+            .map(str::to_owned),
+    }
+}
+
 impl ChannelProviderRuntimeIntegrationSource {
     fn new(app_root: &Path) -> Self {
-        let configured = std::env::var_os(APP_CHANNEL_ENV);
-        let channel = match configured {
-            None => Some(STABLE_CHANNEL.into()),
-            Some(value) => value
-                .to_str()
-                .filter(|value| is_app_channel_name_v1(value))
-                .map(str::to_owned),
-        };
+        let channel = app_channel();
         let control_dir = channel.as_ref().map(|channel| {
             if channel == STABLE_CHANNEL {
                 app_root.to_path_buf()
