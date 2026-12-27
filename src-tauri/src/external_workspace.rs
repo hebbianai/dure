@@ -331,8 +331,8 @@ fn canonical_open_path(
     if !requested.is_absolute() {
         return Err(unavailable(format!("{noun} must be absolute")));
     }
-    let canonical =
-        dunce::canonicalize(requested).map_err(|_| unavailable(format!("{noun} is unavailable")))?;
+    let canonical = dunce::canonicalize(requested)
+        .map_err(|_| unavailable(format!("{noun} is unavailable")))?;
     let matches = match subject {
         ExternalOpenSubject::Workspace => canonical.is_dir(),
         ExternalOpenSubject::File => canonical.is_file(),

@@ -10,9 +10,9 @@
 use super::commands::HubState;
 use super::screen::{round_trip, ScreenRoundTrip};
 use dure_phone_hub::roundtrip::PendingRoundTrips;
-use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::screen::{answer_round_trip, refuse_older_session_file};
 use dure_phone_hub::screen_link::wire::OLDER_SESSION_FILE;
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::ScreenKind;
 use std::sync::Arc;
 use tauri::{AppHandle, Runtime};
@@ -89,7 +89,6 @@ fn linked<T: ScreenKind + 'static, R: Runtime>(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
     use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
     use dure_hub_protocol::frame;
@@ -99,6 +98,7 @@ mod tests {
     use dure_phone_hub::roundtrip::RoundTrip;
     use dure_phone_hub::screen_link::wire::RoundTripRequest;
     use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
     use tauri::Listener as _;
 

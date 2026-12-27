@@ -75,9 +75,7 @@ impl AppInstance {
         match FileExt::try_lock_exclusive(&lock) {
             Ok(()) => {}
             // What a lock another process holds answers differs by system.
-            Err(error)
-                if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
-            {
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                 return Ok(None)
             }
             Err(error) => return Err(error),

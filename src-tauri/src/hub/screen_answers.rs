@@ -11,9 +11,9 @@ use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::folder_questions::FolderAnswers;
 use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
-use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::screen::Answers;
 use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
+use dure_phone_hub::screen_link::LinkStream;
 use dure_phone_hub::screen_link::{chats, folder_questions, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
@@ -119,11 +119,11 @@ impl Answers for ScreenAnswers {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixStream;
     use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
     use dure_phone_hub::layout::SidebarLayout;
     use serde_json::{json, Value};
     use std::net::TcpListener;
+    use std::os::unix::net::UnixStream;
     use std::process::Command;
     use std::time::Instant;
 
