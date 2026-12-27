@@ -350,4 +350,240 @@ describe("press hold", () => {
     label.dispatchEvent(menu);
     expect(menu.defaultPrevented).toBe(false);
   });
+
+  it("cancels the hold when the row is detached before HOLD_DELAY_MS", () => {
+    bind();
+    at("pointerdown");
+    node.remove();
+
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+  });
+
+  it("cancels the hold when a scrollable ancestor, document, or window scrolls", () => {
+    const scroller = document.createElement("div");
+    scroller.append(node);
+    document.body.append(scroller);
+    try {
+      bind();
+
+      at("pointerdown");
+      // Element scroll events do not bubble in the DOM; capture-phase handling is required.
+      scroller.dispatchEvent(new Event("scroll", { bubbles: false }));
+      wait(HOLD_DELAY_MS);
+      expect(held).toEqual([]);
+
+      at("pointerdown");
+      document.dispatchEvent(new Event("scroll"));
+      wait(HOLD_DELAY_MS);
+      expect(held).toEqual([]);
+
+      at("pointerdown");
+      window.dispatchEvent(new Event("scroll"));
+      wait(HOLD_DELAY_MS);
+      expect(held).toEqual([]);
+    } finally {
+      scroller.remove();
+    }
+  });
+
+  it("keeps the hold while something beside the row scrolls, as a chat does in a wide window", () => {
+    const chat = document.createElement("div");
+    document.body.append(chat);
+    try {
+      bind();
+
+      at("pointerdown");
+      chat.dispatchEvent(new Event("scroll", { bubbles: false }));
+      wait(HOLD_DELAY_MS);
+      expect(held).toHaveLength(1);
+    } finally {
+      chat.remove();
+    }
+  });
+
+  it("cancels the hold when the row rect drifts farther than HOLD_CANCEL_PX before ripening", () => {
+    let currentRect = ROW_RECT;
+    node.getBoundingClientRect = () => currentRect;
+    bind();
+
+    at("pointerdown");
+    currentRect = new DOMRect(ROW_RECT.left, ROW_RECT.top + HOLD_CANCEL_PX + 1, ROW_RECT.width, ROW_RECT.height);
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    // Small drift within HOLD_CANCEL_PX still counts as held still and reports the fresh rect.
+    currentRect = ROW_RECT;
+    at("pointerdown");
+    const slightShift = new DOMRect(ROW_RECT.left + 3, ROW_RECT.top + 4, ROW_RECT.width, ROW_RECT.height);
+    currentRect = slightShift;
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([slightShift]);
+  });
+
+  it("cancels the hold when pointermove, pointerup, pointercancel, or touchcancel arrives on window", () => {
+    bind();
+
+    at("pointerdown");
+    window.dispatchEvent(
+      new PointerEvent("pointerup", { pointerId: POINTER_ID, bubbles: true, cancelable: true }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    window.dispatchEvent(
+      new PointerEvent("pointercancel", { pointerId: POINTER_ID, bubbles: true, cancelable: true }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    window.dispatchEvent(new Event("touchcancel", { bubbles: true, cancelable: true }));
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: 0,
+        clientY: HOLD_CANCEL_PX + 1,
+        pointerId: POINTER_ID,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+  });
+
+  it("cancels the hold on window blur or document visibilitychange", () => {
+    bind();
+
+    at("pointerdown");
+    window.dispatchEvent(new Event("blur"));
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    document.dispatchEvent(new Event("visibilitychange"));
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+  });
+
+  it("cancels the hold when a second pointer touches down on the row or elsewhere", () => {
+    bind();
+
+    at("pointerdown");
+    node.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        clientX: 10,
+        clientY: 10,
+        pointerId: POINTER_ID + 1,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        clientX: 50,
+        clientY: 50,
+        pointerId: POINTER_ID + 2,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+  });
+
+  it("ignores non-primary mouse buttons and foreign pointerup events", () => {
+    bind();
+
+    node.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        pointerType: "mouse",
+        button: 2,
+        pointerId: POINTER_ID,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toEqual([]);
+
+    at("pointerdown");
+    window.dispatchEvent(
+      new PointerEvent("pointerup", {
+        pointerId: POINTER_ID + 99,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    wait(HOLD_DELAY_MS);
+    expect(held).toHaveLength(1);
+  });
+
+  it("leaks zero transient document or window listeners across hold, release, and detach without dispose", () => {
+    const active = new Map<string, number>();
+    const keyOf = (target: string, type: string, options?: boolean | AddEventListenerOptions): string => {
+      const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
+      return `${target}:${type}:${capture}`;
+    };
+    const track = (target: EventTarget, name: string) => {
+      const origAdd = target.addEventListener.bind(target);
+      const origRemove = target.removeEventListener.bind(target);
+      const add = vi.spyOn(target, "addEventListener").mockImplementation((type, listener, options) => {
+        const key = keyOf(name, type, options);
+        active.set(key, (active.get(key) ?? 0) + 1);
+        return origAdd(type, listener, options);
+      });
+      const remove = vi
+        .spyOn(target, "removeEventListener")
+        .mockImplementation((type, listener, options) => {
+          const key = keyOf(name, type, options);
+          active.set(key, (active.get(key) ?? 0) - 1);
+          return origRemove(type, listener, options);
+        });
+      return () => {
+        add.mockRestore();
+        remove.mockRestore();
+      };
+    };
+
+    const restoreWindow = track(window, "window");
+    const restoreDocument = track(document, "document");
+    try {
+      // Do not call dispose() — simulates workListView.ts discarding the PressHold handle.
+      bindPressHold(node, { hold: (rect) => held.push(rect), now: () => clock });
+
+      // 1. Normal hold ripen.
+      at("pointerdown");
+      expect([...active.values()].some((count) => count > 0)).toBe(true);
+      wait(HOLD_DELAY_MS);
+      expect(held).toHaveLength(1);
+      expect([...active.values()].every((count) => count === 0)).toBe(true);
+
+      // 2. Quick tap release.
+      at("pointerdown");
+      expect([...active.values()].some((count) => count > 0)).toBe(true);
+      at("pointerup");
+      expect([...active.values()].every((count) => count === 0)).toBe(true);
+
+      // 3. Row detached mid-press (live list re-render) without pointerup or dispose().
+      at("pointerdown");
+      expect([...active.values()].some((count) => count > 0)).toBe(true);
+      node.remove();
+      wait(HOLD_DELAY_MS);
+      expect(held).toHaveLength(1);
+      expect([...active.values()].every((count) => count === 0)).toBe(true);
+    } finally {
+      restoreWindow();
+      restoreDocument();
+    }
+  });
 });

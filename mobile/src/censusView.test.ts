@@ -293,12 +293,17 @@ describe("rows", () => {
     vi.useFakeTimers();
     const hold = vi.fn();
     const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 2)])), { ...noActions, hold });
-    const row = opens(screen)[0]!;
-    // jsdom has no pointer to capture.
-    row.setPointerCapture = () => {};
-    row.dispatchEvent(new Event("pointerdown"));
-    vi.advanceTimersByTime(600);
-    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    document.body.append(screen);
+    try {
+      const row = opens(screen)[0]!;
+      // jsdom has no pointer to capture.
+      row.setPointerCapture = () => {};
+      row.dispatchEvent(new Event("pointerdown"));
+      vi.advanceTimersByTime(600);
+      expect(hold).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "a" }), expect.anything());
+    } finally {
+      screen.remove();
+    }
   });
 
   it("keeps unreachable SSH rows visible but shut", () => {

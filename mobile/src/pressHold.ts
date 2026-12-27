@@ -53,27 +53,76 @@ export interface PressHold {
 /**
  * Turn presses on `node` into holds.
  *
- * Every listener sits on `node`, and the pointer is captured, so a press
- * survives the finger sliding off the row — a list that scrolls moves the row
- * out from under a thumb that has not moved at all.
+ * Permanent listeners live on `node`, and while a press is active transient
+ * document/window listeners watch for scroll, focus/visibility loss,
+ * multi-touch, and releases or cancellations that bypass `node` (for example
+ * when iOS WKWebView starts scrolling or a live list re-render detaches `node`
+ * without calling `dispose()`). Every transient listener is removed in
+ * `cancel()`, guaranteeing zero leaks even on detached rows.
  */
 export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHold {
   const now = hooks.now ?? Date.now;
+  const doc = node.ownerDocument;
+  const win = doc.defaultView;
   /** Where the finger went down, or `undefined` when no press is running. */
   let origin: { readonly x: number; readonly y: number } | undefined;
+  let activePointerId: number | undefined;
+  let startRect: { readonly left: number; readonly top: number } | undefined;
   let deadline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let selectionTimer: ReturnType<typeof setTimeout> | undefined;
   /** A hold has fired and the browser still owes this node its click. */
   let swallowClick = false;
+  let transientAttached = false;
+  /** A second-finger `pointerdown` already cancelled at capture phase; do not restart on `node`. */
+  let suppressedDown: PointerEvent | undefined;
+
+  const detachTransient = (): void => {
+    if (!transientAttached) return;
+    transientAttached = false;
+    doc.removeEventListener("scroll", onScroll, true);
+    doc.removeEventListener("visibilitychange", cancel);
+    win?.removeEventListener("scroll", onScroll, true);
+    win?.removeEventListener("pointerdown", onForeignDown, true);
+    win?.removeEventListener("pointermove", onMove);
+    win?.removeEventListener("pointerup", finish);
+    win?.removeEventListener("pointercancel", finish);
+    win?.removeEventListener("touchcancel", cancel);
+    win?.removeEventListener("blur", cancel);
+  };
+
+  const attachTransient = (): void => {
+    if (transientAttached) return;
+    transientAttached = true;
+    doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    doc.addEventListener("visibilitychange", cancel);
+    win?.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    win?.addEventListener("pointerdown", onForeignDown, true);
+    win?.addEventListener("pointermove", onMove);
+    win?.addEventListener("pointerup", finish);
+    win?.addEventListener("pointercancel", finish);
+    win?.addEventListener("touchcancel", cancel);
+    win?.addEventListener("blur", cancel);
+  };
 
   const cancel = (): void => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
     origin = undefined;
+    activePointerId = undefined;
+    startRect = undefined;
+    detachTransient();
   };
 
-  const clearSelection = (): void => node.ownerDocument.getSelection()?.removeAllRanges();
+  /** Only a scroll that carries the row ends its press. In a wide window the
+   * list stands beside a chat, which scrolls by itself while its agent writes. */
+  const onScroll = (event: Event): void => {
+    const scrolled = event.target;
+    if (scrolled instanceof Node && !scrolled.contains(node)) return;
+    cancel();
+  };
+
+  const clearSelection = (): void => doc.getSelection()?.removeAllRanges();
 
   const settleNativeSelection = (): void => {
     clearSelection();
@@ -84,7 +133,8 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     }, NATIVE_SELECTION_SETTLE_MS);
   };
 
-  const finish = (): void => {
+  const finish = (event: PointerEvent): void => {
+    if (activePointerId !== undefined && event.pointerId !== activePointerId) return;
     // Android may commit its native selection after the hold timer, but before
     // the finger comes up — or as the pointer-up default action completes.
     if (swallowClick) settleNativeSelection();
@@ -93,6 +143,10 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
 
   const ripen = (): void => {
     if (origin === undefined) return;
+    if (!node.isConnected) {
+      cancel();
+      return;
+    }
     const left = deadline - now();
     if (left > 0) {
       // The clock says when the press is old enough; the timer only wakes us
@@ -103,6 +157,13 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
       return;
     }
     const rect = node.getBoundingClientRect();
+    if (
+      startRect !== undefined &&
+      Math.hypot(rect.left - startRect.left, rect.top - startRect.top) > HOLD_CANCEL_PX
+    ) {
+      cancel();
+      return;
+    }
     // Settled before `hold` runs, never after. The menu opening is itself
     // pointer traffic on this row, and tidying up once the callback returns
     // would sweep away the press that opening it began.
@@ -120,7 +181,26 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     hooks.hold(rect);
   };
 
+  const onForeignDown = (event: PointerEvent): void => {
+    if (origin === undefined) return;
+    if (activePointerId !== undefined && event.pointerId !== activePointerId) {
+      suppressedDown = event;
+      cancel();
+    }
+  };
+
   const onDown = (event: PointerEvent): void => {
+    if (event === suppressedDown) {
+      suppressedDown = undefined;
+      return;
+    }
+    suppressedDown = undefined;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (origin !== undefined && activePointerId !== undefined && event.pointerId !== activePointerId) {
+      cancel();
+      return;
+    }
+    if (!node.isConnected) return;
     cancel();
     // Cleared on the way in rather than when the click arrives: a hold whose
     // click the browser never sends would leave the flag standing, and it
@@ -128,13 +208,22 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
     // comment about at its own `pointerdown`.
     swallowClick = false;
     origin = { x: event.clientX, y: event.clientY };
+    activePointerId = event.pointerId;
+    const rect = node.getBoundingClientRect();
+    startRect = { left: rect.left, top: rect.top };
     deadline = now() + HOLD_DELAY_MS;
+    attachTransient();
     timer = setTimeout(ripen, HOLD_DELAY_MS);
-    node.setPointerCapture?.(event.pointerId);
+    try {
+      node.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Synthetic or already-released pointers can reject capture on mobile WebViews.
+    }
   };
 
   const onMove = (event: PointerEvent): void => {
     if (origin === undefined) return;
+    if (activePointerId !== undefined && event.pointerId !== activePointerId) return;
     // Distance from the down point, not each axis on its own: 6px of drift on
     // both axes is 8px of travel, and a finger that has gone that far
     // diagonally is scrolling the list.
@@ -168,6 +257,7 @@ export function bindPressHold(node: HTMLElement, hooks: PressHoldHooks): PressHo
 
   return {
     dispose(): void {
+      suppressedDown = undefined;
       cancel();
       if (selectionTimer !== undefined) clearTimeout(selectionTimer);
       node.removeEventListener("pointerdown", onDown);
