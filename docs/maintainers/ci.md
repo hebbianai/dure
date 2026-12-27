@@ -90,6 +90,24 @@ one, with the changes it covered. To run the three jobs without a new commit on
 `main`, dispatch `after-merge.yml`. On any other branch a dispatch of
 `public-repository.yml` runs every check, so a change to these jobs can run them first.
 
+## App core tests
+
+Compiling the control plane takes longer than its tests, so the app core job
+compiles once and runs in parallel (#4359). `App core checks (build …)` builds the
+test programs of one set, runs its doc tests and hands the programs on as an
+artifact; `App core checks (<set> K/N)` runs every Nth test of the set
+([script](../../scripts/app-core-tests.mjs)). A new test is in a slice without any
+list to edit. When a slice gets slow, give its set one more in the job's matrix.
+The checkout's path is compiled into the programs, so these jobs run on hosted
+machines in the merge queue too.
+
+To run one slice yourself:
+
+```sh
+node scripts/app-core-tests.mjs build library
+node scripts/app-core-tests.mjs run library 1/2
+```
+
 ## The required result
 
 The required `Public repository checks` result runs for every pull request, merge

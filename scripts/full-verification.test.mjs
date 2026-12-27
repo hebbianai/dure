@@ -379,7 +379,15 @@ describe("the nightly full verification of main", () => {
         if (step.name !== "Run the part") return [step];
         // A Linux part saves no build cache, so needs no id for it.
         const { id, ...rest } = step;
-        return [{ ...rest, env: { PART: "${{ matrix.part }}" } }];
+        // One Linux part builds the static terminal core, and keeps one with other bytes (#1598).
+        const odd = "${{ runner.temp }}/ghostty-vt-odd";
+        return [
+          { ...rest, env: { DURE_GHOSTTY_VT_ODD_DIR: odd, PART: "${{ matrix.part }}" } },
+          expect.objectContaining({
+            name: "Upload a terminal core library with other bytes",
+            if: "always() && matrix.part == 'backend-on-demand'",
+          }),
+        ];
       });
     expect(linux.steps).toEqual(expected);
     expect(linux.env).toEqual(macos.env);
