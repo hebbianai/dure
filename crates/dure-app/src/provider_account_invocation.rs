@@ -252,16 +252,18 @@ impl ProviderAccountInvocationV1 {
         files.sort();
         Ok(files)
     }
-}
 
-#[cfg(unix)]
-impl ProviderAccountInvocationV1 {
-    fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
+    /// The folders of `account` its login files are in.
+    #[must_use]
+    pub fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
         let folder = self.provider_folder(account);
         let login = folder.join(self.login_directory);
         [folder, login]
     }
+}
 
+#[cfg(unix)]
+impl ProviderAccountInvocationV1 {
     /// Leaves the login a sign-in wrote in `account` owner-only: its folders
     /// `0700` and its files `0600`. A link among them is refused.
     pub fn secure_login(&self, account: &Path) -> Result<(), ProviderAccountLoginRefusalV1> {

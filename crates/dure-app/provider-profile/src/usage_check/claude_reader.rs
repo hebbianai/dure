@@ -225,17 +225,32 @@ fn renewal_environment(
     let mut environment: BTreeMap<String, String> = shell
         .into_iter()
         .filter(|(name, _)| {
-            !selection.removals().contains(name)
+            !selection
+                .removals()
+                .iter()
+                .any(|key| super::launch::same_name(key, name))
                 && !policy
                     .selected_environment_removals()
-                    .contains(&name.as_str())
-                && !policy.state_roots().contains(&name.as_str())
+                    .iter()
+                    .any(|key| super::launch::same_name(key, name))
+                && !policy
+                    .state_roots()
+                    .iter()
+                    .any(|key| super::launch::same_name(key, name))
         })
         .collect();
-    environment.extend(selection.values().clone());
+    environment.extend(selection.values().iter().map(|(key, value)| {
+        (
+            key.clone(),
+            dunce::simplified(Path::new(value))
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }));
     environment.insert(
         "HOME".into(),
-        home.to_str()
+        dunce::simplified(home)
+            .to_str()
             .ok_or("claude_usage_renewal_home_invalid")?
             .into(),
     );
@@ -256,10 +271,10 @@ async fn run_renewal(
     directory: &Path,
     timeout: Duration,
 ) -> Result<RenewalRun, &'static str> {
-    let mut command = hebbian_bounded_process::CommandSpec::new(executable);
+    let mut command = hebbian_bounded_process::CommandSpec::new(dunce::simplified(executable));
     command
         .args(RENEWAL_COMMAND)
-        .current_dir(directory)
+        .current_dir(dunce::simplified(directory))
         .clear_env()
         .on_output_limit(hebbian_bounded_process::OutputLimitAction::CloseStream);
     for (name, value) in environment {
@@ -317,8 +332,9 @@ pub fn claude_uses_login(
 /// script under a runtime.
 pub fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> bool {
     fn named(path: Option<&Path>, name: &str) -> bool {
-        path.and_then(Path::file_name)
-            .is_some_and(|file| file == name)
+        path.and_then(Path::file_name).is_some_and(|file| {
+            file == name || (cfg!(windows) && file.eq_ignore_ascii_case(OsStr::new(name)))
+        })
     }
     let claude_program = |path: &Path| {
         named(Some(path), "claude")
@@ -328,6 +344,7 @@ pub fn is_claude_program(name: &OsStr, exe: Option<&Path>, cmd: &[OsString]) -> 
             || path.to_string_lossy().contains("claude-code")
     };
     name == "claude"
+        || (cfg!(windows) && name.eq_ignore_ascii_case(OsStr::new("claude.exe")))
         || exe.is_some_and(claude_program)
         || cmd
             .iter()
@@ -351,14 +368,18 @@ fn selects_login(environment: &[OsString], selected: Option<&Path>, home: &Path)
         .iter()
         .filter_map(|entry| {
             let (name, value) = entry.to_str()?.split_once('=')?;
-            let name = policy.state_roots().iter().find(|root| **root == name)?;
+            let name = policy
+                .state_roots()
+                .iter()
+                .find(|root| super::launch::same_name(root, name))?;
             Some((*name, PathBuf::from(value)))
         })
         .collect();
-    let same = |left: &Path, right: &Path| match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
-    };
+    let same =
+        |left: &Path, right: &Path| match (dunce::canonicalize(left), dunce::canonicalize(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => dunce::simplified(left) == dunce::simplified(right),
+        };
     let login = selected
         .map(Path::to_path_buf)
         .unwrap_or_else(default_directory);
