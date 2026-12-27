@@ -1763,13 +1763,40 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
     };
     let (root, state, _launcher, wakes, _) = fixture_with_source_launch_authority(
         vec![LaunchOutcome::Succeed],
-        vec![DeliveryOutcome::Succeed; 4],
+        vec![DeliveryOutcome::Succeed; 6],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::Default,
         "coordinator-terminal",
         source_authority,
     )
     .await;
+    // A disposable transcript root, independent of the machine's provider state.
+    let execution_profile = if provider == "antigravity" {
+        let accounts = root.path().join("accounts");
+        let directory = accounts.join("antigravity-test");
+        fs::create_dir_all(&directory).unwrap();
+        for folder in [&accounts, &directory] {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let profile = state
+            .credential_profiles
+            .register(
+                provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                    schema_version: 1,
+                    provider_id: provider.into(),
+                    reference_id: "test".into(),
+                    profile_directory_name: "antigravity-test".into(),
+                },
+            )
+            .await
+            .unwrap();
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id,
+            credential_generation: Some(profile.credential_generation),
+        }
+    } else {
+        AgentExecutionProfileV1::ProviderDefault
+    };
     let agent_id = AgentIdV1::new(AGENT).unwrap();
     let authority = state
         .store
@@ -1799,7 +1826,7 @@ async fn mentioned_with_provider(provider: &'static str) -> Mentioned {
             agent_id,
             provider_id: ProviderIdV1::new(provider).unwrap(),
             interaction_profile: AgentInteractionProfileV1::NativeCli,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            execution_profile,
             permission_mode: ProviderPermissionModeV1::Default,
             model: None,
             effort: None,
@@ -2438,27 +2465,5 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
     );
 }
 
-#[tokio::test]
-async fn antigravity_work_burst_keeps_each_persons_words_in_order_until_recorded() {
-    let mentioned = mentioned_with_provider("antigravity").await;
-    let conversation = direct(&mentioned).await;
-    let turns = Turns::new(counted(1, true));
-    let mut route = Route::default();
-    let words = ["first request", "second request", "third request"];
-    for (index, body) in words.iter().enumerate() {
-        post(
-            &mentioned,
-            &conversation,
-            None,
-            &format!("burst-{index}"),
-            body,
-        )
-        .await;
-        assert!(mentioned.pass(&mut route, &turns).await.moved);
-    }
-    let requests = mentioned.wakes.requests();
-    assert_eq!(requests.len(), 3);
-    for (request, body) in requests.iter().zip(words) {
-        assert!(request.handoff.contains(&format!("> {body}\n")));
-    }
-}
+#[path = "antigravity_delivery_tests.rs"]
+mod antigravity_delivery;

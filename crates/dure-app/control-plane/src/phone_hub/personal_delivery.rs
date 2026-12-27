@@ -21,6 +21,7 @@ use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttent
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
+use crate::interaction_wake::work;
 use crate::run_links::{ChildRuntime, child_runtime};
 use crate::team::{Opened, PersonalError, UNCONFIRMED};
 use crate::{BackendDispatchError, ServiceState};
@@ -287,6 +288,7 @@ async fn inbox_wait(
     opened: &Opened,
     delivery: &Delivery,
     event: bool,
+    work_receipts: Option<&mut Vec<String>>,
 ) -> bool {
     let ids = mention_ids(&opened.organization, &delivery.id);
     let Ok(progress) = state
@@ -303,6 +305,22 @@ async fn inbox_wait(
         // A terminal without an inbox never creates a wake. Taken ends
         // its wait, while real queued inbox receipts still speak below.
         return !event && delivery.state != DeliveryState::Taken;
+    }
+    if let Some(receipts) = work_receipts
+        && delivery.sender.author == opened.person
+    {
+        if progress
+            .iter()
+            .any(|entry| entry.receipt.state != InboxState::Queued)
+        {
+            return false;
+        }
+        receipts.extend(
+            progress
+                .iter()
+                .map(|entry| entry.receipt.receipt_id.to_string()),
+        );
+        return true;
     }
     progress.iter().all(|entry| {
         entry.receipt.state == InboxState::Queued
@@ -354,21 +372,65 @@ async fn waiting<'a>(
             }
             return;
         }
-        // Nothing holds a message for an agent that doesn't run.
+        // A stopped program lost its queue. Its unobserved Work receipts
+        // still wait in the inbox across the gap before a resume.
+        Ok(ChildRuntime::Stopped { .. } | ChildRuntime::Changing) => {
+            use dure_app::AgentRuntimeTransitionStore;
+            if let Ok(Some(selection)) = state.store.agent_runtime_selection(&agent).await
+                && work::queues(&selection.provider_id)
+            {
+                for delivery in ordinary {
+                    let mut receipts = Vec::new();
+                    if inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
+                        && !receipts.is_empty()
+                    {
+                        waits.push((delivery, "delivery.waiting"));
+                    }
+                }
+            }
+            return;
+        }
         _ => return,
     };
     if let Some((delivery, _)) = &note {
         waits.push((*delivery, "delivery.waiting"));
     }
+    let mut pending = Vec::new();
     for delivery in ordinary {
-        if inbox_wait(state, opened, delivery, event).await {
+        let mut receipts = Vec::new();
+        let evidence = work::queues(&selection.provider_id).then_some(&mut receipts);
+        if inbox_wait(state, opened, delivery, event, evidence).await {
             waits.push((delivery, "delivery.waiting"));
+            if !receipts.is_empty() {
+                pending.push((delivery, receipts));
+            }
         }
     }
     if waits.is_empty() {
         return;
     }
-    let Ok(Some(host)) = inspect_terminal(state, &selection, &authority).await else {
+    let host = inspect_terminal(state, &selection, &authority)
+        .await
+        .ok()
+        .flatten();
+    if !pending.is_empty()
+        && let Some(conversation) = authority.binding.provider_conversation_id.as_deref()
+        && host
+            .as_ref()
+            .and_then(|host| host.provider_conversation_identity.as_ref())
+            .is_none_or(|identity| identity.conversation_id == conversation)
+        && let Some(inputs) = work::inputs(state, &selection, conversation).await
+    {
+        for (delivery, receipts) in pending {
+            for receipt in receipts {
+                if work::recorded(state, &inputs, &receipt).await {
+                    waits.retain(|(item, _)| item.id != delivery.id);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(host) = host else {
         return;
     };
     if let Some(runtime) = host.agent_runtime_state.as_ref() {

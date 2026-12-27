@@ -1526,6 +1526,15 @@ impl TerminalReplay {
         self.agent_prompt_admission_at(target, Instant::now())
     }
 
+    fn working_prompt(&self) -> bool {
+        self.program_state() == Some(ProgramStatusState::Working)
+            && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
+                runtime.activity == AgentRuntimeActivity::Working
+                    && runtime.attention == AgentRuntimeAttention::None
+                    && !runtime.background_work
+            })
+    }
+
     fn agent_prompt_admission_at(
         &self,
         target: &AgentPromptTarget,
@@ -1534,7 +1543,16 @@ impl TerminalReplay {
         if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
-        if self.person_input_holds_prompt() {
+        // Only another targeted prompt may join an admitted queue. An
+        // ordinary Enter, a draft (even after a queued prompt), or a
+        // program no longer working retains the ordinary hold. The exact
+        // provider, conversation and dialog checks below always apply.
+        let joins_queue = target.accepts_input_while_working()
+            && self.pending_controller_input
+                == PendingControllerInput::Submitted(SubmittedInput::QueuedPrompt)
+            && !self.person_enter_holds_keys()
+            && self.working_prompt();
+        if self.person_input_holds_prompt() && !joins_queue {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did; keys at a startup
             // gate answer the gate, keys at a first-run question answer it,

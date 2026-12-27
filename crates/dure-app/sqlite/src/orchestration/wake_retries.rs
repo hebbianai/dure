@@ -61,7 +61,7 @@ pub(crate) async fn queued(
            AND json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs') <= ?
            AND MAX(json_extract(event.event_json, '$.recordedAtMs'),
                    COALESCE(delivery.wake_held_at_ms, 0)) >= ?
-         ORDER BY json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs')
+         ORDER BY json_extract(delivery.delivery_json, '$.receipt.wake.updatedAtMs'), delivery.event_cursor
          LIMIT ?"
     );
     // The only runtime text is one `?` placeholder per reason code; every

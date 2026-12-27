@@ -423,27 +423,12 @@ async fn a_wake_no_delivery_has_stands_for_nothing_here() {
     }
 }
 
-/// Moving a worker's inbox to a new Session re-queues unread Messages once
-/// (`session_rebound`) so the new Session is woken once for the backlog,
-/// while already-read Messages are not re-announced (#2429).
-#[tokio::test]
-async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
-    let (_root, state, _launcher, deliverer) =
-        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 3]).await;
-    let (context, body) = prepare_exact_session_message(&state).await;
-    let source: WorkflowSessionGenerationV1 =
-        serde_json::from_value(body["session"].clone()).unwrap();
-    let opened_at = crate::now_ms().unwrap();
-
-    // Two unread Messages arrive on `source`: the first writes a wake, the
-    // second rides behind it (`earlier_wake_unread`). Neither is read.
-    send_update(&state, &body, 0, Value::Null, opened_at).await;
-    send_update(&state, &body, 1, Value::Null, opened_at + 100).await;
-    assert_eq!(deliverer.requests().len(), 1);
-    assert_eq!(deliverer.requests()[0].session, source);
-
-    // The Agent moves to a new Session (restart, account switch, or live
-    // switch at idle) without having read its inbox.
+/// Move the existing inbox and its unread deliveries to the resumed Host.
+pub(super) async fn resume_inbox(
+    state: &ServiceState,
+    source: &WorkflowSessionGenerationV1,
+    opened_at: i64,
+) -> WorkflowSessionGenerationV1 {
     let target = WorkflowSessionGenerationV1 {
         session_id: "worker-session-rebound-2429".into(),
         runner_instance: "worker-instance-rebound-2429".into(),
@@ -512,6 +497,30 @@ async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
         serde_json::to_value(receipt.outcome).unwrap(),
         json!("rebound")
     );
+
+    target
+}
+
+/// Moving a worker's inbox to a new Session re-queues unread Messages once
+/// (`session_rebound`) so the new Session is woken once for the backlog,
+/// while already-read Messages are not re-announced (#2429).
+#[tokio::test]
+async fn rebind_reannounces_unread_messages_once_and_skips_read_messages() {
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed; 3]).await;
+    let (context, body) = prepare_exact_session_message(&state).await;
+    let source: WorkflowSessionGenerationV1 =
+        serde_json::from_value(body["session"].clone()).unwrap();
+    let opened_at = crate::now_ms().unwrap();
+
+    // Two unread Messages arrive on `source`: the first writes a wake, the
+    // second rides behind it (`earlier_wake_unread`). Neither is read.
+    send_update(&state, &body, 0, Value::Null, opened_at).await;
+    send_update(&state, &body, 1, Value::Null, opened_at + 100).await;
+    assert_eq!(deliverer.requests().len(), 1);
+    assert_eq!(deliverer.requests()[0].session, source);
+
+    let target = resume_inbox(&state, &source, opened_at).await;
 
     // Exactly one unread delivery carries `session_rebound`, and flushing
     // `target` writes one wake for the whole backlog.

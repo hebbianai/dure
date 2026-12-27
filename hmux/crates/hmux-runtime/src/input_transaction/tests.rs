@@ -2193,3 +2193,114 @@ fn a_held_back_write_waits_only_for_what_remains_of_its_budget() {
         None
     );
 }
+
+#[test]
+fn a_working_terminal_can_queue_three_messages_without_opening_the_persons_line() {
+    let mut host = host(true);
+    let mut scanner = SubmitScanner::default();
+    let fence = fence();
+    host.observe_provider_conversation_identity(
+        &fence,
+        ProviderConversationIdentityObservation::new(
+            "antigravity",
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ),
+    )
+    .unwrap();
+    host.observe_agent_runtime_state(
+        &fence,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    )
+    .unwrap();
+    host.ingest_output(&fence, b"\x1b]7501;state=working:app=antigravity\x07")
+        .unwrap();
+    let mut writes = Vec::new();
+    let mut shortcut = draft_guarded_with_keys(b"", &["m"], false);
+    let Some(input_intent::Intent::DraftGuarded(guarded)) = shortcut.intent.as_mut() else {
+        unreachable!()
+    };
+    guarded.keys[0].code = "KeyM".into();
+    guarded.keys[0].modifiers = 2;
+    let guard = InputAdmission::from_validated_structured(
+        shortcut.intent.as_ref().unwrap(),
+        None,
+        false,
+        false,
+        "antigravity",
+        FencedInputGrants {
+            draft_guarded: DraftGuardedInput::Granted(
+                hmux_runtime_contract::DraftGuardExtensions {
+                    keys: true,
+                    over_draft: false,
+                },
+            ),
+            ..FencedInputGrants::default()
+        },
+    )
+    .unwrap();
+    let prompt = |body: &[u8], conversation: &str| {
+        let mut prompt = existing_prompt(body, conversation);
+        let Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(target)),
+            ..
+        })) = prompt.intent.as_mut()
+        else {
+            unreachable!()
+        };
+        target.expected_provider_id = "antigravity".into();
+        target.accepts_input_while_working = true;
+        prompt
+    };
+    let mut send = |host: &mut SessionHost, input: &InputIntent, admission| {
+        apply_recorded(
+            host,
+            &mut scanner,
+            PtyInput::Structured(input),
+            admission,
+            &mut writes,
+        )
+    };
+    let refused_key = InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft);
+    assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    for body in [b"one", b"two", b"end"] {
+        let message = prompt(body, "conversation-1");
+        assert_eq!(
+            send(&mut host, &message, admission(&message)),
+            InputTransactionOutcome::Written
+        );
+        assert_eq!(
+            send(&mut host, &shortcut, guard.clone()),
+            InputTransactionOutcome::Written
+        );
+    }
+    let refused = InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
+    let wrong = prompt(b"wrong", "other");
+    assert_eq!(send(&mut host, &wrong, admission(&wrong)), refused);
+    let guarded = prompt(b"unsafe", "conversation-1");
+    host.ingest_output(
+        &fence,
+        b"\x1b]7501;state=blocked:kind=question:app=antigravity\x07",
+    )
+    .unwrap();
+    assert_eq!(send(&mut host, &guarded, admission(&guarded)), refused);
+    assert_eq!(send(&mut host, &shortcut, guard.clone()), refused_key);
+    host.ingest_output(&fence, b"\x1b]7501;state=working:app=antigravity\x07")
+        .unwrap();
+    host.record_controller_draft_edit(
+        &fence,
+        hmux_host::terminal_replay::ControllerDraftEdit::inserted("draft"),
+        ProgramStatusRead::Settled,
+    )
+    .unwrap();
+    assert!(matches!(
+        send(&mut host, &guarded, admission(&guarded)),
+        InputTransactionOutcome::NotWritten(_)
+    ));
+    assert_eq!(send(&mut host, &shortcut, guard), refused_key);
+    assert_eq!(writes.len(), 6);
+    for pair in writes.chunks_exact(2) {
+        assert!(pair[0].ends_with(b"\r"));
+        assert_eq!(pair[1], b"\x1bm");
+    }
+}

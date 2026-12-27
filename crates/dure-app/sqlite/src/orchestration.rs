@@ -56,6 +56,9 @@ pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
 /// unread backlog (#2429).
 pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
+/// A Work prompt whose provider record must be checked before replay.
+pub const WORK_REBOUND_WAKE_REASON: &str = "work_rebound";
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrchestrationDispatchContextRequestV1 {
@@ -2136,8 +2139,9 @@ fn rebind_worker_session_state(
     state: &mut StoreState,
     target: &InteractionTarget,
     session_identity: SessionIdentityRef,
+    provider: &ProviderIdV1,
     rebound_at_ms: i64,
-) -> Result<Option<DeliveryReceiptId>, StoreError> {
+) -> Result<Vec<DeliveryReceiptId>, StoreError> {
     state.validate()?;
     let dispatch = state
         .dispatches
@@ -2175,8 +2179,29 @@ fn rebind_worker_session_state(
         }
     }
 
-    let mut reannounced = None;
+    let mut reannounced = Vec::new();
     if moved_session && endpoint.wake_capability.is_some() {
+        // The terminal loses these prompts on exit even after accepting
+        // their text. Reopen each original receipt, in cursor order, in
+        // this same move. The sender checks the conversation before any
+        // write. Leave ordinary inbox coalescing alone.
+        let mut work = BTreeSet::new();
+        if provider.as_str() == "antigravity" {
+            let ids: BTreeSet<_> = state
+                .interactions
+                .iter()
+                .filter(|item| wake_messages::owner_work_message(item))
+                .map(|item| &item.common().id)
+                .collect();
+            for event in &state.events {
+                if event.target == *target
+                    && let EventKind::InteractionOpened { interaction_id } = &event.kind
+                    && ids.contains(interaction_id)
+                {
+                    work.insert(event.cursor);
+                }
+            }
+        }
         let mut has_primary_wake = matched.iter().any(|&index| {
             let receipt = &state.deliveries[index].receipt;
             receipt.state == DeliveryState::Queued
@@ -2208,14 +2233,25 @@ fn rebind_worker_session_state(
                 continue;
             }
             let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
-            if !has_primary_wake {
+            if work.contains(&receipt.event_cursor) {
+                *wake = DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(
+                        WakeReasonCode::new(WORK_REBOUND_WAKE_REASON)
+                            .expect("static Work rebound wake reason is valid"),
+                    ),
+                    updated_at_ms,
+                };
+                reannounced.push(receipt.receipt_id.clone());
+            } else if !has_primary_wake {
                 *wake = DeliveryWakeReceipt {
                     state: DeliveryWakeState::QueuedUntilNextTurn,
                     effect_ref: None,
                     reason_code: Some(rebound_reason.clone()),
                     updated_at_ms,
                 };
-                reannounced = Some(receipt.receipt_id.clone());
+                reannounced.push(receipt.receipt_id.clone());
                 has_primary_wake = true;
             } else {
                 *wake = DeliveryWakeReceipt {
@@ -2351,13 +2387,14 @@ async fn move_dispatch_session(
             &mut snapshot.state,
             &source.target,
             session_identity(&request.target)?,
+            &request.target.provider_id,
             request.rebound_at_ms,
         )
         .map_err(|error| map_orchestration_store("rebind worker Session", error))?;
         persist_state(connection, &source.target.authority, &snapshot)
             .await
             .map_err(|error| map_orchestration_store("persist rebind state", error))?;
-        if let Some(receipt_id) = reannounced {
+        for receipt_id in reannounced {
             let key = authority_key(&source.target.authority)
                 .map_err(|error| map_orchestration_store("reopen rebound wake window", error))?;
             sqlx::query(

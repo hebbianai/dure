@@ -162,6 +162,14 @@ impl InputAdmission {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
                     scope: if guarded.over_draft {
                         DraftGuardScope::OverDraft
+                    } else if let [key] = guarded.keys.as_slice()
+                        && !key.repeat
+                        && guarded.utf8.is_empty()
+                        && !guarded.submit
+                        && dure_provider_hooks::program_status::queued_message_key(host_provider_id)
+                            == Some((key.key.as_str(), key.code.as_str(), key.modifiers))
+                    {
+                        DraftGuardScope::QueuedPrompt
                     } else {
                         DraftGuardScope::Whole
                     },
@@ -269,10 +277,23 @@ impl InputAdmission {
             Self::Ordinary => SubmitWrite::OrdinaryEnter,
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
-            Self::AgentPrompt(_)
-            | Self::DraftGuarded { .. }
-            | Self::AttentionResponse(_)
-            | Self::QuestionAnswers(_) => SubmitWrite::Admitted,
+            Self::AgentPrompt(prompt) => match &prompt.target {
+                hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation {
+                    expected_provider_id,
+                    accepts_input_while_working: true,
+                    ..
+                } if dure_provider_hooks::program_status::queued_message_key(
+                    expected_provider_id,
+                )
+                .is_some() =>
+                {
+                    SubmitWrite::Queueable
+                }
+                _ => SubmitWrite::Admitted,
+            },
+            Self::DraftGuarded { .. } | Self::AttentionResponse(_) | Self::QuestionAnswers(_) => {
+                SubmitWrite::Admitted
+            }
             #[cfg(unix)]
             Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
@@ -378,6 +399,10 @@ impl InputAdmission {
         paste_open: bool,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
+            Self::DraftGuarded {
+                scope: hmux_host::terminal_replay::DraftGuardScope::QueuedPrompt,
+                ..
+            } if paste_open => Some(OperationReceiptReason::UnsubmittedDraft),
             Self::DraftGuarded { scope, .. } => host
                 .input_reserved_within(fence, *scope)?
                 .then_some(OperationReceiptReason::UnsubmittedDraft),

@@ -1674,18 +1674,24 @@ fn deliver_agent_prompt(
         // does; the Host still refuses while a question, an approval, a
         // dialog or the person's unsent input is open.
         WorkflowPromptDeliveryIntentV1::AgentMessage {
+            work_message,
             provider_conversation_id,
             limit_resets_at_ms,
             held_messages,
         } => {
             let expected = expected_conversation(request, provider_conversation_id)?;
-            surface
+            let queue_key = dure_provider_hooks::program_status::queued_message_key(
+                request.session.provider_id.as_str(),
+            )
+            .filter(|_| *work_message);
+            let delivery = surface
                 .send_existing_agent_message_confirmed(
                     request.handoff.clone(),
                     &expected,
-                    dure_provider_adapter::native_provider_accepts_input_while_working(
-                        &request.session.provider_id,
-                    ),
+                    queue_key.is_some()
+                        || dure_provider_adapter::native_provider_accepts_input_while_working(
+                            &request.session.provider_id,
+                        ),
                     limit_resets_at_ms.and_then(|resets_at_ms| u64::try_from(resets_at_ms).ok()),
                     held_messages.as_ref().map(hmux_held_messages).as_ref(),
                     PROMPT_DELIVERY_TIMEOUT,
@@ -1699,7 +1705,19 @@ fn deliver_agent_prompt(
                         refused,
                         PROMPT_DELIVERY_TIMEOUT,
                     )
-                })
+                });
+            if let (Some(key), Ok(_)) = (queue_key, &delivery) {
+                // Alt+M asks agy to take its queued messages at the next
+                // step. A refused or unconfirmed key cannot undo the text.
+                let _ = TerminalSurfaceAttachment::send_local_working_key(
+                    &catalog,
+                    &fence,
+                    &expected,
+                    key,
+                    PROMPT_DELIVERY_TIMEOUT,
+                );
+            }
+            delivery
         }
     };
     let result = delivery

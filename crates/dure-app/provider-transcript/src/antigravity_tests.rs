@@ -310,3 +310,42 @@ fn antigravity_hidden_user_input_separates_turns_and_running_planner_is_not_fina
     assert_eq!(turn.inputs, [final_turn::InputOrigin::Provider]);
     assert_eq!(turn.response.as_deref(), Some("Internal done"));
 }
+
+#[test]
+fn work_needs_the_recorded_person_input_in_the_same_conversation() {
+    let brain = tempfile::tempdir().unwrap();
+    let read = || AntigravityWorkInputs::read(brain.path(), "conversation");
+    let bare = crate::InboxWake::for_message("0123456789ab");
+    let text = crate::InboxWake::with_person_messages(&bare, "Message 1 in dm:\nThe words\n");
+    let input = |message: &str| {
+        json!({
+            "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "content": format!("<USER_REQUEST>\n{message}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>context</ADDITIONAL_METADATA>")
+        })
+    };
+    write_log(brain.path(), "other", &[input(&text)]);
+    assert!(read().is_none());
+    let mut records = vec![json!({"type": "GENERIC", "content": text})];
+    for (field, other) in [
+        ("source", "SYSTEM"),
+        ("type", "PLANNER_RESPONSE"),
+        ("status", "CANCELED"),
+    ] {
+        let mut step = input(&text);
+        step[field] = json!(other);
+        records.push(step);
+    }
+    let path = write_log(brain.path(), "conversation", &records[..3]);
+    assert_eq!(read().unwrap().recorded(&text), Some(false));
+    records.extend([
+        input(&bare),
+        input(&text.replace("The words", "Other words")),
+    ]);
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded(&text), None);
+    fs::write(&path, format!("{}\n{{", input("unrelated"))).unwrap();
+    assert_eq!(read().unwrap().recorded(&text), None);
+    records.push(input(&text));
+    write_log(brain.path(), "conversation", &records);
+    assert_eq!(read().unwrap().recorded(&text), Some(true));
+}

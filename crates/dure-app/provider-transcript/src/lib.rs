@@ -37,7 +37,7 @@ pub use accounts::{
     MAX_ACCOUNT_PROFILES, MAX_ACCOUNT_ROOT_ENTRIES, account_profile_directories,
     newest_conversation_file, read_newest,
 };
-pub use antigravity::{antigravity_turn, find_antigravity_conversation};
+pub use antigravity::{AntigravityWorkInputs, antigravity_turn, find_antigravity_conversation};
 pub use backend_page::{BackendActivityPage, ConversationRecord, Prepended};
 pub use claude_local_command::CLAUDE_OUTPUT_TAGS;
 use claude_local_command::{ClaudeLocalCommand, claude_cut_command, claude_local_command};

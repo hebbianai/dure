@@ -155,7 +155,7 @@ impl TerminalReplay {
         write: Option<SubmitWrite>,
         now: Instant,
     ) {
-        let answers_dialog = submitted != SubmittedInput::Prompt
+        let answers_dialog = submitted < SubmittedInput::QueuedPrompt
             && self.program_reports_blocked()
             && self.provider_reports_ordered_events();
         if self

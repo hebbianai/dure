@@ -107,6 +107,73 @@ pub fn find_antigravity_conversation(brain: &Path, conversation_id: &str) -> Opt
     path.is_file().then_some(path)
 }
 
+/// Explicit, completed inputs in one conversation. A tail can prove a
+/// match. Only a complete, readable record can prove a message was lost.
+#[derive(Default)]
+pub struct AntigravityWorkInputs {
+    recorded: std::collections::BTreeSet<String>,
+    complete: bool,
+}
+
+impl AntigravityWorkInputs {
+    #[must_use]
+    pub fn read(brain: &Path, conversation_id: &str) -> Option<Self> {
+        use crate::MAX_TRANSCRIPT_PAGE_SOURCE_BYTES as LIMIT;
+        let path = find_antigravity_conversation(brain, conversation_id)?;
+        let mut file = crate::transcript_file::TranscriptFile::open(&path).ok()?;
+        let (start, bytes) = file.tail(None, 0, LIMIT, LIMIT + 1).ok()??.whole_records();
+        let mut inputs = Self {
+            complete: start == 0 && !bytes.is_empty(),
+            ..Self::default()
+        };
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let Ok(step) = serde_json::from_slice::<Value>(line) else {
+                inputs.complete = false;
+                continue;
+            };
+            if !line.ends_with(b"\n") || !step["type"].is_string() {
+                inputs.complete = false;
+                continue;
+            }
+            if step["type"] != "USER_INPUT" || antigravity_hidden_input(&step) {
+                continue;
+            }
+            if step["source"] != "USER_EXPLICIT" || step["status"] != "DONE" {
+                inputs.complete = false;
+                continue;
+            }
+            let Some(raw) = step["content"].as_str() else {
+                inputs.complete = false;
+                continue;
+            };
+            let text = unwrap_user_request(raw);
+            if crate::InboxWake::read(text).is_some_and(|wake| wake.messages == 1) {
+                inputs.recorded.insert(text.to_owned());
+            }
+        }
+        Some(inputs)
+    }
+
+    /// Compare the entire verified handoff, including the person's words.
+    /// An echoed reference or the generic inbox instruction proves nothing.
+    #[must_use]
+    pub fn recorded(&self, handoff: &str) -> Option<bool> {
+        if self.recorded.contains(handoff) {
+            return Some(true);
+        }
+        // A changed preview or attachment path is ambiguous on resume.
+        let wake = crate::InboxWake::read(handoff)?;
+        if !self.complete
+            || self.recorded.iter().any(|other| {
+                crate::InboxWake::read(other).is_some_and(|found| found.reference == wake.reference)
+            })
+        {
+            return None;
+        }
+        Some(false)
+    }
+}
+
 #[cfg(test)]
 #[path = "antigravity_tests.rs"]
 mod tests;

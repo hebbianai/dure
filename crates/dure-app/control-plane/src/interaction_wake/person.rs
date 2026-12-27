@@ -17,7 +17,7 @@ pub(super) async fn include(
     handoff: String,
     reference: &str,
     through: Option<u64>,
-) -> Result<String, BackendDispatchError> {
+) -> Result<(String, bool), BackendDispatchError> {
     let messages = match through {
         Some(through) => {
             state
@@ -29,10 +29,11 @@ pub(super) async fn include(
     }
     .map_err(orchestration_store_error)?;
     if !messages.iter().any(|message| origin(message).is_some()) {
-        return Ok(handoff);
+        return Ok((handoff, false));
     }
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let mut preview = String::new();
+    let mut work_message = false;
     let mut seen = std::collections::BTreeSet::new();
     'previews: for message in &messages {
         let Some(origin) = origin(message) else {
@@ -98,14 +99,17 @@ pub(super) async fn include(
                 preview.push_str("[More messages are in the inbox.]\n");
                 break 'previews;
             }
+            work_message |= dure_app_sqlite::owner_work_message(&message.interaction);
             preview.push_str(&part);
         }
     }
-    Ok(if preview.is_empty() {
-        handoff
-    } else {
-        InboxWake::with_person_messages(&handoff, &preview)
-    })
+    if !preview.is_empty() {
+        return Ok((
+            InboxWake::with_person_messages(&handoff, &preview),
+            work_message,
+        ));
+    }
+    Ok((handoff, false))
 }
 
 fn origin(message: &WokenInteractionV1) -> Option<&agent_orchestration::domain::ChannelOrigin> {
