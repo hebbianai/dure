@@ -37,15 +37,15 @@ jobs:
   source:
     if: github.repository == 'hebbianai/dure' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: read
     outputs:
       tag: ${{ steps.admission.outputs.tag }}
       source_sha: ${{ steps.admission.outputs.sourceSha }}
-      # The newest published release; the next version follows it even while
-      # main's version lines are still behind it (#1598).
+      # The newest version a release run reserved, published or not; the next
+      # version follows it even while main's version lines are behind it (#1598).
       published_version: ${{ steps.admission.outputs.published }}
       source_ref: ${{ steps.admission.outputs.sourceRef }}
       # Only a release of main itself, whose source is a first-parent commit of

@@ -96,9 +96,9 @@ export function releaseAdmission({
   source,
   head,
   current,
-  // The newest published release, or null. Its version lines reach main only
-  // when its bookkeeping lands through the merge queue, so the next version
-  // follows it even while main is still behind it (#1598).
+  // The newest version a release run reserved, published or not, or null. Its
+  // version lines reach main only when its bookkeeping lands through the merge
+  // queue, so the next version follows it even while main is still behind it (#1598).
   published = null,
   bumpKind,
   verification,
@@ -192,7 +192,7 @@ export function releaseSelectionRecord(selected, tag, runId) {
 }
 
 /** The admission of this release run, read from its workflow environment.
- * `published` is the newest published release it may follow, or null. */
+ * `published` is the newest version a release run reserved, or null. */
 export function environmentReleaseAdmission(environment, source, current, published) {
   return releaseAdmission({
     repository: environment.GITHUB_REPOSITORY,
