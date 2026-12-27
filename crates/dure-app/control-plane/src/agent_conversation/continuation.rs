@@ -63,15 +63,36 @@ enum Owed {
 /// would otherwise leave the input `queued` until some unrelated event.
 #[derive(Default)]
 struct Wakes {
-    at_ms: BTreeMap<Owed, i64>,
+    at_ms: BTreeMap<Owed, Wake>,
     /// The current run of failures of each retried step, and its reason.
     failures: BTreeMap<Owed, (u32, &'static str)>,
 }
 
+/// A recovery has a wall-clock target. A provider delay must also expire
+/// after the requested interval on the same monotonic clock as its timer.
+struct Wake {
+    at_ms: i64,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl Wake {
+    fn remaining(&self, now_ms: i64) -> Duration {
+        let wall = Duration::from_millis(self.at_ms.saturating_sub(now_ms).max(0) as u64);
+        self.deadline.map_or(wall, |t| {
+            let remaining = t.saturating_duration_since(tokio::time::Instant::now());
+            wall.min(Duration::from_millis(
+                remaining.as_nanos().div_ceil(1_000_000) as u64,
+            ))
+        })
+    }
+}
+
 impl Wakes {
-    fn hold(&mut self, owed: Owed, at_ms: i64) {
+    fn hold(&mut self, owed: Owed, at_ms: i64, now_ms: i64) {
         self.failures.remove(&owed);
-        self.at_ms.insert(owed, at_ms);
+        let delay = Duration::from_millis(at_ms.saturating_sub(now_ms).max(0) as u64);
+        let deadline = tokio::time::Instant::now().checked_add(delay);
+        self.at_ms.insert(owed, Wake { at_ms, deadline });
     }
 
     fn settle(&mut self, owed: &Owed) {
@@ -93,7 +114,10 @@ impl Wakes {
         let failures = failures.saturating_add(1);
         self.at_ms.insert(
             owed.clone(),
-            now_ms.saturating_add(retry_delay_ms(failures)),
+            Wake {
+                at_ms: now_ms.saturating_add(retry_delay_ms(failures)),
+                deadline: None,
+            },
         );
         self.failures.insert(owed, (failures, code));
     }
@@ -109,10 +133,12 @@ impl Wakes {
     /// How long until the earliest wake, capped so a far reset re-reads the
     /// clock: a computer that slept past it continues soon after waking.
     fn until_next(&self, now_ms: i64) -> Option<Duration> {
-        const MAX_SLEEP_MS: i64 = 60 * 1000;
-        let earliest = *self.at_ms.values().min()?;
-        let delay = earliest.saturating_sub(now_ms).clamp(0, MAX_SLEEP_MS);
-        Some(Duration::from_millis(delay.unsigned_abs()))
+        let earliest = self
+            .at_ms
+            .values()
+            .map(|wake| wake.remaining(now_ms))
+            .min()?;
+        Some(earliest.min(Duration::from_secs(60)))
     }
 
     /// Removes and returns the steps due now. A failure run is kept until the
@@ -121,7 +147,7 @@ impl Wakes {
         let due: Vec<_> = self
             .at_ms
             .iter()
-            .filter(|(_, at)| **at <= now_ms)
+            .filter(|(_, wake)| wake.remaining(now_ms).is_zero())
             .map(|(owed, _)| owed.clone())
             .collect();
         for owed in &due {
@@ -246,7 +272,33 @@ pub(crate) async fn advance(
         .map_err(|_| Stalled::owed("agent_queue_store_failed"))?
     {
         return match state.agent_conversations.start_queued_turn(&binding).await {
+            Ok(None) => {
+                let delay = state
+                    .agent_conversation_runtimes
+                    .resolve(&binding)
+                    .ok()
+                    .and_then(|p| p.admission(None).and_then(super::Admission::delay));
+                match delay {
+                    Some(delay) => {
+                        let at = clock()
+                            .map_err(Stalled::owed)?
+                            .saturating_add(delay.as_millis() as i64 + 1);
+                        Ok(Some(wake_at_ms.map_or(at, |wake| wake.min(at))))
+                    }
+                    None => Ok(wake_at_ms),
+                }
+            }
             Ok(_) => Ok(wake_at_ms),
+            // A close fences this exact runtime before it stops its client.
+            // Unlike a missing store record this cannot be fixed by retrying.
+            Err(AgentConversationApiErrorV1::NotFound)
+                if matches!(
+                    state.agent_conversation_runtimes.resolve(&binding),
+                    Err(AgentConversationApiErrorV1::NotFound)
+                ) =>
+            {
+                Ok(wake_at_ms)
+            }
             // No provider takes the input and no effect was claimed. Runtime
             // recovery relaunches the conversation, or wakes it from
             // hibernation. Its completion, or the
@@ -424,7 +476,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                 let Some((agent_id, revision)) = running.remove(&id) else { continue; };
                 let owed = Owed::Agent(agent_id.clone());
                 match outcome {
-                    Ok(Some(at)) => wakes.hold(owed, at),
+                    Ok(Some(at)) => wakes.hold(owed, at, clock()?),
                     Ok(None) => wakes.settle(&owed),
                     Err(stalled) => {
                         let goal_recorded = match revision {
@@ -540,7 +592,7 @@ mod tests {
         wakes.failed(agent.clone(), "agent_queue_store_failed", 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(2)));
         // A recovery hold replaces the retry and ends the run.
-        wakes.hold(agent.clone(), 10_000);
+        wakes.hold(agent.clone(), 10_000, 1_000);
         assert_eq!(wakes.until_next(1_000), Some(Duration::from_secs(9)));
         wakes.settle(&agent);
         wakes.failed(agent.clone(), "agent_queue_store_failed", 1_000);
