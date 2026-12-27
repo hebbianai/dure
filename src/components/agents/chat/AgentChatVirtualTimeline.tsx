@@ -232,7 +232,12 @@ export function AgentChatVirtualTimeline({
 					}
 					callback(deviation.scrolled(offset, scrolling), scrolling);
 					// The settle report only repeats the last scroll.
-					if (scrolling) endFollow.scrolled(offset, instance.isAtEnd());
+					if (!scrolling) return;
+					const atEnd = instance.isAtEnd();
+					endFollow.scrolled(offset, atEnd);
+					// WebKit may report our own write after more rows have
+					// measured. Only correct it if the reader still follows.
+					if (!atEnd && endFollow.following) instance.scrollToEnd();
 				},
 			);
 			return () => {
@@ -320,7 +325,7 @@ export function AgentChatVirtualTimeline({
 			END_THRESHOLD_PX;
 		// A hidden view reports zero for every dimension. It cannot tell
 		// us the latest message is visible or clear the jump button.
-		if (scroller.clientHeight > 0 && showsEnd !== atEnd) setAtEnd(showsEnd);
+		if (scroller.offsetHeight && showsEnd !== atEnd) setAtEnd(showsEnd);
 		// Kept only for who asked: a list nobody adds rows before renders no
 		// more for it. A hidden pane reports no height and no offset: it is
 		// nowhere.
