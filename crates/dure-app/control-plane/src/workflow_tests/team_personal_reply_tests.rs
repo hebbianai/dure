@@ -2437,3 +2437,28 @@ async fn quiet_interim_progress_updates_in_place_survives_follow_up_and_reconnec
         "Fixed both the retry storm and the missing backoff cap."
     );
 }
+
+#[tokio::test]
+async fn antigravity_work_burst_keeps_each_persons_words_in_order_until_recorded() {
+    let mentioned = mentioned_with_provider("antigravity").await;
+    let conversation = direct(&mentioned).await;
+    let turns = Turns::new(counted(1, true));
+    let mut route = Route::default();
+    let words = ["first request", "second request", "third request"];
+    for (index, body) in words.iter().enumerate() {
+        post(
+            &mentioned,
+            &conversation,
+            None,
+            &format!("burst-{index}"),
+            body,
+        )
+        .await;
+        assert!(mentioned.pass(&mut route, &turns).await.moved);
+    }
+    let requests = mentioned.wakes.requests();
+    assert_eq!(requests.len(), 3);
+    for (request, body) in requests.iter().zip(words) {
+        assert!(request.handoff.contains(&format!("> {body}\n")));
+    }
+}
