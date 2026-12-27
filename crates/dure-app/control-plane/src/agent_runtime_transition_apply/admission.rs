@@ -316,7 +316,7 @@ pub(super) async fn load_or_admit_with_activation(
                     &transition,
                     operation_id,
                     idempotency_key,
-                    at_rest.mark(),
+                    at_rest,
                 )
                 .await;
             }
@@ -437,11 +437,26 @@ pub(super) async fn load_or_admit_with_activation(
             || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
-        let unchanged = source.interaction_profile == body.target_interaction_profile
-            && (body.target_execution_profile.is_none()
-                || source.execution_profile == target_execution_profile)
+        let same_selection = source.interaction_profile == body.target_interaction_profile
             && !launch_selection_changed;
-        if !source_already_stopped && !activation.defers_target() && unchanged {
+        let unchanged = same_selection
+            && (body.target_execution_profile.is_none()
+                || source.execution_profile == target_execution_profile);
+        // A login whose generation nobody claimed yet is named again by
+        // every request for its Agent, to claim it. In a request that asks
+        // to wait that is no choice of its person: alone, it is a request
+        // for what the Agent runs on already, which restarts nothing and
+        // removes the change it replaces. That is how the last part of a
+        // waiting change is taken out (#3902).
+        let claims_its_own_login = at_rest.asked_to_wait()
+            && source
+                .execution_profile
+                .unclaimed_reference_id()
+                .is_some_and(|own| target_execution_profile.reference_id() == Some(own));
+        if !source_already_stopped
+            && !activation.defers_target()
+            && (unchanged || (same_selection && claims_its_own_login))
+        {
             return Ok(AdmissionOutcome::AlreadySelected {
                 source: Box::new((source, source_authority)),
                 retain: None,
@@ -915,7 +930,7 @@ pub(super) async fn load_or_admit_with_activation(
             &target_execution_profile,
             &target_conversation,
             source_already_stopped,
-            body.share_conversations,
+            at_rest.shares_conversations(body),
         )
         .await?;
         // As a move's apply does (#2902): the launch also prepares the

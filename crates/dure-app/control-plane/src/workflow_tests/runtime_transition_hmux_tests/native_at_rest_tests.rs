@@ -1130,6 +1130,164 @@ async fn a_persons_account_choice_goes_before_recovery() {
     stop(&state, &agent_id, "recovery-close").await;
 }
 
+/// After a resume a runtime's login is known by its account alone, and
+/// every request for its Agent names that account again, to claim the
+/// login. Nothing waits for that: the change keeps what its person chose,
+/// and the request without it removes the change.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn naming_the_login_an_agent_runs_on_keeps_only_what_its_person_chose() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted("at-rest-own-login", Adopted::ByItsIdAlone).await;
+    works(&hmux, &source);
+    let original = hmux.session(&source);
+    let mut wanted = change(&agent_id, Some(model(MODEL)));
+    wanted.target_execution_profile = Some(accounts[0].execution_profile());
+    let waits = ask(&state, "own-login-kept", &wanted, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"model": {"id": MODEL}}),
+        "{waits}"
+    );
+
+    // The model is taken out again: the request names the login alone,
+    // which leaves nothing to wait for and restarts nothing.
+    let mut nothing = change(&agent_id, None);
+    nothing.target_execution_profile = Some(accounts[0].execution_profile());
+    let removed = ask(
+        &state,
+        "own-login-removed",
+        &nothing,
+        json!({"replaces": waits["atRest"]["changeId"]}),
+    )
+    .await
+    .unwrap();
+    assert!(removed.get("atRest").is_none(), "{removed}");
+    assert_eq!(removed["receipt"]["selectionRevision"], 1, "{removed}");
+    assert_eq!(held(&state, &agent_id).await, None);
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(hmux.requests().len(), 1);
+
+    // What was chosen applies at rest, on the login the Agent runs on. The
+    // request that applies it claims that login, as a person's would.
+    ask(&state, "own-login-again", &wanted, json!({}))
+        .await
+        .unwrap();
+    rests(&hmux, &source);
+    assert_eq!(look(&state, &agent_id).await, Tried::Applied);
+    let current = selection(&state, &agent_id).await;
+    assert_eq!(current.revision, 2);
+    assert_eq!(current.execution_profile, accounts[0].execution_profile());
+    assert_eq!(current.model, model(MODEL).model);
+    assert_eq!(held(&state, &agent_id).await, None);
+    assert_eq!(hmux.requests().len(), 2);
+    stop(&state, &agent_id, "own-login-close").await;
+}
+
+/// An Agent adopted by its login's ID alone goes back too (#3902). The way
+/// back names that login with the generation it has now, as the request
+/// that applied the change did: no successor starts on a login nobody
+/// claimed.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_target_that_does_not_start_sends_an_agent_on_an_unclaimed_login_back() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted("at-rest-back-unclaimed", Adopted::ByItsIdAlone).await;
+    works(&hmux, &source);
+    let original = hmux.session(&source);
+    let mut wanted = change(&agent_id, Some(model(MODEL)));
+    wanted.target_execution_profile = Some(accounts[0].execution_profile());
+    ask(&state, "unclaimed-back-kept", &wanted, json!({}))
+        .await
+        .unwrap();
+
+    rests(&hmux, &source);
+    hmux.refuse_next_launch("qa_target_rejected");
+    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    RealHmux::assert_exited(&original).await;
+    let current = projection(&state, &agent_id).await;
+    assert_eq!(current["state"], "stable", "{current}");
+    assert!(current["atRest"]["cause"].is_string(), "{current}");
+    let back = selection(&state, &agent_id).await;
+    assert_eq!(back.execution_profile, accounts[0].execution_profile());
+    assert_eq!((back.model, back.effort), (None, None));
+    // The ended change is not tried again.
+    assert_eq!(look(&state, &agent_id).await, Tried::Nothing);
+    stop(&state, &agent_id, "unclaimed-back-close").await;
+}
+
+/// A change that chose no account runs on the login its Agent has. For an
+/// Agent known by that login's ID alone the account must still be registered
+/// to start again (#3902): once its person forgot it the change can never
+/// apply, so it ends at the Agent's rest with that cause instead of waiting
+/// out its day. Nothing is stopped for it.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-at-rest"]
+async fn a_change_on_a_login_its_person_forgot_ends_with_that_cause() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted("at-rest-forgotten-login", Adopted::ByItsIdAlone).await;
+    works(&hmux, &source);
+    let original = hmux.session(&source);
+    let waits = ask(
+        &state,
+        "forgotten-login-kept",
+        &change(&agent_id, Some(model(MODEL))),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        waits["atRest"]["choice"],
+        json!({"model": {"id": MODEL}}),
+        "{waits}"
+    );
+    let forgotten = state
+        .credential_profiles
+        .forget(
+            crate::provider_credential_profile::ForgetProviderCredentialProfileBodyV1 {
+                schema_version: dure_app::PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: accounts[0].profile.provider_id.as_str().into(),
+                reference_id: accounts[0].profile.reference_id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(forgotten.registered);
+
+    rests(&hmux, &source);
+    assert_eq!(look(&state, &agent_id).await, Tried::Ended);
+    let current = projection(&state, &agent_id).await;
+    assert_eq!(
+        current["atRest"]["cause"], "provider_credential_profile_unavailable",
+        "{current}"
+    );
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(hmux.requests().len(), 1);
+    // The ended change is not tried again.
+    assert_eq!(look(&state, &agent_id).await, Tried::Nothing);
+    stop(&state, &agent_id, "forgotten-login-close").await;
+}
+
 /// The identity of the first try of the change `attempt` asked for.
 fn held_try(attempt: &str) -> (OperationIdV1, String) {
     dure_app::agent_runtime_transition_identity(&format!(
