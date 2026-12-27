@@ -142,12 +142,11 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** Which account a new agent got when the person picked none, and why. */
-function launchText({ reason, name = "", leftPercent, resetsAtMs }: LaunchNotice, nowMs: number): string {
-	if (reason !== "first" || leftPercent === undefined) return t("talk.account.chosen", { name });
-	const vars = { name, left: leftPercent };
-	return resetsAtMs === undefined
-		? t("talk.account.left", vars)
-		: t("talk.account.week", { ...vars, time: timeUntilIn(currentLanguage(), resetsAtMs, nowMs) });
+function launchLine({ reason, name = "", leftPercent: left, resetsAtMs }: LaunchNotice, nowMs: number): TextPart[] {
+	if (reason !== "first" || left === undefined) return partsAround("talk.account.chosen", "name", name);
+	if (resetsAtMs === undefined) return partsAround("talk.account.left", "name", name, { left });
+	const time = timeUntilIn(currentLanguage(), resetsAtMs, nowMs);
+	return partsAround("talk.account.week", "name", name, { left, time });
 }
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -362,7 +361,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			);
 		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
 		if (options.launch?.seq === message.seq && message.deletedAtMs === undefined)
-			lines.push([{ text: launchText(options.launch.notice, now()) }]);
+			lines.push(launchLine(options.launch.notice, now()));
 		const waiting = !!agent && !closed && !others.has(message.author) && message.deletedAtMs === undefined &&
 			!!message.notDelivered?.some((hold) => hold.agent === agent.principal && hold.reason === DELIVERY_WAITING);
 		return { lines, waiting };

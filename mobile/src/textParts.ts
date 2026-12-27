@@ -19,9 +19,9 @@ export interface TextPart {
  * language's own. Never in the text a person sees or copies. */
 const SLOT = "\u0000";
 
-/** The message `key` with `name` in its `slot`. */
-export function partsAround(key: string, slot: string, name: string): TextPart[] {
-	const [before, after = ""] = t(key, { [slot]: SLOT }).split(SLOT);
+/** The message `key` with `name` in its `slot`, and `vars` in its others. */
+export function partsAround(key: string, slot: string, name: string, vars: Record<string, string | number> = {}): TextPart[] {
+	const [before, after = ""] = t(key, { ...vars, [slot]: SLOT }).split(SLOT);
 	const lead = /\S*$/.exec(before)?.[0] ?? "";
 	const tail = /^\S*/.exec(after)?.[0] ?? "";
 	const parts: TextPart[] = [
