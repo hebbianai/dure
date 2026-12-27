@@ -2441,10 +2441,10 @@ describe("public CI change planning", () => {
       });
       // The Windows compile check takes no Mac: a change to the desktop's code
       // runs it on the pull request, where the desktop checks wait for the queue.
-      expect(plan(["src-tauri/src/windows.rs"])).toMatchObject({
+      expect(plan(["src-tauri/src/windows_notifications.rs"])).toMatchObject({
         runDesktopChecks: false, runWindowsChecks: true, macosInQueue: true,
       });
-      expect(plan(["src-tauri/src/windows.rs"], { eventName: "merge_group" })).toMatchObject({
+      expect(plan(["src-tauri/src/windows_notifications.rs"], { eventName: "merge_group" })).toMatchObject({
         runDesktopChecks: true, runWindowsChecks: true,
       });
       expect(plan(["src/app.ts"]).runWindowsChecks).toBe(false);
@@ -2553,7 +2553,7 @@ describe("public CI change planning", () => {
     const leftOut = [...Object.keys(RUST_JOB_SCOPES), "runMacosTurn", "macosInQueue", "runLinuxLints"];
     const rust = [
       "src-tauri/src/lib.rs",
-      "src-tauri/src/windows.rs",
+      "src-tauri/src/windows_notifications.rs",
       "hmux/crates/hmux-host/src/lib.rs",
       "crates/dure-app/control-plane/src/lib.rs",
       "crates/dure-hub-protocol/src/lib.rs",
