@@ -81,7 +81,13 @@ function readEnvelope(
 	const read = parseAgentTimelineReadV1(result.read, request);
 	if (read?.type === "page") {
 		if (record(result.place)?.kind === "cloud") read.page.place = { kind: "cloud" };
-		if (result.stops === false) read.page.stops = false;
+		// Backends through 0.3.78 say the place but not `stops`. The Claude
+		// clause goes once none of them is supported.
+		if (
+			result.stops === false ||
+			(read.page.place && read.page.binding.providerId === "claude")
+		)
+			read.page.stops = false;
 	}
 	return read;
 }

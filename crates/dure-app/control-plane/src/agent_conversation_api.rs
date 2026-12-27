@@ -1253,16 +1253,15 @@ where
         ) {
             // No provider is there to ask. The Stop is the person's word for
             // the turn all the same (#3633), where it can happen at all.
-            let binding = self
-                .service
-                .binding(&request.interaction_session_id)
-                .await?;
-            if let Some(binding) = binding
-                && self.stops(
-                    &binding,
-                    self.service.runs_in_cloud(&binding.agent_id).await?,
-                )
-            {
+            // A store that can't say keeps it.
+            let stops = match self.service.binding(&request.interaction_session_id).await {
+                Ok(Some(binding)) => {
+                    let in_cloud = self.service.runs_in_cloud(&binding.agent_id).await;
+                    self.stops(&binding, in_cloud.unwrap_or(false))
+                }
+                _ => true,
+            };
+            if stops {
                 self.service.keep_stop_asked(&request).await;
             }
         }
