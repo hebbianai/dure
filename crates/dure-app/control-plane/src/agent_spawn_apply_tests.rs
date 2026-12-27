@@ -904,7 +904,8 @@ async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login
     );
 }
 
-async fn apply_chat(
+/// A succeeded chat Run of `intent`, started at `at`.
+pub(crate) async fn apply_chat(
     store: &SqliteDomainStore,
     intent: AgentSpawnPreviewIntentV1,
     at: i64,

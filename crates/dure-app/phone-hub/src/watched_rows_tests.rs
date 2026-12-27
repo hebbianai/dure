@@ -1491,6 +1491,7 @@ fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
         attention: attention.into(),
         attention_id: (attention != "none").then(|| "request-1".into()),
         turn_completed_sequence: "0".into(),
+        cloud_turn_unconfirmed: false,
     }
 }
 
@@ -1664,6 +1665,117 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     exited.lifecycle = hmux_session_protocol::AgentRuntimeLifecycle::Exited;
     rows.rows.chat_read("chat-a", &exited, Some(T0 + 6_000));
     assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
+}
+
+/// A chat agent its usage limit stopped says when that limit resets, only
+/// beside the failure (#4588): not once it goes on, nor what an earlier
+/// screen said. One that rests after it says so with no reading of it.
+#[test]
+fn a_chat_agents_row_says_when_the_limit_that_stopped_it_resets() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    let resets = |at| Recovery {
+        limit_resets_at_ms: [("chat-a".to_owned(), at)].into(),
+        ..Recovery::default()
+    };
+    let says = |state: &str, at| Some((state.to_owned(), at));
+    let served = |presentation: Option<SessionPresentation>, recovery: &Recovery| {
+        let mut listed = vec![chat_session("chat-a")];
+        listed[0].presentation = presentation;
+        let screen = rows.layout.get_with_screen().1;
+        rows.rows
+            .serve_chats(&mut listed, &screen, true, recovery, None);
+        let shown = listed.remove(0).presentation?;
+        Some((shown.display_state?, shown.limit_resets_at_ms))
+    };
+    let kept = || SessionPresentation {
+        limit_resets_at_ms: Some(1),
+        ..SessionPresentation::default()
+    };
+    let reads = |activity, attention| {
+        rows.rows
+            .chat_read("chat-a", &chat_activity(activity, attention), Some(T0));
+    };
+
+    reads("waiting", "error");
+    assert_eq!(served(None, &resets(T0)), says("error", Some(T0)));
+    assert_eq!(
+        served(Some(kept()), &Recovery::default()),
+        says("error", None)
+    );
+    reads("working", "none");
+    assert_eq!(served(Some(kept()), &resets(T0)), says("working", None));
+
+    rows.rows.chat_left("chat-a");
+    let rests = |state: &str| {
+        Some(SessionPresentation {
+            display_state: Some(state.into()),
+            resting_since_ms: Some(T0),
+            ..kept()
+        })
+    };
+    assert_eq!(served(rests("error"), &resets(T0)), says("error", Some(T0)));
+    assert_eq!(served(rests("exited"), &resets(T0)), says("exited", None));
+    rows.layout.publish(seating(&["chat-a"]));
+    assert_eq!(
+        served(rests("error"), &resets(T0)),
+        says("error", Some(1)),
+        "a row the screen holds is the screen's"
+    );
+}
+
+/// The backend's word on an unconfirmed cloud turn stands beside what the
+/// screen shows of a row, which it doesn't change, until the turn is settled
+/// (#4607). An agent of another backend is not this one's to speak of.
+#[test]
+fn a_row_says_that_its_cloud_turn_is_unconfirmed_until_it_is_settled() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.layout.publish(seating(&["held"]));
+    let ended = |unconfirmed| row_state::ChatActivity {
+        lifecycle: AgentRuntimeLifecycle::Exited,
+        cloud_turn_unconfirmed: unconfirmed,
+        ..chat_activity("waiting", "none")
+    };
+    let screen = SessionPresentation {
+        display_state: Some("exited".into()),
+        activity_at: Some(T0),
+        ..SessionPresentation::default()
+    };
+    let told = SessionPresentation {
+        cloud_turn_unconfirmed: Some(true),
+        ..screen.clone()
+    };
+    let shows = |agent: &str, states, runs_on: Option<&str>| {
+        let mut listed = vec![chat_session(agent)];
+        listed[0].runs_on = runs_on.map(str::to_owned);
+        listed[0].presentation = Some(screen.clone());
+        let (_, held) = rows.layout.get_with_screen();
+        let recovery = Recovery::default();
+        rows.rows
+            .serve_chats(&mut listed, &held, states, &recovery, None);
+        listed.remove(0).presentation.unwrap()
+    };
+    for agent in ["held", "unheld"] {
+        rows.rows.chat_read(agent, &ended(true), Some(T0));
+        assert_eq!(shows(agent, true, None), told, "{agent}");
+        assert_eq!(shows(agent, false, None), screen, "no states");
+        assert_eq!(shows(agent, true, Some("build")), screen, "elsewhere");
+        rows.rows.chat_read(agent, &ended(false), Some(T0));
+        assert_eq!(shows(agent, true, None), screen, "settled");
+    }
+
+    let unconfirmed = || rows.rows.chat_read("held", &ended(true), Some(T0));
+    unconfirmed();
+    rows.rows.chat_left("held");
+    assert_eq!(shows("held", true, None), screen, "it left");
+    unconfirmed();
+    rows.rows.chat_listed(&BTreeSet::from(["other".to_owned()]));
+    assert_eq!(shows("held", true, None), screen, "no longer listed");
+    unconfirmed();
+    rows.rows.chat_leaves(Writer::Rows);
+    rows.rows.chat_joins(Writer::Rows);
+    assert_eq!(shows("held", true, None), screen, "the feed ended");
 }
 
 /// A chat row is served only while a feed writes it, in a build with

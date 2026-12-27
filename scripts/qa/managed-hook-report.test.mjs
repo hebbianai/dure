@@ -78,7 +78,7 @@ test("an incomplete Host fence cannot report", async () => {
   assert.equal(managedFence({ ...environment, HMUX_TERMINAL_EPOCH: "" }), undefined);
 });
 
-test("working and background-work reports hold a lease", async () => {
+test("working and background-work reports hold a lease and match hmux-runtime-contract schemaVersion", async () => {
   const { managedFence, managedStateReport } = await import(reporter);
   const fence = managedFence(environment);
   assert.deepEqual(managedStateReport(fence, { request_id: "1", activity: "working" }), {
@@ -86,13 +86,67 @@ test("working and background-work reports hold a lease", async () => {
     report: { request_id: "1", identity_only: false, activity: "working", working_ttl_ms: "86400000" },
   });
   assert.deepEqual(
-    managedStateReport(fence, { request_id: "1b", activity: "waiting", background_work: true }).report,
-    { request_id: "1b", identity_only: false, activity: "waiting", background_work: true, working_ttl_ms: "86400000" },
+    managedStateReport(fence, { request_id: "1b", activity: "waiting", background_work: true }),
+    {
+      schema: "hmux-managed-agent-state-report-v1", schemaVersion: 3, expectedFence: fence,
+      report: { request_id: "1b", identity_only: false, activity: "waiting", background_work: true, working_ttl_ms: "86400000" },
+    },
   );
-  assert.deepEqual(managedStateReport(fence, { request_id: "2", activity: "waiting" }).report,
-    { request_id: "2", identity_only: false, activity: "waiting" });
-  assert.deepEqual(managedStateReport(fence, { request_id: "3", identity_only: true }).report,
-    { request_id: "3", identity_only: true });
+  const causality = { source_epoch: "epoch-1", source_sequence: "1" };
+  assert.equal(
+    managedStateReport(fence, { request_id: "1c", activity: "working", causality }).schemaVersion,
+    2,
+  );
+  assert.equal(
+    managedStateReport(fence, { request_id: "1d", activity: "waiting", background_work: true, causality }).schemaVersion,
+    3,
+  );
+  assert.deepEqual(managedStateReport(fence, { request_id: "2", activity: "waiting" }), {
+    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+    report: { request_id: "2", identity_only: false, activity: "waiting" },
+  });
+  assert.deepEqual(managedStateReport(fence, { request_id: "3", identity_only: true }), {
+    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+    report: { request_id: "3", identity_only: true },
+  });
+});
+
+test("broker refusal logs its validated refusal code without echoing message prose", () => {
+  const secret = "REFUSAL-SECRET-4B2E";
+  const dir = mkdtempSync(join(tmpdir(), "managed-hook-report-refused-"));
+  try {
+    const runWithReply = (reply) => {
+      const runtime = join(dir, "runtime");
+      const body = JSON.stringify(reply);
+      writeFileSync(runtime, `#!/bin/sh\ncat >/dev/null\nprintf 'XXXX%s' ${JSON.stringify(body)}\n`);
+      chmodSync(runtime, 0o755);
+      const script = `
+        const { reportManagedHook } = await import(${JSON.stringify(reporter)});
+        await reportManagedHook(${JSON.stringify(runtime)}, () => ({ state: "report" }), "Fixture");
+      `;
+      return spawnSync(process.execPath, ["--input-type=module", "-e", script],
+        { input: "{}", encoding: "utf8" });
+    };
+    const coded = runWithReply({
+      state: "refused",
+      payload: { code: "hmux_managed_agent_state_report_request_invalid", message: `${secret} unsupported` },
+    });
+    assert.equal(coded.status, 0);
+    assert.equal(coded.stdout, "{}");
+    assert.doesNotMatch(coded.stderr, new RegExp(secret));
+    assert.match(coded.stderr, /Dure Fixture lifecycle: lifecycle report failed \(hmux_managed_agent_state_report_request_invalid\)/);
+
+    const malformedCode = runWithReply({
+      state: "refused",
+      payload: { code: `${secret} bad code`, message: secret },
+    });
+    assert.equal(malformedCode.status, 0);
+    assert.equal(malformedCode.stdout, "{}");
+    assert.doesNotMatch(malformedCode.stderr, new RegExp(secret));
+    assert.match(malformedCode.stderr, /Dure Fixture lifecycle: lifecycle report failed \(Error\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("Pi's extension reports in order, and a refused report stops neither Pi nor the next one", () => {

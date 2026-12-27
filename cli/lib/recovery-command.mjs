@@ -106,9 +106,11 @@ uses the reset its login's usage meter last recorded and gets one prompt to
 continue in the same terminal. If the limit still applies, recovery stops.
 status then shows wait {agentId, attemptId, resumeAtMs} for a Chat or terminal
 agent while it waits, and a Chat agent's recovery.resumeAtMs. waits lists every
-agent on the backend that waits for a reset this way, with the same fields;
-the app shows "Continues at ..." on these agents' rows and leaves them out of
-Needs you, and dure ls shows it in CONTINUES. A person's input before then
+agent on the backend that waits for a reset this way, with the same fields, and
+every Claude terminal agent whose answer a lost connection or a provider error
+cut off, which goes on by itself whatever --continue-after-reset says. The app
+shows "Continues at ..." on these agents' rows and leaves them out of Needs
+you, and dure ls shows it in CONTINUES. A person's input before then
 takes over and ends the wait.
 Joining a workspace does not register or offer personal accounts. Unknown usage
 is eligible; optional observations contain {profile, usedPercent, observedAtMs}.

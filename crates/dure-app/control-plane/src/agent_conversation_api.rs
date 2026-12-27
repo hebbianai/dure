@@ -3,7 +3,7 @@ mod deliver_input;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentIdV1, AgentInputOriginV1, AgentInteractionBindingV1,
@@ -255,6 +255,9 @@ pub struct AgentConversationRuntimeRegistry {
     /// reattach on its own login, or that only a person can start again,
     /// until a runtime registers for it (#2662).
     reattach_failures: ReattachFailures,
+    /// The Agents a usage limit stopped, as the activity feed last read each,
+    /// so that only their conversations are read for when it resets (#4588).
+    stopped_at_limit: Mutex<BTreeSet<AgentIdV1>>,
 }
 
 impl AgentConversationRuntimeRegistry {
@@ -372,6 +375,27 @@ impl AgentConversationRuntimeRegistry {
         binding: &AgentInteractionBindingV1,
     ) -> Option<ReattachFailure> {
         self.reattach_failures.of(binding)
+    }
+
+    /// What a reading of the Agent's conversation found: whether it stands
+    /// still on a turn a usage limit stopped (`chat_limits`).
+    pub(crate) fn note_limit_stop(&self, agent_id: &AgentIdV1, stopped: bool) {
+        let mut agents = self
+            .stopped_at_limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !stopped {
+            agents.remove(agent_id);
+        } else if !agents.contains(agent_id) {
+            agents.insert(agent_id.clone());
+        }
+    }
+
+    /// The Agents whose last reading stood still on such a turn.
+    pub(crate) fn stopped_at_limit(&self) -> Vec<AgentIdV1> {
+        let agents = self.stopped_at_limit.lock();
+        let agents = agents.unwrap_or_else(PoisonError::into_inner);
+        agents.iter().cloned().collect()
     }
 
     /// The Agents whose login failure or park a registration cleared since the last

@@ -28,6 +28,7 @@ import {
 import { subscribeCurrentWindowFocus } from "@/lib/workspace/window/currentWindowFocus";
 import { followHiddenFilePanesOfOtherWindows } from "@/lib/workspace/pane/hiddenFilePanesStore";
 import { followHiddenPanesOfOtherWindows } from "@/lib/workspace/pane/hiddenPanesStore";
+import { followPaneTitleOverridesOfOtherWindows } from "@/lib/workspace/pane/paneTitleOverrideStore";
 import { subscribeCurrentWindowResize } from "@/lib/workspace/window/currentWindowResize";
 import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyboardFocusRecovery";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
@@ -743,10 +744,11 @@ export function startWindowSync() {
   const appStore = followDurableStore(DURABLE_APP_STORE_NAME, async () => {
     await recoverCurrentDurableStoreProjection();
   });
-  // Every window hides panes and brings them back.
+  // Every window hides panes, brings them back, and renames pane titles.
   const stopHiddenPanes = [
     followHiddenPanesOfOtherWindows(),
     followHiddenFilePanesOfOtherWindows(),
+    followPaneTitleOverridesOfOtherWindows(),
   ];
   // A delayed receipt may describe a superseded Host. Reuse the durable read;
   // its post-commit invalidation also covers hints delivered before persistence.
