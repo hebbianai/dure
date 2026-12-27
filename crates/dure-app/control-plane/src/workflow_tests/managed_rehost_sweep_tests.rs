@@ -555,7 +555,7 @@ async fn inspection_identifies_the_unfinished_restart_without_advancing_it() {
         assert_eq!(observed["state"], "stable");
         assert_eq!(
             observed["pendingNativeRehost"],
-            json!({"state": "applying", "operationId": before[0].operation_id}),
+            json!({"state": "applying", "operationId": before[0].operation_id, "startedAtMs":before[0].created_unix_ms}),
             "{observed}"
         );
     }
@@ -665,9 +665,9 @@ async fn inspection_does_not_repair_a_missing_admission_lock() {
 }
 
 #[tokio::test]
-async fn inspection_has_one_deadline_even_when_only_the_exclusive_read_blocks() {
+async fn inspection_allows_shared_readers_and_gives_a_writer_one_second() {
     use std::os::fd::AsRawFd;
-    for mode in [libc::LOCK_SH, libc::LOCK_EX] {
+    for mode in [libc::LOCK_EX, libc::LOCK_SH] {
         let (_root, state, _, _) = fixture(Vec::new()).await;
         bind(&state, "agent-current", CURRENT, 10).await;
         select_native(&state, "agent-current").await;
@@ -676,16 +676,20 @@ async fn inspection_has_one_deadline_even_when_only_the_exclusive_read_blocks() 
         let lock = std::fs::File::open(root.join(".recovery/journal_admission.lock")).unwrap();
         // SAFETY: the open file owns the descriptor until the lock is dropped.
         assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), mode) }, 0);
+        let started = std::time::Instant::now();
         let read = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_millis(1500),
             inspect_runtime(&state, "agent_runtime.inspect", "agent-current"),
         )
         .await;
         drop(lock);
-        assert_eq!(
-            read.unwrap()["pendingNativeRehost"],
-            json!({"state":"unavailable"})
-        );
+        let restart = &read.unwrap()["pendingNativeRehost"];
+        if mode == libc::LOCK_SH {
+            assert_eq!(restart["state"], "applying");
+        } else {
+            assert_eq!(restart, &json!({"state":"unavailable"}));
+            assert!(started.elapsed() >= Duration::from_millis(950));
+        }
     }
 }
 
@@ -838,7 +842,7 @@ async fn a_refusal_after_the_source_stopped_keeps_the_same_operation_for_finish(
         let read = inspect_runtime(&state, "agent_runtime.inspect", "agent-current").await;
         assert_eq!(
             read["pendingNativeRehost"],
-            json!({"state":"applying", "operationId":held.operation_id})
+            json!({"state":"applying", "operationId":held.operation_id, "startedAtMs":held.created_unix_ms})
         );
     }
     // A surviving reservation must not prevent admission of an explicit Stop.

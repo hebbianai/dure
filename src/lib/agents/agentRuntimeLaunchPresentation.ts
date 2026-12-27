@@ -46,7 +46,9 @@ export function projectAgentRuntimeLaunchPresentation(
 	const next = incoming.pendingNativeRehost;
 	return before?.state === next?.state &&
 		(before?.state !== "applying" ||
-			(next?.state === "applying" && before.operationId === next.operationId)) &&
+			(next?.state === "applying" &&
+				before.operationId === next.operationId &&
+				before.startedAtMs === next.startedAtMs)) &&
 		sameLaunchSelection(current, incoming)
 		? current
 		: incoming;

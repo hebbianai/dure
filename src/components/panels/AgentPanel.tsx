@@ -1,5 +1,7 @@
 import { useAgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
+import { Button } from "@/components/ui/button";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel } from "@/components/panels/NativeAgentPanel";
@@ -22,6 +24,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
+	const finish = useFinishAgentRestart(agent);
 	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id);
 	useFollowConversationInPane(agent, props);
 	if (!agent) {
@@ -30,7 +33,12 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	return (
 		<PaneRehostBoundary
 			pane={props.api}
-			contentSpeaks={statusCard.shown}
+			contentSpeaks={statusCard.shown && !finish}
+			replacementAction={finish && (
+				<Button type="button" variant="outline" size="sm" onClick={finish}>
+					{t("agents.restart.action")}
+				</Button>
+			)}
 			replacement={updating ?? undefined}
 		>
 			<div ref={statusCard.ref} className="h-full min-h-0">

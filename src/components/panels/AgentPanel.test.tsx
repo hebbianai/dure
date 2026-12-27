@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentPanel } from "@/components/panels/AgentPanel";
@@ -8,7 +8,14 @@ import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract
 import { t } from "@/lib/i18n";
 import { normalizePersistedPaneDefinition } from "@/lib/workspace/layout/persistedPaneLayout";
 import { beginPaneActionProgress } from "@/lib/workspace/pane/paneActionRegistry";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import * as projector from "@/lib/agents/agentRuntimeStoreProjector";
+import * as runtime from "@/lib/ipc/dureAgentRuntime";
+import * as sessions from "@/lib/ipc/sessions";
+import { hmux } from "@/lib/ipc/hmux";
+import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -160,6 +167,135 @@ describe("AgentPanel", () => {
 
 		expect(screen.getByText(t("common.unavailable"))).toBeTruthy();
 	});
+
+	it.each(["same", "ssh", "cleared", "changed", "recent", "unavailable"] as const)(
+		"after 30 seconds a dead Host offers only its own operation, freshly read as %s",
+		async (answer) => {
+			const initial = useStore.getState();
+			vi.useFakeTimers();
+			try {
+				const ssh = answer === "ssh";
+				const profileId = ssh ? "host-1" : "local";
+				const agent = managedAgentFixture(ssh ? {
+					runtimeBinding: {
+						schemaVersion: 1, runtime: "hmux_managed_v1", source: "ssh",
+						hostId: profileId, backendProfileId: profileId, sessionId: "session-1",
+						workspaceId: "workspace-1", commandBridgeNonce: "nonce", createIdempotencyKey: "create-1",
+					},
+				} : {});
+				mocks.agent = agent;
+				const pending = { state: "applying" as const, operationId: "held-1", startedAtMs: Date.now() - 29_000 };
+				const routeAuthority = testDureBackendRouteAuthority(profileId, "gen-1", profileId);
+				const presentation = {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority,
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" as const },
+					pendingNativeRehost: pending,
+				};
+				useStore.setState({
+					agents: [agent],
+					sshHosts: [{ id: "host-1", name: "build", host: "backend.example.test", port: 22, user: "dure", auth: "auto" }],
+					agentActivity: { [agent.id]: "exited" },
+					agentRuntimeLaunchPresentation: { [agent.id]: presentation },
+				});
+				const fresh = {
+					same: pending,
+					ssh: pending,
+					cleared: undefined,
+					changed: { ...pending, operationId: "held-2" },
+					recent: { ...pending, startedAtMs: Date.now() },
+					unavailable: { state: "unavailable" },
+				}[answer];
+				const inspect = vi.fn().mockResolvedValue({
+					...presentation,
+					agentId: agent.id,
+					state: "stable",
+					interactionProfile: "native_cli",
+					sessionId: "session-1",
+					workspaceId: "workspace-1",
+					pendingNativeRehost: fresh,
+				});
+				const result = { sessionId: "replacement" };
+				const publish = vi.fn().mockResolvedValue(result);
+				const client = runtime.createDureAgentRuntimeClient();
+				vi.spyOn(runtime, "createDureAgentRuntimeClient").mockReturnValue({
+					...client, inspect: vi.fn(), inspectExact: inspect, reconcileNativeRehost: publish,
+				});
+				const project = vi.spyOn(projector, "projectAgentRuntimeTransition").mockReturnValue(presentation);
+				vi.spyOn(sessions, "remoteHmuxKnownHostTrust").mockResolvedValue({
+					schemaVersion: 1, hostId: "host-1", hostKeyFingerprints: ["SHA256:abcdefghijklmnop"],
+				});
+				const generation = {
+					runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
+					hostInstanceId: "host-1", terminalEpoch: "term-1", workspaceId: "workspace-1",
+				};
+				const remoteFinish = vi.spyOn(sessions, "remoteHmuxManagedRehostReconcile").mockResolvedValue({
+					operationId: "held-1", bridgeNonce: "nonce", conversationId: "conversation-1", replayed: false,
+					sourceStopReceipt: {
+						...generation, sessionId: "session-1", stopId: "stop-1",
+						outcome: "already_exited", exitReason: "exited",
+					},
+					replacement: {
+						...generation, terminalEpoch: "term-2", sessionId: "replacement", idempotencyKey: "create-2",
+						providerId: agent.provider, permissionMode: "default",
+					},
+				});
+				const remoteStart = vi.spyOn(sessions, "remoteHmuxManagedRehost");
+				const start = vi.spyOn(hmux, "executeRecovery");
+				const finish = vi.spyOn(hmux, "reconcileManagedRecovery").mockResolvedValue({
+					action: "replace_ai_provider_with_explicit_conversation", outcome: "replaced",
+					replayed: false, operationId: "held-1", sourceSessionId: "session-1",
+				});
+				render(<AgentPanel {...props()} />);
+				expect(screen.getByText(t("agents.restart.restarting"))).toBeTruthy();
+				const name = t("agents.restart.action");
+				act(() => { vi.advanceTimersByTime(999); });
+				expect(screen.queryByRole("button", { name })).toBeNull();
+				act(() => { vi.advanceTimersByTime(1); });
+				const button = screen.getByRole("button", { name });
+				expect(inspect).not.toHaveBeenCalled();
+				await act(async () => {
+					fireEvent.click(button);
+					fireEvent.click(button);
+				});
+				expect(inspect).toHaveBeenCalledExactlyOnceWith(agent.id, routeAuthority);
+				expect(start).not.toHaveBeenCalled();
+				expect(remoteStart).not.toHaveBeenCalled();
+				if (ssh) {
+					expect(remoteFinish).toHaveBeenCalledExactlyOnceWith({
+						operationId: "held-1", sourceSessionId: "session-1", sourceWorkspaceId: "workspace-1",
+						bridgeNonce: "nonce", target: expect.objectContaining({ hostId: profileId }),
+					});
+					expect(finish).not.toHaveBeenCalled();
+				} else {
+					expect(remoteFinish).not.toHaveBeenCalled();
+				}
+				if (answer === "same") {
+					expect(finish).toHaveBeenCalledExactlyOnceWith({
+						recoveryId: "held-1", sessionId: "session-1", workspaceId: "workspace-1",
+					});
+				}
+				if (answer === "same" || ssh) {
+					expect(publish).toHaveBeenCalledExactlyOnceWith({
+						agentId: agent.id, operationId: "held-1", routeAuthority,
+						sourceSessionId: "session-1", sourceWorkspaceId: "workspace-1",
+					});
+					expect(project).toHaveBeenCalledExactlyOnceWith(agent.id, result, profileId);
+				} else {
+					expect(finish).not.toHaveBeenCalled();
+					expect(publish).not.toHaveBeenCalled();
+					if (answer === "recent") expect(screen.queryByRole("button", { name })).toBeNull();
+					expect(useStore.getState().agentRuntimeLaunchPresentation[agent.id]?.pendingNativeRehost).toEqual(fresh);
+				}
+			} finally {
+				cleanup();
+				vi.restoreAllMocks();
+				vi.useRealTimers();
+				useStore.setState(initial);
+			}
+		},
+	);
 
 	it("routes a native Agent directly to its terminal surface", () => {
 		mocks.agent = agentFixture({ id: "agent-1" });

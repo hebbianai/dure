@@ -1182,7 +1182,7 @@ describe("WorkSide right panel", () => {
 					selectionRevision: 1,
 					launchSelection: { model: null, effort: null, permissionMode: "default" },
 					pendingNativeRehost: applying
-						? { state: "applying", operationId: "held" }
+						? { state: "applying", operationId: "held", startedAtMs: Date.now() - 30_000 }
 						: { state: "unavailable" },
 				},
 			},
@@ -1193,6 +1193,7 @@ describe("WorkSide right panel", () => {
 		const aside = within(screen.getByRole("complementary", { name: t("work.side.label") }));
 		// About can report a reservation beside Stop without covering a live pane.
 		expect(Boolean(aside.queryByText(t("agents.restart.restarting")))).toBe(applying);
+		expect(Boolean(aside.queryByRole("button", { name: t("agents.restart.action") }))).toBe(applying);
 		const resume = aside.queryByRole("button", { name: t("common.resumeContinue") });
 		expect(Boolean(resume)).toBe(ended && !applying);
 		if (!resume) {

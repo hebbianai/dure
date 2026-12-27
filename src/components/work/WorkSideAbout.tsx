@@ -13,6 +13,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
+import { useFinishAgentRestart } from "@/components/agents/useFinishAgentRestart";
 import { resumeEndedAgent } from "@/components/sessions/useEndedSessionRecovery";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -84,6 +85,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
 	const restart = useNativeRehostApplying(agent);
+	const finish = useFinishAgentRestart(agent);
 	const runState = useWorkSideAgentRunState(agent);
 	const stopAgent = useWorkSideStop(agent);
 	// "Update agents" runs in the main window, and opens its list there.
@@ -374,6 +376,11 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							</Button>
 							{restart && (
 								<span role="status">{t("agents.restart.restarting")}</span>
+							)}
+							{finish && (
+								<Button type="button" variant="outline" size="sm" onClick={finish}>
+									{t("agents.restart.action")}
+								</Button>
 							)}
 							{isStopped && !restart ? (
 								<Button

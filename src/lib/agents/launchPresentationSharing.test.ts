@@ -61,7 +61,7 @@ describe("shareLaunchPresentations", () => {
 	it("keeps the launch settings when another window sends a newer restart state", () => {
 		const base = settings(2, "opus");
 		broadcast.hear?.("win-2", { agentId: "agent-1",
-			presentation: { ...base, pendingNativeRehost: { state: "future" } } });
+			presentation: { ...base, pendingNativeRehost: { state: "future", startedAtMs: 1000 } } });
 		expect(known()).toEqual({ ...base, pendingNativeRehost: { state: "unavailable" } });
 	});
 
@@ -70,6 +70,9 @@ describe("shareLaunchPresentations", () => {
 		const pendingNativeRehost = { state: "applying", operationId: "held-1" };
 		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: { ...base, pendingNativeRehost } });
 		expect(known()).toMatchObject({ pendingNativeRehost });
+		const timed = { ...pendingNativeRehost, startedAtMs: 123456 };
+		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: { ...base, pendingNativeRehost: timed } });
+		expect(known()?.pendingNativeRehost).toEqual(timed);
 		broadcast.hear?.("win-2", { agentId: "agent-1", presentation: base });
 		expect(known()).toEqual(base);
 	});

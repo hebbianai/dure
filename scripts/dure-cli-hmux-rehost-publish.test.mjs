@@ -255,7 +255,7 @@ it.each([["runs", "show"], ["runtime", "get"]])(
     };
     // An older backend sends just the committed selection.
     expect(await read()).toContain(": stable");
-    runtime.pendingNativeRehost = { state: "applying", operationId: "held-1" };
+    runtime.pendingNativeRehost = { state: "applying", operationId: "held-1", startedAtMs: 123456 };
     const applying = await read();
     expect(applying).toContain(": applying");
     expect(applying).toContain("Finish: dure hmux rehost finish agent-1 --from-session runtime-native-1 " +

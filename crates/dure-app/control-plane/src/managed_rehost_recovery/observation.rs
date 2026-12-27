@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
 use hmux_client::recovery_journal::{
-    ManagedRehostResolutionLookup, resolve_managed_rehost_current,
-    resolve_managed_rehost_operation_identity,
+    ManagedRehostResolutionLookup, PendingManagedRehostOperation,
+    pending_managed_rehost_operations, resolve_managed_rehost_current,
 };
 use serde::Serialize;
 
@@ -20,11 +20,19 @@ use crate::ServiceState;
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum PendingNativeRehost {
-    Applying { operation_id: String },
+    Applying {
+        operation_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+    },
     Unavailable,
 }
 
-fn lookup(root: &Path, workspace: &str, session: &str) -> Result<Option<String>, String> {
+fn lookup(
+    root: &Path,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<PendingManagedRehostOperation>, String> {
     // Hmux opens the admission lock with create. Never repair a journal
     // missing that lock just because someone opened a pane.
     let directory = root.join(".recovery");
@@ -35,7 +43,8 @@ fn lookup(root: &Path, workspace: &str, session: &str) -> Result<Option<String>,
         _ => return Err("hmux_recovery_journal_invalid".into()),
     }
     // Use Hmux's shared, admission-fenced snapshot. A pending edge might
-    // belong to a successor: check its original source in that one record.
+    // belong to a successor: only then read the pending records for the
+    // exact source and its admission time.
     let ManagedRehostResolutionLookup::RetryRequired { operation_id } =
         resolve_managed_rehost_current(root, workspace, session)?
     else {
@@ -49,15 +58,15 @@ fn exact_source(
     workspace: &str,
     session: &str,
     operation_id: String,
-) -> Result<Option<String>, String> {
-    let Some(request) = resolve_managed_rehost_operation_identity(root, &operation_id)? else {
-        // The operation can end between the snapshot and this read.
-        return Ok(None);
-    };
-    Ok(
-        (request.source_workspace_id() == workspace && request.source_session_id() == session)
-            .then_some(operation_id),
-    )
+) -> Result<Option<PendingManagedRehostOperation>, String> {
+    // An operation can end between these two shared reads.
+    Ok(pending_managed_rehost_operations(root)?
+        .into_iter()
+        .find(|op| {
+            op.operation_id == operation_id
+                && op.source_workspace_id == workspace
+                && op.source_session_id == session
+        }))
 }
 
 pub(crate) async fn pending_native_rehost(
@@ -70,7 +79,7 @@ pub(crate) async fn pending_native_rehost(
     // Both admission locks share a short budget while we hold the Agent
     // lock. Allow a cold local scan, but leave Stop responsive under contention.
     // A timed-out blocking read can outlive its caller. Bound those too.
-    const BUDGET: Duration = Duration::from_millis(250);
+    const BUDGET: Duration = Duration::from_secs(1);
     static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
     let read = async move {
         let permit = READERS.acquire().await.unwrap();
@@ -83,9 +92,13 @@ pub(crate) async fn pending_native_rehost(
     let result = tokio::time::timeout(BUDGET, read).await;
     let agent = &authority.binding.agent_id;
     let mut observed = state.rehost_watches.observed.lock().unwrap();
-    if let Ok(Ok(Ok(Some(operation_id)))) = result {
+    if let Ok(Ok(Ok(Some(operation)))) = result {
+        let operation_id = operation.operation_id;
         observed.insert(agent.clone(), operation_id.clone());
-        return Some(PendingNativeRehost::Applying { operation_id });
+        return Some(PendingNativeRehost::Applying {
+            operation_id,
+            started_at_ms: (operation.created_unix_ms != 0).then_some(operation.created_unix_ms),
+        });
     }
     if observed.remove(agent).is_some() {
         state.agent_runtime_changes.announce(agent);
@@ -102,7 +115,13 @@ pub(crate) async fn pending_native_rehost(
 #[derive(Default)]
 pub(crate) struct RehostWatches {
     observed: Mutex<HashMap<AgentIdV1, String>>,
-    waiting: Mutex<HashMap<AgentIdV1, (String, String)>>,
+    waiting: Mutex<HashMap<AgentIdV1, WaitingSource>>,
+}
+
+struct WaitingSource {
+    workspace: String,
+    session: String,
+    recheck_at: tokio::time::Instant,
 }
 
 impl RehostWatches {
@@ -114,10 +133,14 @@ impl RehostWatches {
     pub(crate) fn wait(&self, authority: &AgentCheckpointBindingAuthorityV1) {
         self.waiting.lock().unwrap().insert(
             authority.binding.agent_id.clone(),
-            (
-                authority.runtime_workspace_id.clone(),
-                authority.binding.session_id.clone(),
-            ),
+            WaitingSource {
+                workspace: authority.runtime_workspace_id.clone(),
+                session: authority.binding.session_id.clone(),
+                // Leave one Host pass to wake the owner within a minute
+                // even if no sweep completes.
+                recheck_at: tokio::time::Instant::now() + Duration::from_secs(60)
+                    - crate::host_pass::PASS_INTERVAL,
+            },
         );
     }
 
@@ -127,10 +150,13 @@ impl RehostWatches {
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> Option<bool> {
         let mut waiting = self.waiting.lock().unwrap();
-        let (workspace, session) = waiting.get(agent)?;
-        if authority.is_some_and(|current| {
-            &current.runtime_workspace_id == workspace && &current.binding.session_id == session
-        }) && self.observed.lock().unwrap().contains_key(agent)
+        let source = waiting.get(agent)?;
+        if tokio::time::Instant::now() < source.recheck_at
+            && authority.is_some_and(|current| {
+                current.runtime_workspace_id == source.workspace
+                    && current.binding.session_id == source.session
+            })
+            && self.observed.lock().unwrap().contains_key(agent)
         {
             return Some(true);
         }

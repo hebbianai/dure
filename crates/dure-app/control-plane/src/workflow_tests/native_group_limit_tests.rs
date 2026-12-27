@@ -642,8 +642,14 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
         Expired,
         Finished,
         ReadableAgain,
+        LostSweep,
     }
-    for outcome in [Outcome::Expired, Outcome::Finished, Outcome::ReadableAgain] {
+    for outcome in [
+        Outcome::Expired,
+        Outcome::Finished,
+        Outcome::ReadableAgain,
+        Outcome::LostSweep,
+    ] {
         let mut agy = agy("gemini-4-neon").await;
         let (now, reset) = now_and_an_hour();
         agy.read_usage(now - 60, &[("Gemini Models", "weekly", 100.0, Some(reset))]);
@@ -658,7 +664,7 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
                 drop(reserve(root, source));
                 None
             }
-            Outcome::Finished => Some(start(root, source, "g-replacement")),
+            Outcome::Finished | Outcome::LostSweep => Some(start(root, source, "g-replacement")),
             Outcome::ReadableAgain => {
                 // A different source has one corrupt journal record.
                 drop(reserve(root, ("other-session", "other-workspace")));
@@ -692,6 +698,58 @@ async fn a_terminal_failure_wakes_again_after_a_restart_ends() {
         assert!(agy.attempts().await.is_empty());
         assert_eq!(agy.scan(&mut sent).await, NOBODY);
 
+        if matches!(outcome, Outcome::LostSweep) {
+            // No sweep has answered since the failure. A Host pass wakes
+            // only this wait, and the owner checks the journal again.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+            assert!(agy.attempts().await.is_empty());
+            assert_eq!(agy.scan(&mut sent).await, NOBODY);
+            let done = finish.unwrap()();
+            drop(reserve(root, ("other-session", "other-workspace")));
+            let other = fs::read_dir(root.join(".recovery"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path != &done
+                        && path
+                            .file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("operation_")
+                        && path.extension().is_some_and(|ext| ext == "json")
+                })
+                .unwrap();
+            fs::write(other, "broken").unwrap();
+            // A damaged B must not park A even before the next failed scan returns.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            assert_eq!(agy.scan(&mut sent).await, ["g"]);
+            for _ in 0..2 {
+                assert!(
+                    sweep(
+                        root.clone(),
+                        Arc::new(Refused),
+                        state.store.as_ref(),
+                        state,
+                        &mut CompletedRehosts::default(),
+                        Duration::ZERO
+                    )
+                    .await
+                    .is_err()
+                );
+            }
+            assert!(matches!(
+                agy.advance().await,
+                Ok(AgentRecoveryHoldV1::WaitsUntil(_))
+            ));
+            assert_eq!(agy.attempts().await.len(), 1);
+            continue;
+        }
         if let Some(finish) = finish {
             finish();
         }

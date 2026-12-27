@@ -27,12 +27,14 @@ export function PaneRehostBoundary({
 	pane,
 	contentSpeaks = false,
 	replacement,
+	replacementAction,
 	children,
 }: {
 	pane: PaneContentFocusHandle & { readonly id: string };
 	/** What moving the pane's agent to a newer Dure is doing, while it runs:
 	 * Update agents' restart, or the pane's own request. */
 	replacement?: string;
+	replacementAction?: ReactNode;
 	/** The content says it is being replaced, as a status card does, and stays
 	 * in view; it only takes no input meanwhile. */
 	contentSpeaks?: boolean;
@@ -79,6 +81,7 @@ export function PaneRehostBoundary({
 								{t("workspace.rehost.progressDescription")}
 							</p>
 						</div>
+						{replacementAction}
 					</PanelStatus>
 				</div>
 			)}

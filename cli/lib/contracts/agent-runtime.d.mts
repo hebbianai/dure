@@ -170,7 +170,7 @@ export interface RuntimeProjectionContextV1<ProviderId extends string = string> 
 }
 
 export type PendingNativeRehost =
-  | { readonly state: "applying"; readonly operationId: string }
+  | { readonly state: "applying"; readonly operationId: string; readonly startedAtMs?: number }
   | { readonly state: "unavailable" };
 
 export function parsePendingNativeRehost(value: unknown): PendingNativeRehost | undefined;

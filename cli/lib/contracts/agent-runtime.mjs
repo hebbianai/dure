@@ -152,7 +152,11 @@ export function parseAgentRuntimeWaitingEnvelope(value) {
 export function parsePendingNativeRehost(value) {
   if (value === undefined) return undefined;
   return value?.state === "applying" && isDureDomainIdV1(value.operationId)
-    ? { state: "applying", operationId: value.operationId }
+    ? {
+        state: "applying",
+        operationId: value.operationId,
+        ...(Number.isSafeInteger(value.startedAtMs) && value.startedAtMs > 0 && { startedAtMs: value.startedAtMs }),
+      }
     : { state: "unavailable" };
 }
 
