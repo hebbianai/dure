@@ -88,10 +88,10 @@ impl SqliteDomainStore {
     ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT agent_id FROM agent_runtime_selections AS selections \
-             WHERE (?1 IS NULL OR agent_id > ?1) \
+             WHERE agent_id > COALESCE(?1, '') \
              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes \
              WHERE {EFFECTIVE_CLOSE}) \
-             AND agent_id NOT IN ({DEFERRED_AGENTS}) ORDER BY agent_id LIMIT 64"
+             AND NOT EXISTS (SELECT 1 FROM ({DEFERRED_AGENTS}) WHERE agent_id=selections.agent_id) ORDER BY agent_id LIMIT 64"
         )))
         .bind(after.map(AgentIdV1::as_str))
         .fetch_all(&self.pool)

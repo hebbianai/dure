@@ -1656,7 +1656,7 @@ mod tests {
     ) -> (ResolvedPluginPermissionTarget, PluginPermissionPlanV2) {
         let plugin_id = PluginIdV2::new("dure.beads").unwrap();
         let target = state.resolve_target(workspace, &plugin_id).unwrap();
-        let plan = crate::plugin_catalog::bundled_permission_plan(
+        let plan = crate::plugin_catalog::fixture_bundled_permission_plan(
             &plugin_id,
             target.workspace().identity().clone(),
         )

@@ -501,8 +501,8 @@ mod tests {
             b"hook",
         )
         .unwrap();
-        fs::create_dir_all(root.path().join("plugins/beads")).unwrap();
-        fs::write(root.path().join("plugins/beads/dure-plugin.json"), b"{}").unwrap();
+        fs::create_dir_all(root.path().join("plugins/core")).unwrap();
+        fs::write(root.path().join("plugins/core/dure-plugin.json"), b"{}").unwrap();
         let legacy_contents = root
             .path()
             .join(DEV_BUNDLE_ROOT)
@@ -557,7 +557,7 @@ mod tests {
             .join("Resources/resources/managed-claude-hook.py")
             .is_file());
         assert!(contents
-            .join("Resources/plugins/beads/dure-plugin.json")
+            .join("Resources/plugins/core/dure-plugin.json")
             .is_file());
 
         let plist = fs::read_to_string(contents.join("Info.plist")).unwrap();
