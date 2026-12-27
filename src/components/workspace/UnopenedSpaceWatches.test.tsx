@@ -67,7 +67,15 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.label = "main";
 	mocks.labels.mockResolvedValue(["main"]);
-	localStorage.clear();
+	const stored = new Map<string, string>();
+	vi.stubGlobal("localStorage", {
+		get length() {
+			return stored.size;
+		},
+		key: (index: number) => [...stored.keys()][index] ?? null,
+		getItem: (key: string) => stored.get(key) ?? null,
+		setItem: (key: string, value: string) => void stored.set(key, value),
+	});
 	mocks.watch.mockReturnValue(mocks.stop);
 	useStore.setState({
 		layouts: {
@@ -85,7 +93,10 @@ beforeEach(() => {
 		},
 	});
 });
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	vi.unstubAllGlobals();
+});
 
 it("follows the ordinary local terminals of a Space until it is mounted", () => {
 	const view = render(<UnopenedSpaceWatches spaces={spaces} mounted={["open"]} />);

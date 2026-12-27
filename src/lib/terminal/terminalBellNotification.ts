@@ -38,7 +38,7 @@ interface TerminalBellNotificationHandlerOptions {
   providerHint?: Provider | null;
   getState: () => TerminalBellNotificationState;
   isVisible: () => boolean;
-  notify: (title: string, body: string, options: { eventId: string }) => unknown;
+  notify: (title: string, body: string) => unknown;
   translate: (source: string) => string;
   now?: () => number;
   debounceMs?: number;
@@ -55,9 +55,9 @@ export function createTerminalBellNotificationHandler({
   translate: t,
   now = Date.now,
   debounceMs = 3000,
-}: TerminalBellNotificationHandlerOptions): (eventId: bigint) => void {
+}: TerminalBellNotificationHandlerOptions): () => void {
   let lastBell: number | undefined;
-  return (eventId) => {
+  return () => {
     const state = getState();
     const prefs = { ...DEFAULT_NOTIFY_PREFS, ...state.notifyPrefs };
     const registeredAgent = state.agents.find((agent) => agent.sessionId === sessionId);
@@ -80,7 +80,6 @@ export function createTerminalBellNotificationHandler({
     if (lastBell !== undefined && currentTime - lastBell < debounceMs) return;
     lastBell = currentTime;
     const title = state.sessionTitle[sessionId]?.trim() || t("common.terminal");
-    // Two windows can follow one terminal; the same bell shows once.
-    void notify(title, t("terminal.bell.rang"), { eventId: `terminal:${sessionId}:${eventId}` });
+    void notify(title, t("terminal.bell.rang"));
   };
 }
