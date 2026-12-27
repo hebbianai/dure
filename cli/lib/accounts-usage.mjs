@@ -29,7 +29,7 @@ function table(rows) {
   return cells.map((line) => line.map((cell, i) => i ? cell.padStart(widths[i]) : fitCells(cell, widths[i])).join("  "));
 }
 
-function formatUsage(rows, hours, backend, complete, unknownAccountCalls) {
+function formatUsage(rows, hours, backend, { complete, resumable, unknownAccountCalls }) {
   const lines = [];
   const groups = new Map();
   for (const row of rows) {
@@ -40,15 +40,22 @@ function formatUsage(rows, hours, backend, complete, unknownAccountCalls) {
   for (const [title, entries] of groups) {
     lines.push(`${title} on ${backend} · last ${hours}h`, ...table(entries), "");
   }
-  if (!rows.length) {
+  const omitted = unknownAccountCalls > 0
+    ? `Left out ${unknownAccountCalls} ${unknownAccountCalls === 1 ? "call" : "calls"} with an unknown login.`
+    : "";
+  if (!rows.length && complete && omitted) {
+    return `No usage is known to be this account's in the last ${hours}h. ${omitted}`;
+  }
+  if (!rows.length && !omitted) {
     lines.push(complete ? `No usage found on ${backend} in the last ${hours}h.`
       : "Usage could not be read completely. Try again.");
   } else if (!complete) {
     lines.push("Some logs could not be read completely.");
   }
   if (rows.some((row) => row.uncertain)) lines.push("? marks uncertain attribution.");
-  if (unknownAccountCalls !== undefined) {
-    lines.push(`Left out ${unknownAccountCalls} ${unknownAccountCalls === 1 ? "call" : "calls"} with an unknown login.`);
+  if (omitted) lines.push(omitted);
+  if (!complete && !resumable && (rows.length || omitted)) {
+    lines.push("Incomplete. This scan cannot resume." + (hours > 1 ? " Try a shorter span with --hours N." : ""));
   }
   lines.push("Not counted: deleted logs and work on other computers.");
   return lines.join("\n");
@@ -92,12 +99,12 @@ export async function showUsage({ providerId, accountId, hours, json }, { backen
     if (!next.resumable || now() + 4_000 >= deadline) break;
     await sleep(100);
   }
-  const { rows, complete, unknownAccountCalls } = best;
+  const { rows } = best;
   rows.sort((a, b) => a.providerId.localeCompare(b.providerId) ||
     (a.accountId ?? "").localeCompare(b.accountId ?? "") || total(b) - total(a) || b.calls - a.calls);
   output(json ? JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.usage", backend: backend.profile.id,
     ...best })
-    : formatUsage(rows, hours, backend.profile.id, complete, unknownAccountCalls));
+    : formatUsage(rows, hours, backend.profile.id, best));
   return true;
 }
 

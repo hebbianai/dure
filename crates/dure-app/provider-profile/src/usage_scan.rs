@@ -202,15 +202,52 @@ where
     .unwrap_or(from)
 }
 
+// Only a possible marker prefix can cross a chunk or request boundary.
+// Never keep conversation bytes in the cache.
+const MARKERS: [&[u8]; 3] = [b"\"usage\"", b"token_count", b"session_meta"];
+
+#[derive(Clone, Copy, Default)]
+struct Oversized {
+    marked: bool,
+    prefix: &'static [u8],
+}
+
+impl Oversized {
+    fn scan(self, bytes: &[u8]) -> Self {
+        if self.marked {
+            return self;
+        }
+        let mut next = Self::default();
+        for marker in MARKERS {
+            // skip_until searches bytes without decoding a split UTF-8
+            // sequence or checking every possible window in a large line.
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                let _ = rest.skip_until(marker[0]);
+                if rest.starts_with(&marker[1..]) {
+                    next.marked = true;
+                    return next;
+                }
+            }
+            for n in (next.prefix.len() + 1..marker.len()).rev() {
+                if bytes.ends_with(&marker[..n]) {
+                    next.prefix = &marker[..n];
+                    break;
+                }
+            }
+        }
+        next
+    }
+}
+
 // Stop at the stamped size. A partial ordinary record is replayed from
-// its start. For an oversized record retain only whether a usage marker
-// was seen, so even a record larger than one scan can be skipped in chunks.
+// its start. Skip oversized records in chunks even across requests.
 fn read_lines(
     path: &Path,
     from: u64,
     bytes: u64,
     line_limit: u64,
-    oversized: &mut Option<bool>,
+    oversized: &mut Option<Oversized>,
     mut visit: impl FnMut(Option<&str>) -> bool,
 ) -> std::io::Result<u64> {
     let mut file = fs::File::open(path)?;
@@ -223,6 +260,9 @@ fn read_lines(
     let mut buf = Vec::new();
     loop {
         buf.clear();
+        if let Some(previous) = oversized {
+            buf.extend_from_slice(previous.prefix);
+        }
         let n = match reader.by_ref().take(line_limit).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
@@ -230,16 +270,11 @@ fn read_lines(
         let ends = buf.ends_with(b"\n");
         let mut next = None;
         let line = if oversized.is_some() || (!ends && n as u64 == line_limit) {
-            let marked = oversized.unwrap_or(false)
-                || std::str::from_utf8(&buf).is_ok_and(|s| {
-                    s.contains("\"usage\"")
-                        || s.contains("token_count")
-                        || s.contains("session_meta")
-                });
+            let state = oversized.unwrap_or_default().scan(&buf);
             if !ends {
-                next = Some(marked);
+                next = Some(state);
             }
-            (!ends || !marked).then_some("")
+            (!ends || !state.marked).then_some("")
         } else if ends {
             std::str::from_utf8(&buf[..n - 1])
                 .ok()

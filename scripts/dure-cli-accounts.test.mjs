@@ -624,3 +624,40 @@ test("usage bounds the last transport request and preserves a partial snapshot o
   assert.equal(result.resumable, true);
   assert.deepEqual(result.rows, [sample]);
 });
+
+function filteredUsage(unknownAccountCalls, rows) {
+  return fixture(() => ({ result: { schemaVersion: 1, rows, complete: true, resumable: false,
+    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, unknownAccountCalls } }), "vm", [usageCapability]);
+}
+
+test("usage hides zero omissions in text but preserves zero in JSON", async () => {
+  for (const rows of [[], [sample]]) {
+    const f = filteredUsage(0, rows);
+    await runAccountsCommand(["usage", "--account", "work"], f.options);
+    assert.doesNotMatch(f.output[0], /Left out|unknown login/u);
+    await runAccountsCommand(["usage", "--account", "work", "--json"], f.options);
+    assert.equal(JSON.parse(f.output[1]).unknownAccountCalls, 0);
+  }
+});
+
+test("usage gives only the account explanation when all five calls have unknown logins", async () => {
+  const f = filteredUsage(5, []);
+  await runAccountsCommand(["usage", "--account", "work"], f.options);
+  assert.equal(f.output[0], "No usage is known to be this account's in the last 24h. Left out 5 calls with an unknown login.");
+});
+
+test("usage marks an incomplete non-resumable span and suggests a shorter request", async () => {
+  const f = usageFixture([sample], false);
+  await runAccountsCommand(["usage", "--hours", "720"], f.options);
+  assert.equal(f.requests.length, 1);
+  assert.match(f.output[0], /Incomplete.*cannot resume.*--hours/iu);
+});
+
+test("an incomplete account count stays partial and never recommends an impossible shorter span", async () => {
+  const f = progressingUsage([{ complete: false, resumable: false, unknownAccountCalls: 5 }]);
+  await runAccountsCommand(["usage", "--hours", "1", "--account", "work"], f.options);
+  assert.match(f.output[0], /Left out 5 calls with an unknown login/u);
+  assert.match(f.output[0], /Incomplete.*cannot resume/u);
+  assert.doesNotMatch(f.output[0], /No usage|shorter span|Try again/u);
+  assert.match(ACCOUNTS_HELP, /shorter span/u);
+});

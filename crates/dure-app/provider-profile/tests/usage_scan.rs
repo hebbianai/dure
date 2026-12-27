@@ -723,3 +723,119 @@ fn measure_a_day_of_212000_messages_in_577_changed_logs() -> std::io::Result<()>
     }
     panic!("Scan did not finish");
 }
+
+#[test]
+fn cold_fork_reads_an_old_parent_total_without_reporting_its_calls() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions/2025/12/31");
+    fs::create_dir_all(&dir).unwrap();
+    let parent = "019fa9ad-38dd-7263-9554-7faf5ca228c1";
+    let path = dir.join(format!("rollout-2025-12-31T22-00-00-{parent}.jsonl"));
+    let old = (thread_meta(parent, parent, None) + &token(1, 100, 100) + &token(2, 240, 140))
+        .replace("2026-01-01", "2025-12-31");
+    fs::write(&path, old).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(FROM as u64 - 1))
+        .unwrap();
+    fs::write(
+        dir.join("child.jsonl"),
+        thread_meta("child", "child", Some(parent))
+            + &token(5, 100, 100)
+            + &token(5, 240, 140)
+            + &token(6, 300, 60),
+    )
+    .unwrap();
+    let mut cache = CallCache::default();
+    for turn in 0..3 {
+        if turn == 2 {
+            fs::rename(&path, dir.join("renamed.jsonl")).unwrap();
+        }
+        let result = scan(&mut cache, temp.path());
+        assert!(result.complete);
+        assert_eq!(result.calls.len(), 1);
+        let call = &result.calls[0];
+        assert_eq!(
+            (
+                &*call.conversation,
+                call.input + call.cached,
+                call.uncertain
+            ),
+            ("child", 60, false)
+        );
+    }
+}
+
+#[test]
+fn a_fork_before_the_parents_retained_baseline_cannot_claim_certain_usage() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.jsonl"),
+        thread_meta("a", "a", None)
+            + &token(1, 100, 100)
+            + &token(2, 240, 140)
+            + &token(4, 300, 60),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.jsonl"),
+        thread_meta("b", "b", Some("a")) + &token(5, 100, 100) + &token(6, 150, 50),
+    )
+    .unwrap();
+    let result = CallCache::default().scan(temp.path(), None, FROM + 3000, FROM + 60000);
+    let child: Vec<_> = result
+        .calls
+        .iter()
+        .filter(|c| c.conversation == "b")
+        .collect();
+    assert!(!child.is_empty());
+    assert!(child.iter().all(|call| call.uncertain));
+}
+
+#[test]
+fn oversized_markers_survive_split_utf8_and_split_ascii() {
+    const CHUNK: usize = 4 * 1024 * 1024;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".claude/projects");
+    fs::create_dir_all(&dir).unwrap();
+    for (head, tail) in [
+        ("{\"usage\":{},\"text\":\"", "한\"}"),
+        ("{\"text\":\"", "\",\"usage\":{}}"),
+    ] {
+        let overlap = if tail.starts_with('한') { 1 } else { 6 };
+        let record = format!("{head}{}{tail}\n", "a".repeat(CHUNK - head.len() - overlap));
+        fs::write(dir.join("a.jsonl"), record + &claude("valid", 3)).unwrap();
+        let result = scan(&mut CallCache::default(), temp.path());
+        assert_eq!(result.calls.len(), 1);
+        assert!(!result.complete);
+        assert!(!result.resumable);
+    }
+}
+
+#[test]
+fn a_copied_prefix_straddling_the_window_still_matches_the_old_parent_tail() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join(".codex/sessions");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("a.jsonl"),
+        thread_meta("a", "a", None) + &token(1, 100, 100) + &token(2, 240, 140),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.jsonl"),
+        thread_meta("b", "b", Some("a"))
+            + &token(3, 100, 100)
+            + &token(4, 240, 140)
+            + &token(5, 260, 20),
+    )
+    .unwrap();
+    let answer = CallCache::default().scan(temp.path(), None, FROM + 4000, FROM + 60000);
+    assert_eq!(answer.calls.len(), 1);
+    let call = &answer.calls[0];
+    assert_eq!((call.input + call.cached, call.uncertain), (20, false));
+}

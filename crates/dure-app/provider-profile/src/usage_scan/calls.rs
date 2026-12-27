@@ -15,7 +15,7 @@ use std::{
 // Per-request work and retained memory are separate bounds. Reusing an
 // already decoded record must not spend the next request's work budget.
 const MAX_CACHED_FILES: usize = 32768;
-const MAX_CACHED_RECORDS: usize = 524288;
+const MAX_RETAINED_BYTES: usize = 30 * 1024 * 1024;
 const MAX_LINE: u64 = 4 * 1024 * 1024;
 const MAX_TIME: Duration = Duration::from_secs(4);
 
@@ -24,6 +24,7 @@ struct Limits {
     entries: usize,
     files: usize,
     records: usize,
+    retained_bytes: usize,
     bytes: u64,
     time: Duration,
 }
@@ -36,6 +37,7 @@ impl Default for Limits {
             entries: usize::MAX,
             files: usize::MAX,
             records: usize::MAX,
+            retained_bytes: MAX_RETAINED_BYTES,
             bytes: u64::MAX,
             time: MAX_TIME,
         }
@@ -80,10 +82,11 @@ struct Log {
     fork_at: Option<i64>,
     referenced: bool,
     events: Vec<Event>,
+    retained: usize,
     baseline: Option<(i64, Counts)>,
     before: u64,
     discarded: Option<i64>,
-    oversized: Option<bool>,
+    oversized: Option<super::Oversized>,
     broken: bool,
     created: u64,
 }
@@ -92,10 +95,10 @@ type Counts = (u64, u64, u64);
 struct Event {
     at: i64,
     counts: Counts,
-    last: Option<Counts>,
-    message: Option<String>,
-    session: Option<String>,
-    writes: Option<u64>,
+    last: Option<Box<Counts>>,
+    message: Option<Box<str>>,
+    session: Option<Box<str>>,
+    writes: u64,
     cumulative: bool,
 }
 
@@ -105,7 +108,8 @@ fn id(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-type MessageIndex = HashMap<(String, Option<String>), usize>;
+type MessageKey = (Box<str>, Option<Box<str>>);
+type MessageIndex = HashMap<MessageKey, usize>;
 
 impl Log {
     fn new(provider: &str, path: &Path, stamp: FileStamp) -> Self {
@@ -136,12 +140,19 @@ impl Log {
             if e.at >= from {
                 return true;
             }
+            self.retained -= e.retained_bytes();
             self.discarded = Some(self.discarded.map_or(e.at, |t| t.max(e.at)));
             if e.cumulative && self.baseline.is_none_or(|(t, _)| e.at >= t) {
                 self.baseline = Some((e.at, e.counts));
             }
             false
         });
+        self.events.shrink_to_fit();
+    }
+
+    fn push(&mut self, event: Event) {
+        self.retained += event.retained_bytes();
+        self.events.push(event);
     }
 
     fn read(&mut self, provider: &str, line: &str, from: i64, messages: &mut MessageIndex) {
@@ -198,9 +209,13 @@ impl Log {
                 at,
                 counts: (r.input, r.output, r.cache_read),
                 last: None,
-                message: id(r.id.as_deref().or_else(|| v["uuid"].as_str())),
-                session: id(v["sessionId"].as_str()),
-                writes: Some(r.cache_write),
+                message: id(r.id.as_deref().or_else(|| v["uuid"].as_str()))
+                    .map(String::into_boxed_str),
+                // Most project logs are named for their session. Only pay
+                // for an override on messages naming a different owner.
+                session: id(v["sessionId"].as_str().filter(|s| *s != self.conversation))
+                    .map(String::into_boxed_str),
+                writes: r.cache_write,
                 cumulative: false,
             };
             // Streaming updates replace one message in place, including
@@ -214,7 +229,7 @@ impl Log {
                     return;
                 }
             }
-            self.events.push(event);
+            self.push(event);
         } else if v
             .pointer("/payload/type")
             .is_none_or(|kind| kind == "token_count")
@@ -236,7 +251,7 @@ impl Log {
                         .last()
                         .is_some_and(|e| e.cumulative && e.counts == counts))
                 {
-                    self.events.push(event);
+                    self.push(event);
                 }
             }
         }
@@ -248,14 +263,27 @@ impl Event {
         Self {
             at,
             counts,
-            last,
+            last: last.map(Box::new),
             message: None,
             session: None,
-            writes: None,
+            writes: 0,
             cumulative,
         }
     }
-    fn key(&self) -> Option<(String, Option<String>)> {
+    // Charge the inline slot and the owned allocations. Allow for size
+    // class rounding. Event vectors shed spare capacity after each pass.
+    fn retained_bytes(&self) -> usize {
+        let allocation = |n: usize| n.next_multiple_of(16);
+        size_of::<Self>()
+            + self.message.as_ref().map_or(0, |s| allocation(s.len()))
+            + self.session.as_ref().map_or(0, |s| allocation(s.len()))
+            + self
+                .last
+                .as_ref()
+                .map_or(0, |_| allocation(size_of::<Counts>()))
+    }
+
+    fn key(&self) -> Option<MessageKey> {
         Some((self.message.clone()?, self.session.clone()))
     }
     fn owner<'a>(&'a self, log: &'a Log) -> &'a str {
@@ -289,11 +317,14 @@ type Root = (&'static str, Option<String>, PathBuf);
 type Input = (&'static str, PathBuf, FileStamp, Option<String>);
 
 struct Discovery {
+    started: Instant,
+    to: i64,
     roots: Vec<Root>,
     from: i64,
     index: usize,
     cursor: Option<RecentFiles>,
     inputs: Vec<Input>,
+    older: Vec<(PathBuf, FileStamp)>,
     complete: bool,
 }
 
@@ -302,8 +333,15 @@ impl Discovery {
         let since = UNIX_EPOCH + Duration::from_millis(self.from.max(0) as u64);
         while let Some((name, account, root)) = self.roots.get(self.index) {
             let walk = self.cursor.get_or_insert_with(|| RecentFiles::new(root));
-            walk.visit(since, Some(budget), &mut |path, stamp| {
-                if self.inputs.len() < MAX_CACHED_FILES {
+            // A copied Codex fork can refer to a rollout of any age. Keep
+            // its location during discovery, not the history of old files.
+            let cutoff = if *name == "codex" { UNIX_EPOCH } else { since };
+            walk.visit(cutoff, Some(budget), &mut |path, stamp| {
+                if UNIX_EPOCH + Duration::from_nanos(stamp.mtime) < since {
+                    if self.older.len() < MAX_CACHED_FILES {
+                        self.older.push((path, stamp));
+                    }
+                } else if self.inputs.len() < MAX_CACHED_FILES {
                     self.inputs.push((*name, path, stamp, account.clone()));
                 } else {
                     self.complete = false;
@@ -388,13 +426,21 @@ impl CallCache {
         let mut discovery = self
             .discovery
             .take()
-            .filter(|d| d.roots == roots && d.from <= from)
+            .filter(|d| {
+                d.roots == roots
+                    && d.from <= from
+                    && to.saturating_sub(d.to) < 30_000
+                    && d.started.elapsed() < Duration::from_secs(30)
+            })
             .unwrap_or(Discovery {
+                started: Instant::now(),
+                to,
                 roots,
                 from,
                 index: 0,
                 cursor: None,
                 inputs: vec![],
+                older: vec![],
                 complete: true,
             });
         if !discovery.advance(&mut budget) {
@@ -408,9 +454,19 @@ impl CallCache {
         }
         budget.complete = discovery.complete;
         let mut inputs = discovery.inputs;
-        inputs.retain(|(_, _, stamp, _)| stamp.mtime / 1_000_000 >= from.max(0) as u64);
+        inputs.retain(|(provider, path, stamp, _)| {
+            if stamp.mtime / 1_000_000 >= from.max(0) as u64 {
+                return true;
+            }
+            if *provider == "codex" {
+                discovery.older.push((path.clone(), *stamp));
+            }
+            false
+        });
         inputs.sort_by(|a, b| b.2.mtime.cmp(&a.2.mtime).then_with(|| a.1.cmp(&b.1)));
         let mut retained = 0;
+        let mut full = false;
+        let cap = self.limits.retained_bytes;
         let mut next = HashMap::new();
         for (name, path, stamp, account) in &inputs {
             let cached = self
@@ -424,7 +480,8 @@ impl CallCache {
             };
             log.account.clone_from(account);
             log.trim(from);
-            if retained + log.events.len() > MAX_CACHED_RECORDS {
+            if retained + log.retained > cap {
+                full = true;
                 budget.complete = false;
                 break;
             }
@@ -460,7 +517,7 @@ impl CallCache {
                     .collect();
                 let mut oversized = log.oversized;
                 let consumed = read_lines(path, start, bytes, MAX_LINE, &mut oversized, |line| {
-                    if budget.exhausted() || retained + log.events.len() >= MAX_CACHED_RECORDS {
+                    if budget.exhausted() {
                         return false;
                     }
                     let before = log.events.len();
@@ -468,6 +525,13 @@ impl CallCache {
                         log.read(name, line, from, &mut messages);
                     } else {
                         log.broken = true;
+                    }
+                    if retained + log.retained > cap {
+                        // Stop before this record. A smaller window can evict
+                        // older messages and resume here without losing it.
+                        log.retained -= log.events.pop().unwrap().retained_bytes();
+                        full = true;
+                        return false;
                     }
                     budget.left.records -= log.events.len() - before;
                     true
@@ -478,18 +542,15 @@ impl CallCache {
                 };
                 budget.bytes += end - start;
                 budget.left.bytes -= bytes;
+                log.events.shrink_to_fit();
                 log.oversized = oversized;
                 log.resume = resume_at(path, end);
                 log.stamp = *stamp;
-                if end < stamp.size
-                    && (bytes < stamp.size - start
-                        || budget.exhausted()
-                        || retained + log.events.len() >= MAX_CACHED_RECORDS)
-                {
+                if end < stamp.size && (bytes < stamp.size - start || budget.exhausted() || full) {
                     // A partial projection keeps its own offset. Never charge
                     // the cached prefix again or mark the full file reusable.
                     log.stamp.size = end;
-                    budget.resumable |= retained + log.events.len() < MAX_CACHED_RECORDS;
+                    budget.resumable |= !full;
                 }
                 if log.before > 0 {
                     budget.complete = false;
@@ -499,19 +560,27 @@ impl CallCache {
             if log.broken || log.resume.parsed_bytes < stamp.size || log.oversized.is_some() {
                 budget.complete = false;
             }
-            retained += log.events.len();
+            retained += log.retained;
             next.insert(path.clone(), log);
+            if full {
+                break;
+            }
         }
+        self.parent_totals(&mut next, &mut inputs, discovery.older, &mut budget);
         // Retain warm files excluded by a narrower provider or time filter.
         for (path, mut log) in self.files.drain() {
             log.trim(from);
-            if next.len() == MAX_CACHED_FILES || retained + log.events.len() > MAX_CACHED_RECORDS {
+            if next.len() == MAX_CACHED_FILES || retained + log.retained > cap {
                 break;
             }
-            retained += log.events.len();
+            retained += log.retained;
             next.insert(path, log);
         }
         self.files = next;
+        if full {
+            budget.complete = false;
+            budget.resumable = false;
+        }
         let start = Instant::now();
         let scan = self.count(&inputs, budget, from, to, claude_bound);
         self.count_time = start.elapsed();
@@ -603,13 +672,21 @@ impl CallCache {
                 .as_deref()
                 .and_then(|id| baselines.get(id))
                 .map(|(_, counts)| *counts);
+            let prefix = parent.and_then(|p| copied_prefix(p, events, parent_total, previous));
+            // A fresh subagent may identify the root as its parent but
+            // start from zero. An unaligned copied fork is ambiguous.
+            let fresh_child = head.conversation != thread
+                && parent.is_some_and(|p| !p.is_empty())
+                && parent_total.is_none()
+                && previous.is_none()
+                && events[0].1.last.as_deref() == Some(&events[0].1.counts);
+            let uncertain =
+                head.parent.is_some() && !head.referenced && prefix.is_none() && !fresh_child;
             let inherited = if head.referenced {
                 0
             } else {
-                parent.map_or(0, |p| copied_prefix(p, events, parent_total, previous))
+                prefix.unwrap_or_default()
             };
-            let missing =
-                head.parent.is_some() && parent.is_none_or(Vec::is_empty) && parent_total.is_none();
             for (index, &(log, e)) in events.iter().enumerate() {
                 // Difference within one thread before filtering. A copied
                 // prefix supplies the baseline. A reset starts fresh.
@@ -621,7 +698,7 @@ impl CallCache {
                         {
                             (e.counts.0 - i, e.counts.1 - o, e.counts.2 - c)
                         }
-                        _ => e.last.unwrap_or(e.counts),
+                        _ => e.last.as_deref().copied().unwrap_or(e.counts),
                     }
                 } else {
                     e.counts
@@ -636,7 +713,7 @@ impl CallCache {
                         e,
                         counts,
                         from..=to,
-                        missing || log.conversation.is_empty(),
+                        uncertain || log.conversation.is_empty(),
                     );
                 }
             }
@@ -684,30 +761,22 @@ fn copied_prefix(
     child: &[Candidate<'_>],
     parent_total: Option<Counts>,
     child_total: Option<Counts>,
-) -> usize {
+) -> Option<usize> {
     let (mut i, mut j) = (0, 0);
-    // A scan beginning inside either history keeps only its prior total.
-    match (parent_total, child_total) {
-        (Some(total), None) => {
-            let Some(n) = child
-                .iter()
-                .position(|(_, e)| e.cumulative && e.counts == total)
-            else {
-                return 0;
-            };
-            j = n + 1;
+    // The window may cut either or both sequences. Align the retained
+    // baseline of one side with a total still visible on the other side.
+    let after = |events: &[Candidate<'_>], total: Counts| {
+        events
+            .iter()
+            .position(|(_, e)| e.cumulative && e.counts == total)
+            .map(|n| n + 1)
+    };
+    if parent_total != child_total {
+        if let Some(n) = parent_total.and_then(|total| after(child, total)) {
+            j = n;
+        } else {
+            i = after(parent, child_total?)?;
         }
-        (None, Some(total)) => {
-            let Some(n) = parent
-                .iter()
-                .position(|(_, e)| e.cumulative && e.counts == total)
-            else {
-                return 0;
-            };
-            i = n + 1;
-        }
-        (a, b) if a != b => return 0,
-        _ => {}
     }
     while let (Some((_, a)), Some((_, b))) = (parent.get(i), child.get(j)) {
         if !a.cumulative || !b.cumulative || a.counts != b.counts {
@@ -716,8 +785,10 @@ fn copied_prefix(
         i += 1;
         j += 1;
     }
-    j
+    // Some(0) is an aligned baseline with no further copied events.
+    (i > 0 || j > 0 || parent_total.is_some()).then_some(j)
 }
+
 impl Scan {
     fn add(
         &mut self,
@@ -731,7 +802,7 @@ impl Scan {
         if span.contains(&e.at) {
             self.calls.push(Call {
                 provider,
-                conversation: e.session.as_ref().unwrap_or(&log.conversation).clone(),
+                conversation: e.owner(log).to_owned(),
                 account: log.account.clone(),
                 at: e.at,
                 input: if provider == "codex" {
@@ -741,7 +812,7 @@ impl Scan {
                 },
                 cached,
                 output,
-                cache_write: e.writes,
+                cache_write: (provider == "claude").then_some(e.writes),
                 uncertain,
             });
         }
@@ -915,5 +986,69 @@ mod tests {
         let wider = cache.scan(temp.path(), None, FROM - 1000, TO);
         assert_eq!(wider.calls.len(), 23);
         assert_eq!(wider.calls.iter().map(|c| c.input).sum::<u64>(), 24);
+    }
+    #[test]
+    fn a_stale_unfinished_walk_revisits_already_listed_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(temp.path().join(".codex/sessions")).unwrap();
+        let mut cache = CallCache::default();
+        cache.limits.entries = 1;
+        assert!(cache.scan(temp.path(), None, FROM, TO).resumable);
+        fs::write(
+            dir.join("new.jsonl"),
+            claude(1).replace("00:00:02", "00:00:33"),
+        )
+        .unwrap();
+        cache.limits = Limits::default();
+        let result = cache.scan(temp.path(), None, FROM + 31000, TO + 31000);
+        assert!(result.complete);
+        assert_eq!(result.calls.len(), 1);
+    }
+
+    #[test]
+    fn a_marker_split_between_requests_still_marks_an_oversized_usage_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large.jsonl");
+        let mut carry = None;
+        for marker in ["\"usage\"", "token_count", "session_meta"] {
+            let line = format!("{}{}\n", "x".repeat(29), marker);
+            fs::write(&path, &line).unwrap();
+            let mut broken = false;
+            for start in [0, 32] {
+                read_lines(&path, start, 32, 32, &mut carry, |line| {
+                    broken |= line.is_none();
+                    true
+                })
+                .unwrap();
+            }
+            assert!(broken, "{marker}");
+            assert!(carry.is_none());
+        }
+    }
+
+    #[test]
+    fn the_retained_event_budget_is_about_thirty_mib() {
+        eprintln!("inline record {} bytes", std::mem::size_of::<Event>());
+        let mut cache = CallCache::default();
+        assert!(cache.limits.retained_bytes <= 30 * 1024 * 1024);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let early = claude(1).replace("00:00:02", "00:00:01");
+        fs::write(dir.join("a.jsonl"), early + &claude(2)).unwrap();
+        // Two inline slots fit. Their message IDs push the second over budget.
+        cache.limits.retained_bytes = 2 * size_of::<Event>();
+        for _ in 0..2 {
+            let answer = cache.scan(temp.path(), None, FROM, TO);
+            assert!(!answer.complete);
+            assert!(!answer.resumable);
+            assert_eq!(answer.calls.len(), 1);
+        }
+        let shorter = cache.scan(temp.path(), None, FROM + 1000, TO);
+        assert!(shorter.complete);
+        assert_eq!(shorter.calls.len(), 1);
+        assert_eq!(shorter.calls[0].at, FROM + 1000);
     }
 }

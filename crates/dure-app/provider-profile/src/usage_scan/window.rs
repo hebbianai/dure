@@ -1,10 +1,14 @@
 //! Find a safe lower bound in chronological JSONL. Probe only complete
 //! records and never advance past an unverified timestamp.
-use super::{Log, MAX_LINE, read_lines};
+use super::{
+    Budget, CallCache, FileStamp, Input, Log, MAX_CACHED_FILES, MAX_LINE, codex_conversation_id,
+    read_lines,
+};
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const BLOCK: u64 = 128 * 1024;
@@ -58,6 +62,17 @@ fn lower_bound(path: &Path, size: u64, from: i64, deadline: Instant) -> io::Resu
 }
 
 impl Log {
+    fn read_header(&mut self, path: &Path, size: u64, from: i64) -> io::Result<()> {
+        // SessionMeta at the head owns the thread and fork identity.
+        read_lines(path, 0, size, MAX_LINE, &mut None, |line| {
+            if let Some(line) = line.filter(|l| l.contains("session_meta")) {
+                self.read("codex", line, from, &mut Default::default());
+            }
+            false
+        })?;
+        Ok(())
+    }
+
     pub(super) fn seek_window(
         &mut self,
         path: &Path,
@@ -71,13 +86,7 @@ impl Log {
             self.discarded = Some(from.saturating_sub(1));
             self.resume.parsed_bytes = start;
             if codex {
-                // SessionMeta at the head owns the thread and fork identity.
-                read_lines(path, 0, size, MAX_LINE, &mut None, |line| {
-                    if let Some(line) = line.filter(|l| l.contains("session_meta")) {
-                        self.read("codex", line, from, &mut Default::default());
-                    }
-                    false
-                })?;
+                self.read_header(path, size, from)?;
                 self.before = start;
             }
         }
@@ -119,7 +128,8 @@ impl Log {
                 }
             };
             self.before = start + skip as u64;
-            for bytes in buf[skip..].rsplit(|b| *b == b'\n') {
+            // The last record of an archived rollout may be half written.
+            for bytes in buf[skip..].rsplit(|b| *b == b'\n').skip(1) {
                 if let Ok(line) = std::str::from_utf8(bytes)
                     && line.contains("token_count")
                 {
@@ -133,5 +143,77 @@ impl Log {
             block = BLOCK;
         }
         Ok(())
+    }
+}
+
+// Only open an older rollout when a current fork names it. Its last
+// total is a baseline, never a call in the requested interval.
+impl CallCache {
+    pub(super) fn parent_totals(
+        &mut self,
+        logs: &mut HashMap<PathBuf, Log>,
+        inputs: &mut Vec<Input>,
+        older: Vec<(PathBuf, FileStamp)>,
+        budget: &mut Budget,
+    ) {
+        let mut parents: HashSet<_> = logs
+            .values()
+            .filter(|l| !l.referenced)
+            .filter_map(|l| l.parent.clone())
+            .collect();
+        for thread in logs.values().filter_map(|l| l.thread.as_ref()) {
+            parents.remove(thread);
+        }
+        for (path, stamp) in older {
+            if parents.is_empty() || logs.len() >= MAX_CACHED_FILES {
+                break;
+            }
+            // A rollout name is a cheap rejection filter. SessionMeta.id
+            // remains authoritative, including for renamed files.
+            if codex_conversation_id("", &path).is_some_and(|id| !parents.contains(&id)) {
+                continue;
+            }
+            if Instant::now() >= budget.deadline {
+                budget.complete = false;
+                budget.resumable = true;
+                break;
+            }
+            let mut log = self
+                .files
+                .remove(&path)
+                .filter(|l| l.stamp == stamp && l.discarded == Some(i64::MAX))
+                .unwrap_or_else(|| Log {
+                    stamp,
+                    before: stamp.size,
+                    discarded: Some(i64::MAX),
+                    ..Log::default()
+                });
+            if log.before > 0 {
+                if log.thread.is_none() && log.read_header(&path, stamp.size, i64::MAX).is_err() {
+                    continue;
+                }
+                if !log.thread.as_ref().is_some_and(|id| parents.contains(id)) {
+                    // Reuse the header when a continuation must search
+                    // several blocks or nonstandard rollout names.
+                    logs.insert(path, log);
+                    continue;
+                }
+                if log
+                    .previous_total(&path, i64::MAX, budget.deadline)
+                    .is_err()
+                {
+                    continue;
+                }
+                if log.before > 0 {
+                    budget.complete = false;
+                    budget.resumable = true;
+                }
+            }
+            if let Some(id) = &log.thread {
+                parents.remove(id);
+            }
+            inputs.push(("codex", path.clone(), stamp, None));
+            logs.insert(path, log);
+        }
     }
 }

@@ -74,7 +74,9 @@ show as "Unknown agent". With --account, calls with an unknown login are
 left out and counted separately in unknownAccountCalls. Use --account
 default for the provider's own login. The CLI continues an unfinished scan
 for up to about 30 seconds. In --json, resumable means another request
-can continue the scan. Deleted logs and work on other computers are not counted.
+can continue the scan. If it cannot resume, try a shorter span with
+--hours N. The longest span that fits depends on how much was logged.
+Deleted logs and work on other computers are not counted.
 
 register adds a login already signed in on the backend host, for a backend
 that predates add or a provider add does not sign in. Sign in there first,

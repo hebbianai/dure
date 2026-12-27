@@ -103,25 +103,7 @@ impl SqliteDomainStore {
         &self,
         provider: &ProviderIdV1,
     ) -> Result<Vec<(String, String, String)>, DomainStoreErrorV1> {
-        let query = sqlx::AssertSqlSafe(format!(
-            r#"
-            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
-                   COALESCE(a.given_name, a.display_name)
-            FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
-            WHERE selections.provider_id = ?1
-              AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
-              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
-                  WHERE {} AND closes.state = 'stopped')
-              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes removed
-                  WHERE removed.agent_id = selections.agent_id
-                    AND json_extract(removed.removal_json, '$.completedAtMs') IS NOT NULL)
-              AND selections.agent_id NOT IN (
-                  SELECT agent_id FROM agent_runtime_transitions
-                  WHERE state IN ('source_stopped','repair_required','target_started'))
-            ORDER BY 3, selections.agent_id
-        "#,
-            crate::agent_runtime_close::EFFECTIVE_CLOSE
-        ));
+        let query = sqlx::AssertSqlSafe(login_agent_query());
         sqlx::query_as(query)
             .bind(provider.as_str())
             .fetch_all(&self.pool)
@@ -138,7 +120,48 @@ impl SqliteDomainStore {
         provider: &ProviderIdV1,
         limit: i64,
     ) -> Result<Vec<UsageBinding>, DomainStoreErrorV1> {
-        const HISTORY: &str = r#"
+        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(HISTORY)
+            .bind(provider.as_str())
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("usage_bindings", error))?;
+        Ok(rows
+            .into_iter()
+            .map(|(agent_id, name, conversation, account, at)| UsageBinding {
+                agent_id,
+                name,
+                conversation,
+                account,
+                at,
+            })
+            .collect())
+    }
+}
+
+pub(super) fn login_agent_query() -> String {
+    format!(
+        r#"
+            SELECT json_extract(selection_json, '$.executionProfile.reference_id'), selections.agent_id,
+                   COALESCE(a.given_name, a.display_name)
+            FROM agent_runtime_selections AS selections JOIN agents a USING (agent_id)
+            WHERE selections.provider_id = ?1
+              AND json_extract(selection_json, '$.executionProfile.kind') = 'credential_reference'
+              AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes
+                  WHERE {} AND closes.state = 'stopped')
+              AND selections.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_closes
+                  WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL)
+              AND selections.agent_id NOT IN (
+                  SELECT agent_id FROM agent_runtime_transitions
+                  WHERE state IN ('source_stopped','repair_required','target_started'))
+            ORDER BY 3, selections.agent_id
+        "#,
+        crate::agent_runtime_close::EFFECTIVE_CLOSE
+    )
+}
+
+pub(super) const HISTORY: &str = r#"
         WITH current_binding(agent_id, conversation, account, at_ms) AS (
             SELECT s.agent_id, CASE s.interaction_profile WHEN 'native_cli'
                 THEN b.provider_conversation_id ELSE i.provider_conversation_ref END,
@@ -197,25 +220,8 @@ impl SqliteDomainStore {
         WHERE h.conversation IS NOT NULL
           -- A /clear on this provider ends the old conversation's association.
           AND (active.agent_id IS NULL OR active.conversation = h.conversation)
-          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes removed
-              WHERE removed.agent_id = h.agent_id AND json_extract(removed.removal_json, '$.completedAtMs') IS NOT NULL)
+          AND h.agent_id NOT IN (
+              SELECT agent_id FROM agent_runtime_closes
+              WHERE json_extract(removal_json, '$.completedAtMs') IS NOT NULL)
         LIMIT ?2
         "#;
-        let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(HISTORY)
-            .bind(provider.as_str())
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| map_sqlx("usage_bindings", error))?;
-        Ok(rows
-            .into_iter()
-            .map(|(agent_id, name, conversation, account, at)| UsageBinding {
-                agent_id,
-                name,
-                conversation,
-                account,
-                at,
-            })
-            .collect())
-    }
-}
