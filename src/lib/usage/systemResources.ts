@@ -3,6 +3,8 @@
 // 상태 표시줄은 곁눈으로 읽는 자리라 자릿수를 줄이는 쪽이 정확도보다 낫다:
 // "12%", "4.2GB", "세션 3"처럼 한 눈에 들어오는 길이로 자른다.
 
+import type { HoverFact } from "@/lib/ui/hoverFacts";
+
 export interface SystemResources {
 	cpuPercent: number;
 	memoryUsedBytes: number;
@@ -51,8 +53,8 @@ export function formatDiskFree(resources: SystemResources): string | null {
 	return formatBytes(free);
 }
 
-/** 위젯 title(호버) 한 줄 — 요약이 줄인 정보를 여기서 전부 말한다. */
-export function describeResources(
+/** The rows of the widget's hover, which says in full what the bar shortens. */
+export function resourceFacts(
 	resources: SystemResources,
 	sessions: number,
 	labels: {
@@ -61,17 +63,29 @@ export function describeResources(
 		sessions: string;
 		disk: string;
 	},
-): string {
-	const parts = [
-		`${labels.cpu} ${formatPercent(resources.cpuPercent)}`,
-		`${labels.memory} ${formatBytes(resources.memoryUsedBytes)} / ${formatBytes(
-			resources.memoryTotalBytes,
-		)}`,
-		`${labels.sessions} ${sessions}`,
+): HoverFact[] {
+	const facts = [
+		{
+			id: "cpu",
+			label: labels.cpu,
+			value: formatPercent(resources.cpuPercent),
+		},
+		{
+			id: "memory",
+			label: labels.memory,
+			value: `${formatBytes(resources.memoryUsedBytes)} / ${formatBytes(
+				resources.memoryTotalBytes,
+			)}`,
+		},
+		{ id: "sessions", label: labels.sessions, value: String(sessions) },
 	];
 	const free = formatDiskFree(resources);
 	if (free !== null && resources.diskTotalBytes) {
-		parts.push(`${labels.disk} ${free} / ${formatBytes(resources.diskTotalBytes)}`);
+		facts.push({
+			id: "disk",
+			label: labels.disk,
+			value: `${free} / ${formatBytes(resources.diskTotalBytes)}`,
+		});
 	}
-	return parts.join(" · ");
+	return facts;
 }

@@ -12,6 +12,12 @@ const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 });
 
 describe("agentNow", () => {
+	it("dates a manual compaction without inventing a turn", () => {
+		const runtime = { ...running(undefined), activity: "waiting" as const, compactingSinceUnixMs: 123 };
+		expect(agentNow("waiting", { runtime })).toEqual({ kind: "responding", display: "working", compactingSinceMs: 123 });
+		expect(agentNow("waiting", { runtime, observed: false })).toBeUndefined();
+	});
+
 	it("says an agent works or connects, as its mark names it, since the person's message waits for its answer", () => {
 		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
 		expect(agentNow("connecting")).toEqual({ kind: "responding", display: "connecting" });
@@ -160,6 +166,7 @@ describe("agentNow", () => {
 		expect(reportedError(chat, state({ s: error }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { there: { a: said({}) } }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { here: { a: said({}) } }))).toEqual({});
+		expect(reportedError(chat, state({}, { here: { a: said({ attentionSinceUnixMs: 5 }) } }))).toEqual({ sinceMs: 5 });
 		expect(reportedError(chat, state({}, { here: { a: said({ interactionSessionId: "before" }) } }))).toBeUndefined();
 		expect(reportedError(chat, state({}, { here: { a: said({ wait: { kind: "resume" } }) } }))).toEqual({ promptWaits: true });
 	});

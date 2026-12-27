@@ -8,7 +8,6 @@ import {
 	LayoutGrid,
 	MessagesSquare,
 	Pin,
-	Plug,
 	Settings,
 	Workflow,
 } from "lucide-react";
@@ -88,11 +87,7 @@ const RAIL_ICONS: Record<RailViewId, ComponentType<{ className?: string }>> = {
 	files: Folder,
 	github: GitBranch,
 	automations: Workflow,
-	extension: Plug,
 };
-
-/** Plugins sits below the divider, after the plugins' own views. */
-const BELOW_DIVIDER: ReadonlySet<RailViewId> = new Set(["extension"]);
 
 /** What a click on the item you are already on will do. */
 function railToggleHint(sidebarOpen: boolean): string {
@@ -330,10 +325,8 @@ export function ActivityRail({
 		);
 	};
 
-	const placed = (place: "rail" | "more", below: boolean) =>
-		RAIL_VIEWS.filter(
-			(view) => views.place(view.id) === place && BELOW_DIVIDER.has(view.id) === below,
-		);
+	const placed = (place: "rail" | "more") =>
+		RAIL_VIEWS.filter((view) => views.place(view.id) === place);
 	// The open view's icon may be off the rail (hidden while open, or saved
 	// before it was): then "More", where it is listed, wears the chip.
 	const openInMore =
@@ -409,15 +402,14 @@ export function ActivityRail({
 			)}
 			style={{ width: SIDEBAR_RAIL_WIDTH }}
 		>
-			{placed("rail", false).map(viewItem)}
+			{placed("rail").map(viewItem)}
 			{/* The divider parts the views from the plugins' own. It sits right
 			    below the views (2061:13945: 8px margin, a 24px line), not at the
-			    rail's foot. With no plugin view and no Plugins after it, the
-			    divider is alone and hides. */}
+			    rail's foot. With no plugin view after it, the divider is alone and
+			    hides. */}
 			<div className="flex flex-col items-center gap-1">
 				<div className="my-2 h-px w-6 bg-glass-hairline only:hidden" />
 				{views.plugins("rail").map(pluginItem)}
-				{placed("rail", true).map(viewItem)}
 			</div>
 			<DropdownMenu open={moreOpen} onOpenChange={setMoreOpen}>
 				<DropdownMenuTrigger asChild>
@@ -440,7 +432,7 @@ export function ActivityRail({
 					<DropdownMenuLabel className="hidden max-w-56 font-normal only:block">
 						{t("sidebar.rail.moreEmpty")}
 					</DropdownMenuLabel>
-					{placed("more", false).map(moreViewItem)}
+					{placed("more").map(moreViewItem)}
 					{views.plugins("more").map((contribution) => {
 						const containerKey = pluginSidebarContainerKey(contribution);
 						return moreItem(
@@ -450,7 +442,6 @@ export function ActivityRail({
 							() => showPluginView(containerKey),
 						);
 					})}
-					{placed("more", true).map(moreViewItem)}
 				</DropdownMenuContent>
 			</DropdownMenu>
 			{updateCount > 0 ? (

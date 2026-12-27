@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
+import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
 import { useWorkAccountSwitch } from "@/components/work/useWorkAccountSwitch";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { AccountSwitchFailure } from "@/lib/agents/accountSwitchFailure";
@@ -364,6 +365,30 @@ it("drops an old press's reason once the account menu's switch answered the fail
 	expect(screen.getByRole("button", { name: t("agents.chat.recovery.chooseAccount") })).toBeTruthy();
 });
 
+it.each([
+	{ from: "its card", failedAtMs: 11_020 },
+	{ from: "the account menu", failedAtMs: 11_021 },
+])("counts a switch pressed in $from as the answer once the agent arrives, though it ended in an error", async ({ from, failedAtMs }) => {
+	anotherAccount();
+	calls.move.mockRejectedValue(new Error("no answer in time"));
+	const view = failed("usage_limit", {}, agent, true, failedAtMs);
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	if (from === "the account menu") {
+		const about = renderHook(() => useWorkAccountSwitch(agent));
+		await act(async () => about.result.current.switcher?.onSwitch("acc-spare"));
+		about.unmount();
+	}
+	expect(screen.getByText("no answer in time")).toBeTruthy();
+	view.unmount();
+	const arrived = { ...agent, credentialId: "acc-spare" };
+	useStore.setState({ agents: [arrived] });
+	failed("usage_limit", {}, arrived, true, failedAtMs);
+	await act(async () => {});
+	expect(screen.queryByText("no answer in time")).toBeNull();
+	expect(usageLimitHandoffState.read("chatty", failedAtMs)?.result).toEqual({ kind: "completed", continues: false });
+});
+
 it("leaves the account to the backend while its own recovery answers the failure", async () => {
 	anotherAccount();
 	const fixture = chatComposerSessionFixture("claude");
@@ -718,4 +743,185 @@ it("takes the colour of what waits for the person at a limit, and red for a real
 	cleanup();
 	failed("provider_error");
 	expect(tone()).toBe("danger");
+});
+
+/** A terminal Claude agent stopped at Claude's own limit dialog, where the
+ * Host reports only `input_required` + `terminal_dialog` and the backend
+ * lists the episode in `limitsReached` (#4592). */
+function limitDialogInTerminal(
+	workBeside: boolean,
+	failedAtMs: number,
+	resetsAtMs?: number,
+	shown: Agent = terminal,
+	line = <p>the line</p>,
+) {
+	const attentionId = `dialog-${failedAtMs}`;
+	useStore.setState({
+		agents: [shown],
+		sessionAgentRuntimeState: {
+			"s-chatty": {
+				terminalEpoch: "epoch-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "input_required",
+				attentionId,
+				attentionSinceUnixMs: failedAtMs,
+				inputReason: "terminal_dialog",
+				source: "provider_event",
+			},
+		},
+		sessionAgentRuntimeObservers: {
+			"s-chatty": { "obs-1": "epoch-1" },
+		},
+	});
+	useAgentAttention.setState({
+		displayStates: { chatty: "input" },
+		recoveryLimits:
+			resetsAtMs === undefined
+				? {}
+				: {
+						chatty: {
+							agentId: "chatty",
+							terminalEpoch: "epoch-1",
+							attentionId,
+							resetsAtMs,
+						},
+					},
+	});
+	return render(
+		<WorkConversationArea rowKey="row" sideOpen={workBeside} openWork={workBeside ? undefined : openWork}>
+			<WorkAgentAsks agent={shown} line={line} />
+		</WorkConversationArea>,
+	);
+}
+
+it.each([
+	{ beside: false, failedAtMs: 14_001 },
+	{ beside: true, failedAtMs: 14_002 },
+])("shows the limit card and switches in one press at Claude's limit dialog, with work beside: $beside (#4592)", async ({ beside, failedAtMs }) => {
+	calls.move.mockReturnValue(new Promise(() => {}));
+	const resetsAtMs = Date.now() + 3_600_000;
+	anotherAccount();
+	usage = [read("acc-team", 30), read("acc-spare", 10)];
+	limitDialogInTerminal(beside, failedAtMs, resetsAtMs);
+	expect(document.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("attention");
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+	// Shows the backend's reset time even when the local usage snapshot lacks one.
+	expect(
+		screen.getByText(
+			t("agents.chat.turnFailure.resets", {
+				time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()),
+			}),
+		),
+	).toBeTruthy();
+	// Never offers Go on, since the dialog holds the terminal's keys.
+	expect(screen.queryByRole("button", { name: goOn })).toBeNull();
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-spare");
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+});
+
+it("keeps the plain waiting line for a terminal dialog not reported in limitsReached (#4592)", () => {
+	limitDialogInTerminal(false, 14_003, undefined);
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+	cleanup();
+	// A stale limitsReached from an earlier dialog does not match this one.
+	limitDialogInTerminal(false, 14_004, undefined);
+	act(() =>
+		useAgentAttention.setState({
+			recoveryLimits: {
+				chatty: {
+					agentId: "chatty",
+					terminalEpoch: "epoch-1",
+					attentionId: "dialog-other",
+					resetsAtMs: Date.now() + 3_600_000,
+				},
+			},
+		}),
+	);
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("does not force-open the terminal side panel for Claude's limit dialog, but still does for other dialogs (#4592)", () => {
+	const resetsAtMs = Date.now() + 3_600_000;
+	limitDialogInTerminal(false, 14_005, undefined);
+	cleanup();
+	const { result, rerender } = renderHook(() => useWorkAttentionRouting(terminal));
+	expect(result.current.dialog).toBe(JSON.stringify(["s-chatty", "epoch-1", "dialog-14005"]));
+	act(() =>
+		useAgentAttention.setState({
+			recoveryLimits: {
+				chatty: {
+					agentId: "chatty",
+					terminalEpoch: "epoch-1",
+					attentionId: "dialog-14005",
+					resetsAtMs,
+				},
+			},
+		}),
+	);
+	rerender();
+	expect(result.current.dialog).toBeUndefined();
+});
+
+it("does not leak a stale limitsReached reset time onto a newer typed rate_limit error (#4592)", () => {
+	const staleResetAtMs = Date.now() + 3_600_000;
+	anotherAccount();
+	usage = [read("acc-team", 30), read("acc-spare", 10)];
+	failedInTerminal("rate_limit", false, 14_006);
+	act(() =>
+		useAgentAttention.setState({
+			recoveryLimits: {
+				chatty: {
+					agentId: "chatty",
+					terminalEpoch: "epoch-earlier",
+					attentionId: "dialog-earlier",
+					resetsAtMs: staleResetAtMs,
+				},
+			},
+		}),
+	);
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.rateLimit"));
+	expect(
+		screen.queryByText(
+			t("agents.chat.turnFailure.resets", {
+				time: dayAndClockIn(currentLang(), staleResetAtMs, Date.now()),
+			}),
+		),
+	).toBeNull();
+});
+
+it("keeps unchanged recoveryLimits entry references stable when another agent changes (#4592)", () => {
+	const limitA = {
+		agentId: "a",
+		terminalEpoch: "epoch-a",
+		attentionId: "dialog-a",
+		resetsAtMs: 1_000,
+	};
+	const limitB = {
+		agentId: "b",
+		terminalEpoch: "epoch-b",
+		attentionId: "dialog-b",
+		resetsAtMs: 2_000,
+	};
+	useAgentAttention.getState().setRecoveryFacts({
+		waits: {},
+		signedOutSwitches: {},
+		unknown: {},
+		limitsReached: { a: { ...limitA } },
+	});
+	const firstA = useAgentAttention.getState().recoveryLimits.a;
+	useAgentAttention.getState().setRecoveryFacts({
+		waits: {},
+		signedOutSwitches: {},
+		unknown: {},
+		limitsReached: { a: { ...limitA }, b: { ...limitB } },
+	});
+	expect(useAgentAttention.getState().recoveryLimits.a).toBe(firstA);
+	expect(useAgentAttention.getState().recoveryLimits.b).toEqual(limitB);
 });

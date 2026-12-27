@@ -1,6 +1,9 @@
 //! Real Work receipts, simulated provider histories and workspace time.
 use super::*;
 
+#[path = "personal_typed_reply_tests.rs"]
+mod typed;
+
 const DAY: i64 = 86_400_000;
 
 /// Measure real route passes with independent Work stores and provider files.

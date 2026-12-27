@@ -435,6 +435,11 @@ export interface TeamMessage {
 	notDelivered?: readonly TeamNotDelivered[];
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
+	/** It is a newer version of an earlier message: `first` is the oldest
+	 * version, whose number every later one names. */
+	replaces?: { first: number };
+	/** The version sent after it, which may have been deleted since. */
+	replacedBy?: number;
 }
 
 /** Someone in a conversation besides the one who asks. */

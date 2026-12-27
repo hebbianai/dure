@@ -449,7 +449,7 @@ describe("pane action menu surfaces", () => {
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: "현재 빌드로 재호스트" }),
+      await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" }),
     ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "권한 모드 변경…" }),

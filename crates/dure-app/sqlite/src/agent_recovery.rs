@@ -2079,6 +2079,7 @@ async fn update_native_continuation(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeRecoveryCandidateV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// The Agent has a native attempt that still owns work.
     pub unfinished_attempt: bool,
     /// See `NativeTerminalAgentV1::recovery_candidate`: `false` for an Agent
@@ -2137,6 +2138,7 @@ const READS_QUOTA_GROUPS: &str = "(selections.provider_id IN (SELECT value FROM 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTerminalAgentV1 {
     pub agent_id: AgentIdV1,
+    pub provider_id: ProviderIdV1,
     /// Native account recovery lists the Agent too, as
     /// `agent_native_recovery_candidates` does, for its provider's switching
     /// or continuing policy or its unfinished attempt. Not for an Agent that
@@ -2157,6 +2159,7 @@ impl From<NativeRecoveryCandidateV1> for NativeTerminalAgentV1 {
     fn from(candidate: NativeRecoveryCandidateV1) -> Self {
         Self {
             agent_id: candidate.agent_id,
+            provider_id: candidate.provider_id,
             recovery_candidate: candidate.recovers,
             unfinished_attempt: candidate.unfinished_attempt,
             reads_quota_groups: candidate.reads_quota_groups,
@@ -2179,6 +2182,7 @@ async fn native_recovery_candidates_on(
         .into_iter()
         .map(|agent| NativeRecoveryCandidateV1 {
             agent_id: agent.agent_id,
+            provider_id: agent.provider_id,
             unfinished_attempt: agent.unfinished_attempt,
             recovers: agent.recovery_candidate,
             reads_quota_groups: agent.reads_quota_groups,
@@ -2201,7 +2205,9 @@ async fn native_terminal_agents_on(
     let (open, operation) = if every_provider {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -2213,7 +2219,9 @@ async fn native_terminal_agents_on(
     } else {
         (
             format!(
-                "SELECT selections.agent_id AS agent_id, COALESCE({RECOVERS}, 0) AS candidate, \
+                "SELECT selections.agent_id AS agent_id, \
+                 selections.provider_id AS selection_provider, NULL AS recovery_provider, \
+                 COALESCE({RECOVERS}, 0) AS candidate, \
                  0 AS unfinished, {READS_QUOTA_GROUPS} AS quota_groups \
                  FROM agent_runtime_selections AS selections \
                  LEFT JOIN provider_recovery_policies AS policies \
@@ -2227,10 +2235,12 @@ async fn native_terminal_agents_on(
     let quota_group_providers =
         serde_json::to_string(&dure_app::quota_group_providers_v1().collect::<Vec<_>>())
             .map_err(|error| serialization("quota group providers", error))?;
-    let rows = sqlx::query_as::<_, (String, bool, bool, bool)>(AssertSqlSafe(format!(
-        "SELECT agent_id, MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
+    let rows = sqlx::query_as::<_, (String, String, bool, bool, bool)>(AssertSqlSafe(format!(
+        "SELECT agent_id, COALESCE(MAX(selection_provider), MAX(recovery_provider)), \
+         MAX(candidate), MAX(unfinished), MAX(quota_groups) FROM ({open} \
          AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE}) \
-         UNION ALL SELECT agent_id, 1, 1, 0 FROM agent_recoveries \
+         UNION ALL SELECT agent_id, NULL, json_extract(record_json, '$.providerId'), 1, 1, 0 \
+         FROM agent_recoveries \
          WHERE json_extract(record_json, '$.nativeFailure') IS NOT NULL AND {UNFINISHED}) \
          WHERE ?1 IS NULL OR agent_id > ?1 GROUP BY agent_id ORDER BY agent_id LIMIT ?2"
     )))
@@ -2242,10 +2252,19 @@ async fn native_terminal_agents_on(
     .map_err(|error| map_sqlx(operation, error))?;
     rows.into_iter()
         .map(
-            |(agent_id, recovery_candidate, unfinished_attempt, reads_quota_groups)| {
+            |(
+                agent_id,
+                provider_id,
+                recovery_candidate,
+                unfinished_attempt,
+                reads_quota_groups,
+            )| {
                 Ok(NativeTerminalAgentV1 {
                     agent_id: AgentIdV1::new(agent_id)
                         .map_err(|error| corrupt_identifier("native recovery candidate", error))?,
+                    provider_id: ProviderIdV1::new(provider_id).map_err(|error| {
+                        corrupt_identifier("native recovery candidate provider", error)
+                    })?,
                     recovery_candidate,
                     unfinished_attempt,
                     reads_quota_groups,

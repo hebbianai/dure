@@ -188,6 +188,10 @@ dure run "implement user authentication"
 dure run --prompt-file brief.md
 dure run --prompt-file - < brief.md
 
+# Check for other live owners. New local terminal Runs claim the issue.
+# A warning leaves the start in place. Numbers in the brief have no effect.
+dure run --issue 245 --prompt-file brief.md
+
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
 dure run --path /workspace/project "run the full test suite"
@@ -523,9 +527,11 @@ in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 
 A Claude terminal agent you start works without Code Mode while its account hasn't
 agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
-question. `dure run` says so the same way. To agree once for the account, the user
-starts a Claude terminal agent on it in the app and answers Yes there; never answer it
-for them.
+question. The same holds for `dure run` in a cron job or script, where none of its
+streams is a terminal. `dure run` says so the same way. If such a script's start
+first waits until the user trusts its folder, it goes on as the user's, and Claude asks.
+To agree once for the account, the user starts a Claude terminal agent on it in the app
+and answers Yes there; never answer it for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -764,8 +770,8 @@ In a Terminal session, exiting Claude Code stops background tasks, and "Move to
 background and exit" keeps the conversation running without a pane on the old
 account.
 The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
-restarts its provider process, so background work it started (shells, subagents,
-workflows) ends with it and is not resumed. Not every session reports that work
+restarts its provider process, so it loses background work it started (shells,
+subagents, workflows), though a script may run on by itself. Not every session reports that work
 before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
@@ -775,8 +781,9 @@ the switch as waiting. Stderr names what it waits on, and again when that differ
 ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
 so nothing switches later; only a command killed outright leaves it waiting until
 its timeout. Background work that still holds it after ten minutes comes with the
-command that goes on without it (`--end-background-work` and its IDs). It ends that
-work for good, so run it only when the person, or the agent whose work it is, agrees.
+command that goes on without it (`--without-background-work` and its IDs). The session
+loses that work, though a script it started may run on by itself, so run it only when
+the person, or the agent whose work it is, agrees.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
@@ -1957,6 +1964,19 @@ EOF
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
+
+When you send a file again because it changed, say which message it replaces:
+the receipt of a message with files gives its number.
+
+```sh
+dure notify --replaces 41 --file ./plan.png -- "The legend is under the chart now"
+```
+
+The person sees the newest version, with the earlier ones folded under it, so
+your words say what changed. Any version's number will do: the newest one is
+replaced. It is quiet unless the person wrote after the version it replaces.
+Only messages of yours with files are replaced, not a question or your final
+response.
 
 When work on the person's message takes more than a minute, first say what you
 are doing with `dure notify --progress -- "Running the full check, about four

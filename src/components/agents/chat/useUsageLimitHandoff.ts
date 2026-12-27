@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
 	type ProviderMoveOffer,
 	recoveryAnswers,
@@ -222,18 +222,6 @@ export function useUsageLimitHandoff({
 			throw error;
 		}
 	}, [answerOnce, move, accountMovesLocked]);
-	// A move that ended in an error and got there after all, by itself or by
-	// the person's hand, answers its failure then (#2662). Any surface of the
-	// agent that sees it there says so, whichever pressed it, and also when
-	// the agent got there before the error came back.
-	const endedInError = episode?.result.kind === "failed";
-	useEffect(() => {
-		if (!endedInError || currentCredentialId === undefined) return;
-		usageLimitHandoffState.arrived(agentId, {
-			provider,
-			credentialId: currentCredentialId,
-		});
-	}, [agentId, provider, currentCredentialId, endedInError]);
 	const pressed =
 		press && press.failureAtMs === credentialFailure?.createdAtMs
 			? press

@@ -7,6 +7,14 @@ import { DEFAULT_SETTINGS_PREFERENCES, saveSettingsPreferences } from "./setting
 describe("mobile message resolution", () => {
 	beforeEach(() => localStorage.clear());
 
+	it("uses one Korean form with or without the agent’s name", () => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
+		expect(t("common.compacting")).toBe("대화 압축 중");
+		expect(t("common.compactingConversation")).toBe("대화 압축 중");
+		expect(t("talk.delivery.compacting", { agent: "릴리스 점검" })).toBe("압축이 끝나면 릴리스 점검에게 전달됩니다.");
+		expect(t("chat.sentWhileCompacting")).toBe("압축이 끝나면 에이전트에게 전달됩니다.");
+	});
+
 	it.each([
 		["en", "verify", "Restart Dure on the computer"],
 		["ko", "verify", "컴퓨터에서 Dure를 다시 시작"],

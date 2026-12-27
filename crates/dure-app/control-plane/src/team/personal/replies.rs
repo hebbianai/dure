@@ -216,6 +216,7 @@ impl Opened {
             client_id: turn.client_id.clone(),
             ask: said.ask.map(Box::new),
             answers: None,
+            replaces: None,
             signed: None,
         };
         let post = match outgoing(&post) {

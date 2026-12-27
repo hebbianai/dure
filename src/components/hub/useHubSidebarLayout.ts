@@ -36,6 +36,7 @@
  * them keeps to the change-only rule above.
  */
 
+import { createChatCompactionTimes } from "@/lib/agents/structuredAgentRuntime";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { readerMessageUnanswered } from "@/lib/team/recentConversations";
@@ -165,6 +166,11 @@ export function useHubSidebarLayoutForSpaces(
 	// phone's home answers beside the row's `displayState`, or its question.
 	const runtimeStates = useStore((state) => state.sessionAgentRuntimeState);
 	const tiers = useStore((state) => state.structuredAgentRuntimeTiers);
+	const chatCompactionTimes = useMemo(createChatCompactionTimes, []);
+	const compactingSince = useMemo(
+		() => chatCompactionTimes(agents, tiers),
+		[chatCompactionTimes, agents, tiers],
+	);
 	const verdicts = useSyncExternalStore(subscribeSettledWork, settledWorkVerdicts);
 	// Subscribe only to messages already read by the app. No new watch.
 	const list = directConversations();
@@ -233,18 +239,28 @@ export function useHubSidebarLayoutForSpaces(
 				presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
 				restingAfterFailure[agent.id],
 			);
-			if (displayState !== "working") return { displayState };
+			if (displayState !== "working" && displayState !== "waiting") return { displayState };
 			const runtime = runtimeStates[agent.sessionId];
 			const row = directOfAgent(directs, agentBackendProfileId(agent), agent.id);
 			const now = agentNow(displayState, {
 				runtime,
+				chatCompactingSinceMs: compactingSince.get(agent.id),
 				observed: hasSessionAgentRuntimeObservation(runtime, observers[agent.sessionId]),
 				askedAtMs: row && readerMessageUnanswered(row) ? row.newest.atMs : undefined,
 				activityAtMs: sessionActivity[agent.sessionId]?.at,
 			});
 			return { displayState, now };
 		},
-		[displayStates, activity, restingAfterFailure, runtimeStates, observers, directs, sessionActivity],
+		[
+			displayStates,
+			activity,
+			restingAfterFailure,
+			runtimeStates,
+			observers,
+			directs,
+			sessionActivity,
+			compactingSince,
+		],
 	);
 
 	/** What the agent's backend recovery does and keeps for it, as the
@@ -252,7 +268,7 @@ export function useHubSidebarLayoutForSpaces(
 	const recoveryOf = useMemo(
 		() => (agent: Agent) => ({
 			continuesAtMs: recoveryWaits[agent.id],
-			limitResetsAtMs: recoveryLimits[agent.id],
+			limitResetsAtMs: recoveryLimits[agent.id]?.resetsAtMs,
 			restingSinceMs: restingSince[agent.id],
 			waitsForLead: waitsForLead[agent.id],
 			switchingAccount: switchingAccount[agent.id],
@@ -276,7 +292,8 @@ export function useHubSidebarLayoutForSpaces(
 		() => (agent: Agent) => {
 			const counted = turns[agent.id];
 			return {
-				settledAtMs: settled.get(agent),
+				settledAtMs: settled.finished.get(agent),
+				stoppedAtMs: settled.stopped.get(agent),
 				read: readMarksKnown[agent.id] && counted ? agentResultRead(counted, readMarks[agent.id]) : undefined,
 			};
 		},

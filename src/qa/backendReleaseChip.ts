@@ -168,9 +168,11 @@ function facts(view: View) {
 			: null,
 		tooltip:
 			view === "titlebar"
-				? Array.from(
-						tooltip()?.querySelectorAll("span > span") ?? [],
-						(line) => line.textContent,
+				? ["label", "description"].flatMap(
+						(part) =>
+							tooltip()
+								?.querySelector(`[data-slot="tooltip-${part}"]`)
+								?.textContent?.split("\n") ?? [],
 					)
 				: [],
 		backendsInNavigation:

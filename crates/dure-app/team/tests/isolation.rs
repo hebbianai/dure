@@ -236,6 +236,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         client_id: dure_team::id::ClientId::new("c-1").expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     assert_eq!(
@@ -263,6 +264,7 @@ fn a_personal_organization_holds_its_person_and_their_agents_and_nobody_else() {
         client_id: dure_team::id::ClientId::new("c-2").expect("valid"),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     assert_eq!(

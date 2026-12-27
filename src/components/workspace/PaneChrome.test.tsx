@@ -405,7 +405,7 @@ async function findUpdateMenuItem() {
 
 async function findRehostMenuItem() {
   openPaneMenu();
-  return await screen.findByRole("menuitem", { name: "현재 빌드로 재호스트" });
+  return await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" });
 }
 
 beforeEach(() => {
@@ -789,6 +789,24 @@ describe("PaneChrome", () => {
 
     expect(container.querySelector('[data-agent-tone="attention"]')).toBeTruthy();
     expect(container.querySelector('[data-agent-tone="live"]')).toBeNull();
+  });
+
+  it("shows a working mark for manual compaction without changing the waiting state", () => {
+    const agent = makeAgent({ id: "manual" });
+    useStore.setState({ agents: [agent], agentActivity: { [agent.id]: "waiting" } });
+    const { container } = renderAgentPane(agent);
+    const mark = () => container.querySelector(WORKING_MARK);
+    expect(mark()).toBeNull();
+    const show = (since?: number) => act(() => useStore.setState({
+      sessionAgentRuntimeState: {
+        [agent.sessionId]: { ...terminalRuntime("waiting"), compactingSinceUnixMs: since },
+      },
+    }));
+    show(Date.now());
+    expect(mark()).toBeTruthy();
+    expect(useStore.getState().agentActivity[agent.id]).toBe("waiting");
+    show();
+    expect(mark()).toBeNull();
   });
 
   it("keeps an exact managed Host working state across hydration and a stale exit", () => {
@@ -1400,7 +1418,7 @@ describe("PaneChrome", () => {
     expect(screen.queryByText(/web-dev/)).toBeNull();
     const hint = await hoverHint(badge);
     expect(hint).toContain("web-dev");
-    expect(hint).toContain("host 0.1.1+abcdef123456");
+    expect(hint).toContain("0.1.1+abcdef123456");
     expect(hint).toContain("standalone");
   });
 
@@ -1782,7 +1800,7 @@ describe("PaneChrome", () => {
     openPaneMenu();
 
     expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 재호스트" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 다시 시작" })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /버전으로 업데이트/ })).toBeNull();
   });
 
@@ -1867,7 +1885,7 @@ describe("PaneChrome", () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: /^새로고침/ }));
       await waitFor(() => expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce());
       expect(retainedPane.parentElement?.hasAttribute("inert")).toBe(true);
-      expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
+      expect(screen.getByRole("status").textContent).toContain("다시 시작하는 중…");
       fireEvent.contextMenu(container.querySelector(".pane-chrome") as HTMLElement);
       for (const name of [/^새로고침/, UPDATE_ITEM]) {
         const item = await screen.findByRole("menuitem", { name });
@@ -1889,7 +1907,7 @@ describe("PaneChrome", () => {
     useStore.setState({ agents: [agent] });
     renderAgentPane(agent);
     openPaneMenu();
-    await screen.findByRole("menuitem", { name: "현재 빌드로 재호스트" });
+    await screen.findByRole("menuitem", { name: "현재 빌드로 다시 시작" });
     expect(screen.queryByRole("menuitem", { name: /^새로고침/ })).toBeNull();
   });
 
@@ -1995,15 +2013,15 @@ describe("PaneChrome", () => {
       } else {
         fireEvent.click(await findRehostMenuItem());
       }
-      expect(header?.textContent).not.toContain("재호스트 중…");
-      expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
+      expect(header?.textContent).not.toContain("다시 시작하는 중…");
+      expect(screen.getByRole("status").textContent).toContain("다시 시작하는 중…");
       act(() => {
         seedTestPaneHealth(healthId, {
           state: "error", reason: "transport_closed", updatedAt: 1,
         });
       });
       expect(screen.queryByText("연결 오류")).toBeNull();
-      expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
+      expect(screen.getByRole("status").textContent).toContain("다시 시작하는 중…");
       expect(getHmuxPaneHealth(healthId)?.state).toBe("error");
 
       await act(async () => {
@@ -2012,7 +2030,7 @@ describe("PaneChrome", () => {
         });
         finishRehost();
       });
-      expect(screen.queryByText("재호스트 중…")).toBeNull();
+      expect(screen.queryByText("다시 시작하는 중…")).toBeNull();
       expect(screen.queryByText("연결 오류")).toBeNull();
       expect(container.querySelector(".pane-chrome")).toBe(header);
     },
@@ -2031,14 +2049,14 @@ describe("PaneChrome", () => {
     await waitFor(() =>
       expect(refreshMocks.resumeExactManagedAgentPane).toHaveBeenCalledOnce(),
     );
-    expect(screen.getByRole("status").textContent).toContain("재호스트 중…");
+    expect(screen.getByRole("status").textContent).toContain("다시 시작하는 중…");
     await act(async () => {
       seedTestPaneHealth(`detached:agent:${agent.id}`, {
         state: "error", reason: "transport_closed", updatedAt: 1,
       });
       failRehost(new Error("rehost failed"));
     });
-    expect(screen.queryByText("재호스트 중…")).toBeNull();
+    expect(screen.queryByText("다시 시작하는 중…")).toBeNull();
     expect(screen.getByText("연결 오류")).toBeTruthy();
   });
 
@@ -2343,7 +2361,7 @@ describe("PaneChrome", () => {
     await waitFor(() =>
       expect(toastMocks.show).toHaveBeenCalledWith(waits, { paneId }),
     );
-    expect(screen.queryByText("재호스트 중…")).toBeNull();
+    expect(screen.queryByText("다시 시작하는 중…")).toBeNull();
     await waitFor(() => expect(updateMocks.update).toHaveBeenCalledOnce());
     expect(getAgentUpdateRun().rows).toEqual([
       expect.objectContaining({ agentId: localAgent.id, state: expect.objectContaining({ kind: "waiting" }) }),
@@ -2519,7 +2537,7 @@ describe("PaneChrome", () => {
       renderAgentPane(remoteAgent, { binding, sessionId: binding.sessionId });
 
       expect(
-        screen.queryByRole("button", { name: "현재 빌드로 재호스트" }),
+        screen.queryByRole("button", { name: "현재 빌드로 다시 시작" }),
       ).toBeNull();
       const action = await findRehostMenuItem();
       expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
@@ -2625,7 +2643,7 @@ describe("PaneChrome", () => {
 
     expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 재호스트" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "현재 빌드로 다시 시작" })).toBeNull();
   });
 
   it("keeps an observer-bound standalone rehost only in the pane menu", async () => {
@@ -2650,7 +2668,7 @@ describe("PaneChrome", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "현재 빌드로 재호스트" }),
+      screen.queryByRole("button", { name: "현재 빌드로 다시 시작" }),
     ).toBeNull();
     expect(await findRehostMenuItem()).toBeTruthy();
   });

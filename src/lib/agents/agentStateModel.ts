@@ -90,6 +90,7 @@ export interface HmuxStateInput {
   /** When that attention began, on the Host's clock (Unix ms). Older Hosts
    * and backends omit it. */
   attentionSinceUnixMs?: number;
+  compactingSinceUnixMs?: number;
   /** Host-owned observation authority. */
   source?:
     | "provider_event"

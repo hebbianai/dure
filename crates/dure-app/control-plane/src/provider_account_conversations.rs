@@ -73,7 +73,7 @@ fn failed(error: String) -> ProviderCredentialLaunchFailureV1 {
 
 /// `path` as a person reads it: under `~` where it is in the home folder.
 fn shown(path: &Path, home: &Path) -> String {
-    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    let home = dunce::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     path.strip_prefix(&home).map_or_else(
         |_| path.display().to_string(),
         |inside| format!("~/{}", inside.display()),
