@@ -229,8 +229,12 @@ fn provide(
     choose(
         tools,
         triple,
-        |digest| installed(opts, digest).or_else(earlier),
-        |bytes, digest| ensure_inner(opts, bytes, digest),
+        |digest| {
+            installed(opts, digest)
+                .inspect(|_| tools.provided())
+                .or_else(earlier)
+        },
+        |bytes, digest| ensure_inner(opts, bytes, digest).inspect(|_| tools.provided()),
     )
 }
 

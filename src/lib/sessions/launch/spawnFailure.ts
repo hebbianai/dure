@@ -12,6 +12,7 @@
  */
 
 import type { SpawnReceipt } from "@/lib/ipc/spawn";
+import { hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 
 export function spawnFailureMessage(receipt: SpawnReceipt): string {
 	const failed = receipt.steps.reduce<
@@ -24,5 +25,6 @@ export function spawnFailureMessage(receipt: SpawnReceipt): string {
 				: latest,
 		undefined,
 	);
-	return failed?.error?.message ?? receipt.state;
+	const message = failed?.error?.message;
+	return hostToolsSentence(message) ?? message ?? receipt.state;
 }

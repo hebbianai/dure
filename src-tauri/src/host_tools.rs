@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
@@ -102,16 +102,25 @@ pub(crate) struct Download {
 
 #[derive(Clone, Default)]
 struct Transfer {
-    triple: String,
     received: u64,
     total: Option<u64>,
 }
 
-/// The transfer under way, for the other Hosts that wait for it.
-static UNDER_WAY: Mutex<Option<Transfer>> = Mutex::new(None);
-/// One download at a time; it holds the last failure, so Hosts that waited for
-/// that download share its answer instead of each trying again.
-static TURN: Mutex<Option<(Instant, String, String)>> = Mutex::new(None);
+/// One platform's download: one at a time, whichever Hosts ask.
+#[derive(Default)]
+struct Turn {
+    /// The last failure, so Hosts that waited for that download share its
+    /// answer instead of each trying again.
+    failed: Mutex<Option<(Instant, String)>>,
+    /// How far it is, for the Hosts that wait.
+    under_way: Mutex<Transfer>,
+}
+
+static TURNS: Mutex<BTreeMap<String, Arc<Turn>>> = Mutex::new(BTreeMap::new());
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -308,17 +317,22 @@ impl HostTools {
         });
     }
 
+    /// The Host has what it needs, so its row has nothing left to say. Another
+    /// Host's download, or another computer, may have brought it.
+    pub(crate) fn provided(&self) {
+        self.say(&Transfer::default(), true, None);
+    }
+
     fn download(&self, triple: &str) -> Result<(), String> {
         let asked = Instant::now();
-        let mut turn = loop {
-            match TURN.try_lock() {
-                Ok(turn) => break turn,
-                Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+        let turn = Arc::clone(lock(&TURNS).entry(triple.into()).or_default());
+        let mut failed = loop {
+            match turn.failed.try_lock() {
+                Ok(failed) => break failed,
+                Err(TryLockError::Poisoned(failed)) => break failed.into_inner(),
                 Err(TryLockError::WouldBlock) => {
-                    let shared = under_way()
-                        .clone()
-                        .filter(|transfer| transfer.triple == triple);
-                    self.say(&shared.unwrap_or_default(), false, None);
+                    let shared = lock(&turn.under_way).clone();
+                    self.say(&shared, false, None);
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }
@@ -329,18 +343,15 @@ impl HostTools {
             .all(|(name, listed)| self.kept(triple, name, listed).is_some())
         {
             Ok(())
-        } else if let Some((_, _, error)) = turn
-            .as_ref()
-            .filter(|(at, failed, _)| *at > asked && failed == triple)
-        {
+        } else if let Some((_, error)) = failed.as_ref().filter(|(at, _)| *at > asked) {
             Err(error.clone())
         } else {
-            let result = self.fetch(triple, &list);
-            *turn = result
+            let result = self.fetch(triple, &list, &turn.under_way);
+            *failed = result
                 .as_ref()
                 .err()
-                .map(|error| (Instant::now(), triple.to_string(), error.clone()));
-            *under_way() = None;
+                .map(|error| (Instant::now(), error.clone()));
+            *lock(&turn.under_way) = Transfer::default();
             result
         };
         self.say(
@@ -351,7 +362,12 @@ impl HostTools {
         result
     }
 
-    fn fetch(&self, triple: &str, list: &BTreeMap<String, Listed>) -> Result<(), String> {
+    fn fetch(
+        &self,
+        triple: &str,
+        list: &BTreeMap<String, Listed>,
+        under_way: &Mutex<Transfer>,
+    ) -> Result<(), String> {
         let url = format!(
             "{}/v{VERSION}/Dure_host-tools_{VERSION}_{triple}.tar.gz",
             self.releases
@@ -362,12 +378,8 @@ impl HostTools {
             within: DOWNLOAD_WITHIN,
         };
         let progress = |received, total| {
-            let transfer = Transfer {
-                triple: triple.into(),
-                received,
-                total,
-            };
-            *under_way() = Some(transfer.clone());
+            let transfer = Transfer { received, total };
+            *lock(under_way) = transfer.clone();
             self.say(&transfer, false, None);
         };
         let mut archive = Vec::new();
@@ -391,10 +403,6 @@ impl HostTools {
         }
         Ok(())
     }
-}
-
-fn under_way() -> std::sync::MutexGuard<'static, Option<Transfer>> {
-    UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Exactly the listed programs out of the archive, each one checked.

@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { t } from "@/lib/i18n";
+import { prepareRemoteGitCheckoutHelper } from "@/lib/ipc/git";
 import { prepareTrustedSshTarget, remoteHmuxProvision } from "@/lib/ipc/sessions";
+import { errorMessage } from "@/lib/payloadGuards";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { hostToolsFailure, hostToolsSentence } from "@/lib/ssh/hostToolsFailure";
 import { dialledAddress } from "@/lib/ssh/sshKeyAsks";
@@ -61,9 +63,15 @@ export function useHostToolsNote(host: SshHostConfig): { text: string; failed: b
 	};
 }
 
-/** Brings the Host's tools to this app's build. */
+/** Brings the Host's tools to this app's build: whichever one was missing, the
+ *  Host's row can't tell. Every window hears when they are there. */
 export async function updateHostTools(hosts: readonly SshHostConfig[], host: SshHostConfig) {
-	await remoteHmuxProvision(await prepareTrustedSshTarget(hosts, host.id));
-	// Another computer may have brought them there meanwhile.
-	forget(dialledAddress(host));
+	const target = await prepareTrustedSshTarget(hosts, host.id);
+	await prepareRemoteGitCheckoutHelper(target);
+	try {
+		await remoteHmuxProvision(target);
+	} catch (error) {
+		// A Host with an Hmux of its owner's keeps it, and needs only the helper.
+		if (!errorMessage(error).startsWith("remote_hmux_provision_install_refused")) throw error;
+	}
 }

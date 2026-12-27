@@ -190,9 +190,47 @@ fn an_unreachable_release_says_so_and_the_next_try_downloads() {
 }
 
 #[test]
+fn another_platforms_download_is_not_waited_for() {
+    let _alone = alone();
+    let (base, _) = release(vec![("200 OK", archive(&PROGRAMS))]);
+    let app = app(base);
+    let other = Arc::clone(
+        lock(&TURNS)
+            .entry("aarch64-apple-darwin".into())
+            .or_default(),
+    );
+    let _under_way = lock(&other.failed);
+    assert!(app.tools.read(TRIPLE, HostTool::Hmux).is_ok());
+}
+
+#[test]
+fn a_host_that_has_its_tools_has_nothing_left_to_say() {
+    let _alone = alone();
+    let (base, _) = release(vec![("503 Service Unavailable", Vec::new())]);
+    let app = app(base);
+    app.tools.read(TRIPLE, HostTool::Hmux).unwrap_err();
+    assert!(!app.said.lock().unwrap().last().unwrap().done);
+    app.tools.provided();
+    let said = app.said.lock().unwrap();
+    let last = said.last().unwrap();
+    assert!(last.done && last.error.is_none());
+    assert_eq!(last.host, "box");
+}
+
+#[test]
 fn a_build_from_source_uses_the_programs_it_staged() {
     let _alone = alone();
     let app = app("http://127.0.0.1:9".into());
+    let helper = HostTool::CheckoutHelper.staged(app.tools.resources.as_path(), TRIPLE);
+    assert!(helper.ends_with(format!(
+        "remote-git-checkout-helper/{TRIPLE}/dure-git-checkout-helper"
+    )));
+    std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    std::fs::write(&helper, b"staged helper").unwrap();
+    assert_eq!(
+        app.tools.read(TRIPLE, HostTool::CheckoutHelper).unwrap(),
+        b"staged helper"
+    );
     let staged = HostTool::Hmux.staged(app.tools.resources.as_path(), TRIPLE);
     std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
     std::fs::write(&staged, b"staged").unwrap();

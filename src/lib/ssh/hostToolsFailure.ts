@@ -26,3 +26,10 @@ export function hostToolsSentence(error: unknown): string | undefined {
 	const failure = hostToolsFailure(error);
 	return failure && `${failure.message} ${failure.step}`;
 }
+
+/** `cause` in those words when that is what it reports, for a caller that only
+ *  shows an error's message. */
+export function hostToolsWorded(cause: unknown): unknown {
+	const said = hostToolsSentence(cause);
+	return said ? new Error(said) : cause;
+}

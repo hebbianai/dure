@@ -601,6 +601,16 @@ struct CurrencyProbe {
     runtime: Option<RemotePosixPath>,
 }
 
+impl CurrencyProbe {
+    /// The Host answered, and this build isn't there. A probe without an answer
+    /// says nothing about it.
+    fn lacks(&self, build_id: &str) -> bool {
+        self.home.is_some()
+            && self.installed_build.as_deref() != Some(build_id)
+            && self.executing_build.as_deref() != Some(build_id)
+    }
+}
+
 fn fast_path_provisioned(
     probe: CurrencyProbe,
     build_id: &str,
@@ -684,10 +694,16 @@ fn ensure_with(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provi
     let build_id = bundle.build_id.clone();
 
     let probe = currency_probe(opts, &build_id);
+    let absent = probe.lacks(&build_id);
     if let Some(provisioned) =
         fast_path_provisioned(probe, &build_id, &bundle.package_version, triple)?
     {
+        tools.provided();
         return Ok(provisioned);
+    }
+    if absent {
+        // It may need a download, and nothing on the Host is touched before that.
+        tools.read(triple, HostTool::Hmux)?;
     }
 
     let staging = prepare_staging(opts)?;
@@ -704,7 +720,7 @@ fn ensure_with(tools: &HostTools, opts: &crate::ssh::SshOptions) -> Result<Provi
         opts,
         &format!("rm -rf -- {}", crate::shell_words::quote(&staging.path)),
     );
-    result
+    result.inspect(|_| tools.provided())
 }
 
 // Creation cannot depend on the delayed fleet sweep. Probe the actual command
@@ -1156,6 +1172,21 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn only_a_host_that_answered_without_this_build_needs_the_programs_first() {
+        let home = remote_home_of("home=/home/dev");
+        let answered = |installed: Option<&str>| CurrencyProbe {
+            home: home.clone(),
+            installed_build: installed.map(str::to_string),
+            ..CurrencyProbe::default()
+        };
+        assert!(answered(None).home.is_some());
+        assert!(answered(None).lacks("ours"));
+        assert!(answered(Some("older")).lacks("ours"));
+        assert!(!answered(Some("ours")).lacks("ours"));
+        assert!(!CurrencyProbe::default().lacks("ours"));
+    }
+
     #[test]
     fn fast_path_falls_through_when_current_is_not_newer_or_build_is_not_intact() {
         let home = tempfile::tempdir().unwrap();

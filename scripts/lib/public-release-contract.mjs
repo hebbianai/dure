@@ -260,7 +260,6 @@ export const LINUX_BACKEND_PAYLOADS = Object.freeze([
   { arch: "x86_64", file: (version) => `Dure_backend_${version}_linux_x86_64.tar.gz` },
 ]);
 
-/** The platforms whose SSH Host programs the macOS app downloads (#4117). */
 /** The macOS app's four files; `hostTools` adds the archives of the SSH Host
  * programs, `linux` every Linux package, and `backend` every backend payload,
  * the last two with their updater signatures. The app itself lists the digests

@@ -68,6 +68,10 @@ test("the release stops for a missing, extra or different archive", async () => 
   fs.copyFileSync(second, first);
   expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow(`host_tools_digest_mismatch: ${triples[0]}`);
   fs.writeFileSync(first, kept);
+  // An app that still carries the programs would never download them.
+  fs.mkdirSync(path.join(lists, triples[0], "bin"));
+  expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow(`host_tools_still_carried: ${triples[0]}`);
+  fs.rmdirSync(path.join(lists, triples[0], "bin"));
   expect(() => checkHostToolArchives(lists, archives, "1.2.4")).toThrow("host_tools_archives_mismatch");
   fs.copyFileSync(first, path.join(archives, hostToolArchive("1.2.3", "other")));
   expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow("host_tools_archives_mismatch");
