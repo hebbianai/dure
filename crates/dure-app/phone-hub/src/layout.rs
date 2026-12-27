@@ -567,6 +567,7 @@ fn present_ended(shown: &mut SessionPresentation) {
     shown.approval = None;
     shown.question = None;
     shown.continues_at_ms = None;
+    shown.recovery_fault = None;
     shown.limit_resets_at_ms = None;
     shown.go_on_with_model = None;
     shown.resting_since_ms = None;
@@ -618,6 +619,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         question: _,
         agent_settings: _,
         continues_at_ms: _,
+        recovery_fault: _,
         limit_resets_at_ms: _,
         go_on_with_model: _,
         resting_since_ms: _,

@@ -1230,7 +1230,11 @@ mod tests {
         let home = temp.path();
         let now = SystemTime::now();
         let timestamp = format!("{}Z", epoch_to_iso(epoch_seconds(now) - 3600));
-        let sessions = home.join(".codex/sessions/2026/08/06");
+        let sessions = home
+            .join(".codex/sessions")
+            .join("2026")
+            .join("08")
+            .join("06");
         let initial = (0..N)
             .map(|_| token_count_line(&timestamp, 1, 0, 0))
             .collect::<Vec<_>>();

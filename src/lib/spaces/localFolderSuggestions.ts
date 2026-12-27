@@ -1,4 +1,5 @@
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
+import { pathBasename, pathKey, pathNames, withoutTrailingSlash } from "@/lib/files/paths";
 
 export interface LocalFolderSuggestion {
 	path: string;
@@ -11,8 +12,7 @@ export interface LocalFolderSuggestion {
 const DEFAULT_SUGGESTION_LIMIT = 12;
 
 function normalizeFolderPath(path: string): string {
-	const trimmed = path.trim().replace(/\/+$/, "");
-	return trimmed.length > 0 ? trimmed : path.trim();
+	return withoutTrailingSlash(path.trim());
 }
 
 /** A conventional common Git directory identifies the primary working folder. */
@@ -21,7 +21,8 @@ export function repositoryProjectPath(
 	commonDir?: string,
 ): string {
 	const common = normalizeFolderPath(commonDir ?? "");
-	return common.endsWith("/.git") && common !== "/.git"
+	const inFolder = pathNames(common).length > 1 && !/^[A-Za-z]:[\\/]\.git$/.test(common);
+	return inFolder && pathBasename(common) === ".git"
 		? common.slice(0, -5)
 		: normalizeFolderPath(root);
 }
@@ -36,7 +37,7 @@ export function localFolderSuggestions(input: {
 	query?: string;
 	limit?: number;
 }): LocalFolderSuggestion[] {
-	const registered = new Set(input.registeredPaths.map(normalizeFolderPath));
+	const registered = new Set(input.registeredPaths.map((path) => pathKey(path.trim())));
 	const byPath = new Map<string, LocalFolderSuggestion>();
 	const repositoryPaths = new Map<string, string>();
 	for (const record of input.records) {
@@ -45,9 +46,9 @@ export function localFolderSuggestions(input: {
 		const root = normalizeFolderPath(record.repositoryRoot ?? "");
 		if (!common || !root) continue;
 		const candidate = repositoryProjectPath(root, common);
-		const previous = repositoryPaths.get(common);
+		const previous = repositoryPaths.get(pathKey(common));
 		if (!previous || candidate.localeCompare(previous) < 0) {
-			repositoryPaths.set(common, candidate);
+			repositoryPaths.set(pathKey(common), candidate);
 		}
 	}
 
@@ -55,20 +56,20 @@ export function localFolderSuggestions(input: {
 		if (record.executionLocation !== "local") continue;
 		const common = normalizeFolderPath(record.repositoryCommonDir ?? "");
 		const path =
-			repositoryPaths.get(common) ??
+			repositoryPaths.get(pathKey(common)) ??
 			normalizeFolderPath(record.repositoryRoot?.trim() || record.cwd);
-		if (!path || path === "/" || registered.has(path)) continue;
+		if (!path || path === "/" || registered.has(pathKey(path))) continue;
 		const isRepo = Boolean(record.repositoryRoot?.trim() || common);
-		const existing = byPath.get(path);
+		const existing = byPath.get(pathKey(path));
 		if (existing) {
 			existing.isRepo ||= isRepo;
 			existing.sessionCount += 1;
 			existing.lastMtime = Math.max(existing.lastMtime, record.mtime);
 			continue;
 		}
-		byPath.set(path, {
+		byPath.set(pathKey(path), {
 			path,
-			name: path.split("/").filter(Boolean).slice(-1)[0] ?? path,
+			name: pathBasename(path),
 			isRepo,
 			sessionCount: 1,
 			lastMtime: record.mtime,

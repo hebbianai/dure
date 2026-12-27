@@ -50,6 +50,9 @@
  *   with the model its computer offers (#4621), `&name=` for another name;
  *   `asks-failed-model-moving`: while it changes; `asks-failed-model-failed`,
  *   `asks-failed-model-untold`: after a press that came to that.
+ * - `goes-on`: it goes on by itself after a passing fault (#4529);
+ *   `goes-on-unreached`: once its provider answers; `goes-on-unknown`: for a
+ *   cause its computer doesn't know.
  * - questions with choices or fields under the agent's message
  *   (`talkQuestion.ts`): `choice`, one of two, tapped at once; `choice-several`,
  *   two of three chosen, with Send; `fields`, one filled in; `chosen` and
@@ -488,6 +491,9 @@ const ASKING: Record<string, readonly [string, boolean]> = {
 	"asks-failed-model-moving": ["error", true],
 	"asks-failed-model-failed": ["error", true],
 	"asks-failed-model-untold": ["error", true],
+	"goes-on": ["waiting", true],
+	"goes-on-unreached": ["waiting", true],
+	"goes-on-unknown": ["waiting", true],
 };
 /** The model the computer offers in the `asks-failed-model` scenes. */
 const modelOffer: HubModelOffer | undefined = scene.startsWith("asks-failed-model") ? {
@@ -539,6 +545,8 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		kind: "agent",
 		provider: "claude",
 		agentId: "agent-login",
+		...(scene.startsWith("goes-on") ? { recoveryFault: scene === "goes-on-unknown" ? {} : { cause: "connection_lost" } } : {}),
+		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
 		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(modelOffer ? { goOnWithModel: modelOffer } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),

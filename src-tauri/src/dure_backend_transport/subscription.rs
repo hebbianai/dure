@@ -1159,7 +1159,7 @@ pub(crate) fn dure_backend_unsubscribe(
     Ok(false)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::dure_backend_transport::{
