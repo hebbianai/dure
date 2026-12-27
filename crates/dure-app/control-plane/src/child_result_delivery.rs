@@ -880,7 +880,7 @@ async fn deliver_outcome(
         let repaired = match child.terminal.as_ref().map(|reading| &reading.inspection) {
             Some(host) => passing_fault::is_repaired(state, &child.agent_id, host, since, now)
                 .await
-                .map_err(|_| BackendDispatchError::from("child_result_recovery_unavailable"))?,
+                .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?,
             None => false,
         };
         if repaired || limit.is_some_and(|stop| stop.is_settling(since, now)) {
