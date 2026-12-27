@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
-  readAgentRuntimeChangeOutcome, underWayMessage } from "./agent-runtime-command.mjs";
+  readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -26,7 +26,7 @@ import { agentRunningConversation } from "./conversation-holders.mjs";
 import { ownLoginFailure, preparationCheck } from "./contracts/agent-login-failures.mjs";
 import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { callerIsSource } from "./run-agent-selection.mjs";
-import { isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, ownLoginComesBack, refusalLabel,
+import { busyNews, isSourceBusyRefusal, isSourceRetained, keptSourceSteps, lookUntilIdle, ownLoginComesBack, refusalLabel,
   ownLoginPending, parkedCheckWords, targetCheckWords,
   withSourceBusyGuidance, withSwitchTargetGuidance } from "./runtime-source-busy.mjs";
 
@@ -340,6 +340,8 @@ export async function collectRunAccountSwitch({
   let restMade = false; // Taking the switch back made what else waited, as the Agent rested by then.
   let refused;     // The last answer that only meant "look again".
   let reason;      // The busy reason said last.
+  const isNews = busyNews();
+  const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt });
   let unanswered;  // What a backend answers while an update replaces it.
   // Nothing is said once the command was told to end: a terminal that
   // closed takes no more output, and the switch is still to be taken back.
@@ -348,7 +350,7 @@ export async function collectRunAccountSwitch({
       agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}), error });
   };
   const say = (error) => {
-    if (error.reasonCode !== undefined && error.reasonCode === reason) return;
+    if (!isNews(error)) return;
     reason = error.reasonCode;
     tell(error);
   };
@@ -445,6 +447,8 @@ export async function collectRunAccountSwitch({
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
       undone = await failedTurn();
+      const hold = await readHold(backend);
+      if (hold) say(busy(hold.reasonCode, "wait", hold.backgroundWork));
       return undefined;
     }
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||

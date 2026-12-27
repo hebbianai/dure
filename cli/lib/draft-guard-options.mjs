@@ -94,10 +94,11 @@ export function draftGuardGuidance(code, draftGuard, text) {
       " or the agent there shows a question or approval" +
       " prompt, a first-run question (such as Claude's Code Mode question), or another dialog, that only" +
       " they should answer, or it isn't reading yet because it has not got past its start (such as an account" +
-      " that is not signed in), or it has not taken the brief it was started with yet. The guard clears when" +
+      " that is not signed in), or it has not taken the brief it was started with, or the message sent before" +
+      " yours, yet. The guard clears when" +
       " the user submits (presses Enter) or erases every typed character with Backspace, when the user" +
       " answers the first-run question or signs in, and when the agent moves past its prompt or dialog or takes its" +
-      ` brief; ${ENTER_SETTLES}; input Dure cannot count stays a draft until Enter.${retry}` +
+      ` brief or that message; ${ENTER_SETTLES}; input Dure cannot count stays a draft until Enter.${retry}` +
       " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt," +
       " a dialog or what their Enter opened, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
       " session started before guarded writes over a draft it goes as typed and answers what is open;" +

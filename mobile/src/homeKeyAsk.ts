@@ -10,7 +10,7 @@
 
 import type { HubSessions } from "./allSessions";
 import { element } from "./dom";
-import type { HomeAskAnswer } from "./homeAsk";
+import { askHead, type HomeAskAnswer } from "./homeAsk";
 import { t } from "./i18n";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { createRequestPresses } from "./requestPress";
@@ -89,12 +89,7 @@ export function renderKeyAskCard(
 	item.dataset.keyAsk = ask.host_id;
 	item.dataset.request = key;
 
-	const head = element("div", "work-approval__head");
-	head.append(
-		element("span", "work-approval__agent", ask.host_label ?? readableName(ask.name)),
-		element("span", "work-approval__where", card.hubLabel),
-	);
-	item.append(head);
+	item.append(askHead(ask.host_label ?? readableName(ask.name), card.hubLabel));
 
 	item.append(element("p", "needs-you__ask", t("home.keyAsk.ask")));
 	const facts = element("div", "key-ask__facts");
