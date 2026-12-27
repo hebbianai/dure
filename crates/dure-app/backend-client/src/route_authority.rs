@@ -236,13 +236,13 @@ fn file_identity(identity: &FileIdentity) -> Value {
     json!({
         "pathIdentity": path_identity(&identity.path),
         "contentSha256": digest_identity(&identity.digest),
-        "device": identity.device,
-        "inode": identity.inode,
-        "size": identity.size,
-        "modifiedSeconds": identity.modified_seconds,
-        "modifiedNanoseconds": identity.modified_nanoseconds,
-        "changedSeconds": identity.changed_seconds,
-        "changedNanoseconds": identity.changed_nanoseconds,
+        "device": identity.state.device,
+        "inode": identity.state.inode,
+        "size": identity.state.size,
+        "modifiedSeconds": identity.state.modified_seconds,
+        "modifiedNanoseconds": identity.state.modified_nanoseconds,
+        "changedSeconds": identity.state.changed_seconds,
+        "changedNanoseconds": identity.state.changed_nanoseconds,
     })
 }
 

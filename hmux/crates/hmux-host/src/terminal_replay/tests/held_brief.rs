@@ -1,4 +1,5 @@
 use super::*;
+use crate::local_protocol::{FreshPromptLetGoReason, FreshPromptProjection};
 
 #[test]
 fn one_brief_is_held_at_a_time_and_its_repeat_finds_it_held() {
@@ -11,7 +12,7 @@ fn one_brief_is_held_at_a_time_and_its_repeat_finds_it_held() {
     );
     let other = AgentPromptKey::of(b"another brief");
     assert_eq!(replay.hold_fresh_prompt(other), FreshPromptHold::Taken);
-    replay.release_fresh_prompt();
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
     assert_eq!(replay.hold_fresh_prompt(other), FreshPromptHold::Started);
 }
 
@@ -62,7 +63,7 @@ fn a_brief_on_its_way_reserves_the_terminal_until_its_writes_end() {
     );
     replay.fresh_prompt_write_ended();
     assert!(replay.input_reserved_for_person(), "held");
-    replay.release_fresh_prompt();
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
     assert!(!replay.input_reserved_for_person());
 
     replay.fresh_prompt_write_ended();
@@ -190,7 +191,7 @@ fn an_inbox_wake_waits_for_a_held_fresh_brief_released_on_the_same_report() {
         .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
         .unwrap();
     replay.fresh_prompt_write_ended();
-    replay.release_fresh_prompt();
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
     assert_eq!(
         replay.agent_prompt_admission(&fresh),
         AgentPromptAdmission::Refused
@@ -249,4 +250,152 @@ fn an_inbox_wake_waits_while_a_fresh_brief_write_is_in_flight() {
         AgentPromptAdmission::Eligible
     );
     assert!(replay.prepare_agent_prompt(&wake).is_some());
+}
+
+fn fresh_prompt(replay: &TerminalReplay) -> Option<FreshPromptProjection> {
+    replay.agent_runtime_state.as_ref()?.fresh_prompt
+}
+
+/// A replay whose agent runs and whose brief is held and published as held.
+fn holding(brief: AgentPromptKey) -> TerminalReplay {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert_eq!(fresh_prompt(&replay), None, "the Host was asked nothing");
+    assert_eq!(replay.hold_fresh_prompt(brief), FreshPromptHold::Started);
+    let published = replay.fresh_prompt_publication().expect("held is news");
+    assert_eq!(published.fresh_prompt, Some(FreshPromptProjection::HELD));
+    assert_eq!(replay.fresh_prompt_publication(), None, "said once");
+    replay
+}
+
+/// What became of a held brief is published once with the agent's state, and
+/// stays through what the provider reports later and its exit.
+#[test]
+fn a_held_briefs_end_is_published_and_outlasts_the_agent() {
+    let brief = AgentPromptKey::of(b"the brief");
+    for reason in [
+        FreshPromptLetGoReason::PersonPrompt,
+        FreshPromptLetGoReason::AgentExited,
+        FreshPromptLetGoReason::WriteFailed,
+    ] {
+        let mut replay = holding(brief);
+        let let_go = Some(FreshPromptProjection::let_go(reason));
+        replay.release_fresh_prompt(reason);
+        let published = replay.fresh_prompt_publication().expect("its end is news");
+        assert_eq!(published.fresh_prompt, let_go);
+        assert_eq!(replay.fresh_prompt_publication(), None, "said once");
+        for observation in [
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+            AgentRuntimeObservation::exited(),
+        ] {
+            let state = replay
+                .observe_agent_runtime_state(observation)
+                .unwrap()
+                .expect("a new state");
+            assert_eq!(state.fresh_prompt, let_go);
+        }
+    }
+}
+
+/// Once its first bytes reached the terminal the brief is written, also when
+/// the rest failed or the agent exits before its writer is done.
+#[test]
+fn a_brief_that_reached_the_terminal_is_never_said_to_be_let_go() {
+    let brief = AgentPromptKey::of(b"the brief");
+    let mut replay = holding(brief);
+    replay.fresh_prompt_reached_terminal(AgentPromptKey::of(b"another brief"));
+    assert_eq!(
+        replay.fresh_prompt_projection(AgentRuntimeLifecycle::Running),
+        Some(FreshPromptProjection::HELD),
+        "another brief says nothing about this one"
+    );
+    replay.fresh_prompt_reached_terminal(brief);
+    let exited = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap()
+        .expect("a new state");
+    assert_eq!(exited.fresh_prompt, Some(FreshPromptProjection::WRITTEN));
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
+    assert_eq!(replay.fresh_prompt_publication(), None);
+    assert_eq!(fresh_prompt(&replay), Some(FreshPromptProjection::WRITTEN));
+}
+
+/// A brief let go because the terminal took nothing of it may still be sent
+/// again, and then nobody is asked to send it once more.
+#[test]
+fn a_let_go_brief_that_is_sent_again_is_held_or_written() {
+    let brief = AgentPromptKey::of(b"the brief");
+    let mut replay = holding(brief);
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
+    replay.fresh_prompt_publication().expect("its end is news");
+    assert_eq!(replay.hold_fresh_prompt(brief), FreshPromptHold::Started);
+    assert_eq!(
+        replay.fresh_prompt_publication().unwrap().fresh_prompt,
+        Some(FreshPromptProjection::HELD)
+    );
+    replay.release_fresh_prompt(FreshPromptLetGoReason::WriteFailed);
+    replay.fresh_prompt_reached_terminal(brief);
+    assert_eq!(
+        replay.fresh_prompt_publication().unwrap().fresh_prompt,
+        Some(FreshPromptProjection::WRITTEN)
+    );
+}
+
+/// The agent's exit is the end of a brief still held, before its writer comes
+/// to say so: the last state the Host publishes already tells. The person's
+/// own prompt before that exit stays the reason.
+#[test]
+fn an_exit_lets_a_held_brief_go_in_the_same_state() {
+    let brief = AgentPromptKey::of(b"the brief");
+    let mut replay = holding(brief);
+    let exited = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap()
+        .expect("a new state");
+    assert_eq!(
+        exited.fresh_prompt,
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::AgentExited
+        ))
+    );
+
+    let mut replay = holding(brief);
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("my own"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    let exited = replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap()
+        .expect("a new state");
+    assert_eq!(
+        exited.fresh_prompt,
+        Some(FreshPromptProjection::let_go(
+            FreshPromptLetGoReason::PersonPrompt
+        ))
+    );
+}
+
+/// Another agent started in the same terminal after the first exited: the
+/// first one's brief is nothing about it.
+#[test]
+fn an_exited_agents_brief_never_shows_on_the_next_agent() {
+    let mut replay = holding(AgentPromptKey::of(b"the brief"));
+    replay.release_fresh_prompt(FreshPromptLetGoReason::AgentExited);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap();
+    assert!(fresh_prompt(&replay).is_some());
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert_eq!(fresh_prompt(&replay), None);
 }

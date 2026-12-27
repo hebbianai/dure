@@ -36,6 +36,9 @@ describe("notice tables", () => {
 			"delivery.refused",
 			"delivery.expired",
 			"delivery.unconfirmed",
+			"delivery.person_prompt",
+			"delivery.agent_exited",
+			"delivery.write_failed",
 		]) {
 			expect(notDeliveredKey(reason)).not.toBe("team.notDelivered.other");
 			expect(en[notDeliveredKey(reason)], reason).toBeTruthy();
