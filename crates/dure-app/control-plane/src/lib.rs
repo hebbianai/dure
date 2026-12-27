@@ -4666,6 +4666,12 @@ async fn dispatch_authorized(
         signed_folder_trust::GIVE => {
             boxed_operation(|| signed_folder_trust::give(state, &request.body)).await
         }
+        signed_folder_trust::GIVE_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::give_projects(state, &request.body)).await
+        }
+        signed_folder_trust::UNTRUSTED_PROJECTS => {
+            boxed_operation(|| signed_folder_trust::untrusted_projects(state, &request.body)).await
+        }
         signed_folder_trust::GIVEN => {
             boxed_operation(|| signed_folder_trust::given(state, &request.body)).await
         }

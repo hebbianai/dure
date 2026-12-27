@@ -26,7 +26,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 	isTauri: () => true,
 }));
 vi.mock("@/components/ssh/useSshHostDialogsState", () => ({
-	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, ensureProjectForPath: mocks.ensure }),
+	useAddRemoteProjectDialogState: () => ({ host: mocks.host ?? HOST, addServerProject: mocks.ensure }),
 }));
 
 import { FileTree } from "@/components/files/FileTree";

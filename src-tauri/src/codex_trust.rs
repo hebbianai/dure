@@ -277,26 +277,10 @@ fn ensure_trusted_with_hook(
     }
 }
 
-/// The folder to trust when the person picked `folder`: that folder itself, or
-/// the main folder of the repository it is a worktree of. Only the repository's
-/// own record says so; what Git reports there follows files in the folder.
-///
-/// None for the home folder and those above it. Claude trusts what lies below a
-/// trusted plain folder, so one pick would cover almost everything.
-fn folder_to_trust(home: &Path, folder: &Path) -> Result<Option<PathBuf>, String> {
-    let resolve = |path: &Path| {
-        std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
-    };
-    let folder = resolve(folder)?;
-    let folder = dure_git_checkout::linked_worktree_repository(&folder)
-        .map_or(Ok(folder), |repository| resolve(&repository))?;
-    Ok((!resolve(home)?.starts_with(&folder)).then_some(folder))
-}
-
 /// Records a folder the person picked in the app as trusted by each provider.
 /// One provider's failure does not keep the others from being written.
 fn trust_picked_folder(home: &Path, dure_home: &Path, folder: &Path) -> Result<(), String> {
-    let Some(folder) = folder_to_trust(home, folder)? else {
+    let Some(folder) = dure_git_checkout::project_folder_to_trust(home, folder)? else {
         return Ok(());
     };
     let codex = ensure_workspace_trusted(home, &folder).map(|_| ());

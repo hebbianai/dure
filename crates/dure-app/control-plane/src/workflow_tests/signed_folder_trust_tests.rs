@@ -2,13 +2,16 @@
 //! the app whose key is on that server (`signed_folder_trust`).
 
 use dure_phone_hub::signed_answers::{
-    KEY_FILE, TrustedFolder, folder_take_back_bytes, folder_trust_bytes, signed_bytes,
+    KEY_FILE, TrustedFolder, folder_take_back_bytes, folder_trust_bytes, project_trust_bytes,
+    signed_bytes,
 };
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 use super::*;
 use crate::owner_write_access::AccountDirectory;
-use crate::signed_folder_trust::{GIVE, GIVEN, TAKE_BACK, give_by};
+use crate::signed_folder_trust::{
+    GIVE, GIVE_PROJECTS, GIVEN, TAKE_BACK, UNTRUSTED_PROJECTS, give_by,
+};
 
 const MINUTE: u64 = 60_000;
 
@@ -541,4 +544,113 @@ async fn a_restarted_backend_still_knows_the_folder() {
         call(state, GIVE, answer).await.unwrap();
         assert_eq!(trusted(&on), [on.folder.as_str()]);
     }
+}
+
+/// The projects at `folders`, trusted by the app with the key of `seed`.
+fn trust_projects(state: &ServiceState, seed: u8, folders: &[&str], at_ms: u64) -> Value {
+    let folders: Vec<String> = folders.iter().map(|folder| folder.to_string()).collect();
+    let bytes = project_trust_bytes(&state.scope_id, &folders, at_ms);
+    json!({
+        "schemaVersion": 1,
+        "folders": folders,
+        "signed": sealed(seed, &bytes, at_ms),
+    })
+}
+
+/// The projects a provider would still ask about, by the folder each means.
+async fn untrusted_folders(state: &ServiceState, folders: &[&str]) -> Value {
+    let body = json!({ "schemaVersion": 1, "folders": folders });
+    let mut answer = call(state, UNTRUSTED_PROJECTS, body).await.unwrap();
+    answer["projects"].take()
+}
+
+/// The person added the project in their app: no start in it asks, a new
+/// worktree's included (#4448).
+#[tokio::test]
+async fn a_start_in_a_project_the_person_added_asks_nothing() {
+    let on = server().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    commit_repository(Path::new(&on.folder));
+    put_key(state, 1);
+    let asked = json!([{ "project": on.folder, "folder": on.folder }]);
+    assert_eq!(untrusted_folders(state, &[&on.folder]).await, asked);
+
+    let at = now();
+    let given = trust_projects(state, 1, &[&on.folder], at);
+    call(state, GIVE_PROJECTS, given.clone()).await.unwrap();
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
+    assert_eq!(untrusted_folders(state, &[&on.folder]).await, json!([]));
+    // Without a folder of its own, a start gets a new worktree.
+    let mut worktree = claude("worktree", &on.folder);
+    worktree.as_object_mut().unwrap().remove("worktree");
+    start(state, worktree).await.unwrap();
+    assert!(questions(state).await.is_empty());
+    let launched = on.launcher.requests();
+    assert_eq!(launched.len(), 1);
+    assert_ne!(launched[0].working_directory, on.folder);
+
+    // It counts once, and goes as any other answer does.
+    let again = refusal(state, GIVE_PROJECTS, given).await;
+    assert_eq!(again, "folder_trust_answer_used");
+    let back = take_back(state, &on.folder, at, at + 1);
+    call(state, TAKE_BACK, back).await.unwrap();
+    assert!(trusted(&on).is_empty());
+}
+
+#[tokio::test]
+async fn projects_are_trusted_only_by_the_apps_signature_over_exactly_them() {
+    let on = server().await;
+    let state = &on.state;
+    let folder = on.folder.as_str();
+    let at = now();
+    let right = trust_projects(state, 1, &[folder], at);
+    let no_key = refusal(state, GIVE_PROJECTS, right.clone()).await;
+    assert_eq!(no_key, "folder_trust_no_key");
+    put_key(state, 1);
+    let mut more = right.clone();
+    more["folders"] = json!([folder, "/elsewhere"]);
+    let mut a_start = right.clone();
+    let bytes = folder_trust_bytes(&state.scope_id, "", &claudes(folder), at);
+    a_start["signed"] = sealed(1, &bytes, at);
+    let mut none = right.clone();
+    none["folders"] = json!([]);
+    for (body, code) in [
+        (
+            trust_projects(state, 2, &[folder], at),
+            "folder_trust_other_app",
+        ),
+        (more, "folder_trust_not_signed"),
+        (a_start, "folder_trust_not_signed"),
+        (
+            trust_projects(state, 1, &[folder], at - 6 * MINUTE),
+            "folder_trust_answer_expired",
+        ),
+        (none, "folder_trust_request_invalid"),
+    ] {
+        assert_eq!(refusal(state, GIVE_PROJECTS, body).await, code);
+    }
+    assert!(trusted(&on).is_empty());
+}
+
+/// The home folder and one others can write to are neither offered nor trusted,
+/// and keep no other project from it.
+#[tokio::test]
+async fn a_folder_no_project_may_be_is_left_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let on = server().await;
+    let state = &on.state;
+    put_key(state, 1);
+    let home = on._root.path().canonicalize().unwrap();
+    let open = home.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let folders = [home.to_str().unwrap(), open.to_str().unwrap(), &on.folder];
+    let asked = json!([{ "project": on.folder, "folder": on.folder }]);
+    assert_eq!(untrusted_folders(state, &folders).await, asked);
+    let given = trust_projects(state, 1, &folders, now());
+    let refused = call(state, GIVE_PROJECTS, given).await.unwrap_err();
+    assert_eq!(refused.code, "folder_trust_not_written");
+    assert_eq!(trusted(&on), [on.folder.as_str()]);
 }
