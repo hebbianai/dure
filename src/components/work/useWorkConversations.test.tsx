@@ -227,6 +227,93 @@ describe("Work conversations with an agent", () => {
 		expect(hub.time(id)).toBeUndefined();
 	});
 
+	const DAY = 86_400_000;
+	/** Puts these agents to rest `ago` before now, without a conversation. */
+	function rest(ids: readonly string[], ago: number) {
+		listed.rows = [];
+		useAgentAttention.setState({
+			displayStates: Object.fromEntries(ids.map((id) => [id, "exited"])),
+			restingSince: Object.fromEntries(ids.map((id) => [id, Date.now() - ago])),
+		});
+	}
+
+	it("folds an agent nobody wrote to a day after it came to rest, and returns it when it works", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = "silent-rest";
+		chats(id);
+		rest([id], DAY - 60_000);
+		const hub = phone();
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(hub.time(id)).toBeUndefined();
+		await act(() => vi.advanceTimersByTimeAsync(61_000));
+		await act(() => vi.advanceTimersByTimeAsync(5_000));
+		expect(result.current.projected.finished).toHaveLength(1);
+		expect(hub.time(id)).toBe(99 * DAY + 60_000);
+		await act(async () => useAgentAttention.setState({ displayStates: { [id]: "working" }, restingSince: {} }));
+		expect(result.current.projected.finished).toHaveLength(0);
+		expect(hub.time(id)).toBeUndefined();
+	});
+
+	it("keeps an agent nobody wrote to while its result is unread", async () => {
+		const id = "silent-unread";
+		chats(id);
+		rest([id], 50 * DAY);
+		useAgentAttention.setState({ turns: { [id]: { terminalEpoch: id, completed: 1 } }, watchedFinishes: { [id]: id } });
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it.each(["gone", "no turn on the page", "not reported"])("folds an agent whose last turn can't be read (%s) after a week at rest", async (reason) => {
+		vi.useFakeTimers();
+		vi.setSystemTime(100 * DAY);
+		const id = `unreadable-${reason}`;
+		chats(id);
+		if (reason === "not reported") useStore.setState({ structuredAgentRuntimeTiers: {} });
+		if (reason === "no turn on the page") listed.tail.mockResolvedValue({ ...answer(id), rows: [] });
+		else listed.tail.mockRejectedValue(new Error("gone"));
+		rest([id], 7 * DAY - 60_000);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(0);
+		await act(() => vi.advanceTimersByTimeAsync(61_000));
+		expect(result.current.projected.finished).toHaveLength(1);
+	});
+
+	it.each(["turn_canceled", "turn_failed"])("keeps a long resting agent whose last turn reads %s", async (state) => {
+		const id = `long-${state}`;
+		chats(id);
+		listed.tail.mockResolvedValue(answer(id, state));
+		rest([id], 50 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(listed.tail).toHaveBeenCalledTimes(1);
+		expect(result.current.projected.finished).toHaveLength(0);
+	});
+
+	it("folds terminals after a week at rest whose history is gone, cut or on a server", async () => {
+		const agents = ["no-file", "cut", "server"].map((id) => terminal(id).agent);
+		agents[2] = agentFixture({ id: "server", sessionId: "server" });
+		vi.spyOn(conversations, "readProviderConversationTranscript").mockImplementation(async (_provider, id) => {
+			if (id === "no-file") throw new Error("not found");
+			return { schemaVersion: 1, provider: "codex", conversationId: id, historyComplete: false, entries: [], finalResponse: null };
+		});
+		useStore.setState({ agents, sessionAgentRuntimeState: {} });
+		const ids = agents.map(({ id }) => id);
+		rest(ids, 6 * DAY);
+		const early = renderHook(useList);
+		await act(async () => {});
+		expect(early.result.current.projected.finished).toHaveLength(0);
+		early.unmount();
+		rest(ids, 8 * DAY);
+		const { result } = renderHook(useList);
+		await act(async () => {});
+		expect(result.current.projected.finished).toHaveLength(3);
+	});
+
 	it("needs Work open after the full day, even if it was open earlier", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(1_000 + 86_400_000 - 60_000);

@@ -9,7 +9,7 @@ import { nativeFinalResponse } from "@/lib/agents/nativeFinalResponse";
 import { readProviderConversationTranscript } from "@/lib/ipc/conversations";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import { agentKey, type ListAgent, type ListDirect, partyAgentId, type WorkConversationRow } from "@/lib/work/conversationList";
-import { finishCandidate } from "@/lib/work/finishedAgents";
+import { finishCandidate, quietSince, unreadableTurnEndsAt } from "@/lib/work/finishedAgents";
 import type { WorkListChoices } from "@/lib/work/workSections";
 import type { AppState } from "@/store";
 import type { Agent } from "@/types";
@@ -18,14 +18,16 @@ type Attention = Pick<ReturnType<typeof useAgentAttention.getState>,
 	"turns" | "watchedFinishes" | "readMarks" | "restingSince" | "waitsForLead">;
 type Runtime = Pick<AppState, "sessionAgentRuntimeState" | "structuredAgentRuntimeTiers">;
 
-interface TurnMessage {
-	direct: string;
-	seq: number;
+/** Since when the row was quiet (`quietSince`), and the message that says so
+ * where the agent has a conversation with the person. */
+interface QuietPoint {
+	direct?: string;
+	seq?: number;
 	atMs: number;
 }
 
 interface TurnIdentity {
-	message?: TurnMessage;
+	quiet?: QuietPoint;
 	agentId: string;
 	session: string;
 	completed?: string;
@@ -34,26 +36,32 @@ interface TurnIdentity {
 
 interface TurnRead extends TurnIdentity {
 	kind: "chat" | "terminal";
+	/** It rests for so long that a turn nobody can read any more counts as
+	 * ended (`unreadableTurnEndsAt`). */
+	longAtRest: boolean;
 	read(): Promise<boolean | undefined>;
 }
 
 /** The activity feed replaces even unchanged records on reconnect. Compare
  * the fields that identify a turn after ruling out work and attention. */
-function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "restingSince" | "turns">, ended: boolean): TurnRead | false {
+function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "restingSince" | "turns">, ended: boolean, longAtRest = false): TurnRead | false {
+	const resting = attention.restingSince[agent.id] !== undefined;
 	const profile = agent.interactionProfile;
 	if (profile) {
 		const session = profile.interactionSessionId;
 		const activity = runtime.structuredAgentRuntimeTiers[profile.backendProfileId]?.[agent.id];
 		if (activity && (activity.interactionSessionId !== session || activity.activity === "working" ||
 			activity.lifecycle === "starting")) return false;
-		if (!ended && (activity?.attention !== "none" || activity.wait)) return false;
+		// Its backend may report nothing more of an agent at rest.
+		if (!ended && (activity ? activity.attention !== "none" || activity.wait : !resting)) return false;
 		return {
 			agentId: agent.id,
 			kind: "chat",
+			longAtRest,
 			session,
 			completed: activity?.turnCompletedSequence,
 			version: JSON.stringify([session, activity?.timelineEpoch, activity?.turnCompletedSequence,
-				activity?.lifecycle, ended]),
+				activity?.lifecycle, ended, longAtRest]),
 			async read() {
 				const page = await readAgentChatTail(profile);
 				if (!page || page.binding.agentId !== agent.id || page.binding.interactionSessionId !== session ||
@@ -64,23 +72,32 @@ function turnRead(agent: Agent, runtime: Runtime, attention: Pick<Attention, "re
 	}
 	const host = runtime.sessionAgentRuntimeState[agent.sessionId];
 	if (host && (host.activity === "working" || host.attention !== "none" || host.heldPrompts)) return false;
-	const resting = attention.restingSince[agent.id] !== undefined;
 	const record = nativeConversationRecord(agent, host, resting ? "exited" : "waiting");
-	if (!record) return false;
+	// The attention watch keeps the last count when the Host goes away at rest.
+	const completed = host?.turnCompletedCount ?? attention.turns[agent.id]?.completed.toString();
+	if (!record) {
+		// Nothing on this computer names its conversation, as for a server's agent.
+		return resting && {
+			agentId: agent.id, kind: "terminal", longAtRest, completed, session: agent.sessionId,
+			version: JSON.stringify([completed, longAtRest]),
+			read: async () => longAtRest,
+		};
+	}
 	const { source, terminalEpoch } = record;
 	return {
 		agentId: agent.id,
 		kind: "terminal",
-		// The attention watch keeps the last count when the Host goes away at rest.
-		completed: host?.turnCompletedCount ?? attention.turns[agent.id]?.completed.toString(),
+		longAtRest,
+		completed,
 		session: JSON.stringify([agent.sessionId, source.provider, source.conversationId]),
-		version: nativeAgentChatRefreshCursor({
+		version: JSON.stringify([nativeAgentChatRefreshCursor({
 			conversationId: source.conversationId, terminalEpoch,
 			turnCompletedCount: host?.turnCompletedCount, working: false,
-		}),
+		}), longAtRest]),
 		async read() {
 			const transcript = await readProviderConversationTranscript(source.provider, source.conversationId);
-			return transcript.historyComplete && nativeFinalResponse(source, transcript) !== null;
+			if (!transcript.historyComplete) return longAtRest;
+			return nativeFinalResponse(source, transcript) !== null;
 		},
 	};
 }
@@ -106,11 +123,12 @@ export function workTurnReads(
 		if (!candidate || attention.waitsForLead[id] || (!row.direct && isAgentUnread(attention, id))) {
 			reads.set(row.key, false);
 		} else if (candidate === "quiet" || app.interactionProfile) {
-			const request = turnRead(app, runtime, attention, candidate === "ended");
+			const request = turnRead(app, runtime, attention, candidate === "ended", nowMs >= unreadableTurnEndsAt(row.agent));
 			// An ended Chat may be removable after a failed turn. Only the
-			// quiet path establishes normal completion for a direct message.
-			if (request && candidate === "quiet" && row.direct && row.atMs !== undefined) {
-				request.message = { direct: row.direct.key, seq: row.direct.newest.seq, atMs: row.atMs };
+			// quiet path says since when an agent that is done was quiet.
+			const atMs = quietSince(row);
+			if (request && candidate === "quiet" && atMs !== undefined) {
+				request.quiet = { atMs, ...(row.direct && { direct: row.direct.key, seq: row.direct.newest.seq }) };
 			}
 			reads.set(row.key, request);
 		}
@@ -149,7 +167,8 @@ function publishSettled() {
 }
 
 /** Match a confirmed Work result to the current message and runtime, even
- * with Work closed. Constructing a turn identity never runs its read. */
+ * with Work closed. The phone compares the time of an agent without a
+ * conversation to the rest and activity it lists itself. Constructing a turn identity never runs its read. */
 function settledWorkTimes(
 	snapshot: Verdicts,
 	agents: readonly Agent[],
@@ -160,6 +179,18 @@ function settledWorkTimes(
 	const times = new Map<Agent, number>();
 	if (!snapshot.size) return times;
 	const byKey = new Map(agents.map((agent) => [workRowKeyOf(agent), agent]));
+	const confirm = (key: string, agent: Agent, direct?: ListDirect) => {
+		const verdict = snapshot.get(key);
+		if (!verdict?.finished || !verdict.quiet) return;
+		const { quiet } = verdict;
+		if (quiet.direct !== direct?.key || quiet.seq !== direct?.newest.seq || (direct && quiet.atMs !== direct.newest.atMs)) return;
+		const current = turnRead(agent, runtime, attention, false);
+		if (!current || current.session !== verdict.session) return;
+		// Rest stops a provider without a new turn. Outside rest a changed
+		// lifecycle can mean lost cloud contact, so require the exact version.
+		const resting = attention.restingSince[agent.id] !== undefined;
+		if (resting ? current.completed === verdict.completed : matches(verdict, current)) times.set(agent, quiet.atMs);
+	};
 	for (const row of directs) {
 		const id = partyAgentId(row);
 		if (!id) continue;
@@ -168,17 +199,9 @@ function settledWorkTimes(
 		if (!agent) continue;
 		// As in workConversationList, only the first (newest) direct gets the agent.
 		byKey.delete(key);
-		const verdict = snapshot.get(key);
-		if (!verdict?.finished || !verdict.message) continue;
-		const { direct, seq, atMs } = verdict.message;
-		if (row.key !== direct || row.newest.seq !== seq || row.newest.atMs !== atMs || row.asking || row.notSent) continue;
-		const current = turnRead(agent, runtime, attention, false);
-		if (!current || current.session !== verdict.session) continue;
-		// Rest stops a provider without a new turn. Outside rest a changed
-		// lifecycle can mean lost cloud contact, so require the exact version.
-		const resting = attention.restingSince[id] !== undefined;
-		if (resting ? current.completed === verdict.completed : matches(verdict, current)) times.set(agent, atMs);
+		if (!row.asking && !row.notSent) confirm(key, agent, row);
 	}
+	for (const [key, agent] of byKey) confirm(key, agent);
 	return times;
 }
 
@@ -223,7 +246,7 @@ async function drain() {
 			active.delete(key);
 			next.delete(key);
 			next.set(key, {
-				message: request.message, completed: request.completed,
+				quiet: request.quiet, completed: request.completed,
 				agentId: request.agentId, session: request.session, version: request.version, finished: finished === true,
 				...(finished === undefined && { retryAt: Date.now() + 60_000 }),
 			});
@@ -234,7 +257,7 @@ async function drain() {
 		const batch = chats.length ? chats.splice(0, 8) : terminals.splice(0, 1);
 		await Promise.all(batch.map(async ([key, request]) => {
 			active.set(key, request);
-			const finished = await request.read().catch(() => undefined);
+			const finished = (await request.read().catch(() => undefined)) ?? (request.longAtRest || undefined);
 			ready.push({ key, request, finished });
 			timer ??= setTimeout(() => {
 				timer = undefined;
@@ -265,7 +288,7 @@ function schedule() {
 	for (const [key, request] of wanted) {
 		const pending = active.get(key);
 		if (pending && request && matches(pending, request)) {
-			pending.message = request.message;
+			pending.quiet = request.quiet;
 			continue;
 		}
 		active.delete(key);
@@ -282,11 +305,11 @@ function schedule() {
 		} else if (previous && matches(previous, request)) {
 			// A correction or deletion changes the direct message without
 			// changing the provider's turn. Reuse its verdict without a read.
-			const { message } = request;
-			if (message?.direct !== previous.message?.direct || message?.seq !== previous.message?.seq ||
-				message?.atMs !== previous.message?.atMs) {
+			const { quiet } = request;
+			if (quiet?.direct !== previous.quiet?.direct || quiet?.seq !== previous.quiet?.seq ||
+				quiet?.atMs !== previous.quiet?.atMs) {
 				next ??= new Map(verdicts);
-				next.set(key, { ...previous, message });
+				next.set(key, { ...previous, quiet });
 			}
 			continue;
 		}
