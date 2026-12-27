@@ -1,4 +1,4 @@
-import { address, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
+import { address, gatewayEnvironment, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import { EventEmitter } from "node:events";
 import { createConnection, createServer } from "node:net";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -288,6 +288,11 @@ async function closeServer(server) {
 }
 
 describe("Dure backend profile transport", () => {
+  const localOptions = () => ({
+    now: () => 1_000,
+    ...(windows && { environment: { ...process.env, ...gatewayEnvironment(temporaryRoot()) } }),
+  });
+
   it("carries the saved data scope on the actual local request", async () => {
     const profile = localProfile();
     profile.expected.capabilities.push("backend.scope.v1");
@@ -307,7 +312,7 @@ describe("Dure backend profile transport", () => {
       await performBackendProfileRequest(profile, {
         operation: "agent_runtime.stop", body: { agentId: "agent-1" },
         requiredCapabilities: ["agent_runtime.stop"], scopeId: "backend-scope-original",
-      }, { now: () => 1_000 });
+      }, localOptions());
       expect(observedRequest.expected).toMatchObject({
         scopeId: "backend-scope-original",
         requiredCapabilities: ["agent_runtime.stop", "backend.scope.v1"],
@@ -357,7 +362,7 @@ describe("Dure backend profile transport", () => {
           requestId: "request-local-1",
           requiredCapabilities: ["agent_runtime.inspect"],
         },
-        { now: () => 1_000 },
+        localOptions(),
       );
 
       expect(observedRequest).toMatchObject({
@@ -401,18 +406,26 @@ describe("Dure backend profile transport", () => {
       const reply = await performBackendProfileRequest(profile, {
         operation: "team.personal_secret", body: {}, requestId: "one",
       }, {
-        clearResponse: true, maxResponseBytes: frame.length, now: () => 1_000,
+        ...localOptions(), clearResponse: true, maxResponseBytes: frame.length,
         localExchange: async (endpoint, input, options) => {
           let target;
+          const chunks = [];
           const result = await exchangeLocalBackendRequest(endpoint, input, {
             ...options,
+            onStdout: (chunk) => chunks.push(chunk),
             connect: (args) => {
               target = args.onread.buffer();
               return createConnection(args);
             },
           });
           received = result.stdout;
-          expect(received.buffer === target.buffer && received.equals(frame)).toBe(true);
+          expect(received.equals(frame)).toBe(true);
+          if (windows) {
+            expect(chunks.length).toBeGreaterThan(0);
+            expect(chunks.every((chunk) => chunk.every((byte) => byte === 0))).toBe(true);
+          } else {
+            expect(received.buffer).toBe(target.buffer);
+          }
           return result;
         },
       });
@@ -444,8 +457,8 @@ describe("Dure backend profile transport", () => {
     let received;
     let remaining;
     const answer = await exchangeLocalBackendRequest(
-      localProfile().transport.endpoint, Buffer.alloc(0), {
-        clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
+      { kind: "unix_socket", path: "/unused" }, Buffer.alloc(0), {
+        platform: "linux", clearResponse: true, maxResponseBytes: 4, signal: controller.signal, deadlineMs: 50,
         connect: ({ onread }) => {
           const socket = new EventEmitter();
           socket.destroy = () => {};

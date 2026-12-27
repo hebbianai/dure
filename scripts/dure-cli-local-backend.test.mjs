@@ -75,7 +75,7 @@ function catalog(root) {
         default: true,
         transport: {
           kind: "local",
-          endpoint: localEndpoint(join(root, "backend/control-plane.sock"), "local-v1-11111111111111111111111111111111", root),
+          endpoint: localEndpoint(join(root, "backend/control-plane.sock")),
         },
         auth: { kind: "peer" },
         trust: { kind: "local_peer" },
@@ -220,8 +220,7 @@ describe("backend profile selection", () => {
 
     expect(selection.profile.id).toBe("remote");
     expect(selection.managedLocal).toBe(false);
-    if (windows) expect(readdirSync(join(root, "backend"))).toEqual(["local-names"]);
-    else expect(existsSync(join(root, "backend"))).toBe(false);
+    expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
   it("keeps an environment-selected remote profile independent from local", async () => {
@@ -233,8 +232,7 @@ describe("backend profile selection", () => {
 
     expect(selection.profile.id).toBe("remote");
     expect(selection.managedLocal).toBe(false);
-    if (windows) expect(readdirSync(join(root, "backend"))).toEqual(["local-names"]);
-    else expect(existsSync(join(root, "backend"))).toBe(false);
+    expect(existsSync(join(root, "backend"))).toBe(false);
   });
 
   it("persists one exact successor per source generation", () => {

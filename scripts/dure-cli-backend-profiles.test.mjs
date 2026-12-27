@@ -1,4 +1,4 @@
-import { address, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
+import { address, gatewayEnvironment, localEndpoint, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -160,13 +160,6 @@ function catalog(profiles = [remoteProfile(), localProfile()]) {
 
 function writeCatalog(root, value = catalog(), mode = 0o600) {
   mkdirSync(root, { recursive: true });
-  if (windows) {
-    for (const profile of value.profiles) {
-      if (profile.transport.kind === "local") {
-        profile.transport.endpoint = localEndpoint(null, profile.expected.generation, root);
-      }
-    }
-  }
   const configPath = join(root, BACKEND_PROFILES_FILE);
   writeFileSync(configPath, JSON.stringify(value), { mode });
   if (!windows) chmodSync(configPath, mode);
@@ -1134,7 +1127,7 @@ describe("Dure backend profiles", () => {
         "test",
         "local-primary",
         "--json",
-      ]);
+      ], gatewayEnvironment(root));
       expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({
         kind: "dure.backend_profiles.test",

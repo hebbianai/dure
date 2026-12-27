@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { localEndpoint, nodeProgram, program, windows } from "./lib/dure-cli-local-backend-fixture.mjs";
 import {
   appendFileSync,
@@ -63,7 +63,7 @@ function versionBin(root, name, installed) {
 /** Where the backend in folder `backend` serves `generation`. */
 function socketPathOf(backend, generation) {
   const { name, path } = localEndpoint(join(backend, "cp." + createHash("sha256").update(generation)
-    .digest("hex").slice(0, 32) + ".sock"), generation, dirname(backend));
+    .digest("hex").slice(0, 32) + ".sock"));
   return name ?? path;
 }
 
@@ -622,7 +622,9 @@ describe("compatible same-build backend reuse", () => {
       onRequest: ({ socket }) => {
         if (interrupted) return;
         interrupted = true;
-        socket.destroy();
+        // No answer bytes from a gateway mean the endpoint was unavailable.
+        if (windows) socket.end("{");
+        else socket.destroy();
         return false;
       },
     });

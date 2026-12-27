@@ -1,8 +1,7 @@
-import { ownerDirectory } from "./owner-file.mjs";
 import { absoluteProgramPath, environmentValue } from "./program-launch.mjs";
 import { readVerifiedOwnerBytes } from "./fd-verified-read.mjs";
 import { createHash } from "node:crypto";
-import { constants as fsConstants, lstatSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
@@ -235,34 +234,12 @@ function parseNamespacedReference(value, prefix, code) {
   return value;
 }
 
-export function generationSocketName(generation) {
-  const key = createHash("sha256").update(String(generation)).digest("hex").slice(0, 32);
-  return `cp.${key}.sock`;
-}
-
 export function localEndpointSupported(endpoint, platform = process.platform) {
   if (platform === "win32") {
-    return endpoint?.kind === "windows_named_pipe" && /^\\\\\.\\pipe\\dure-[a-f0-9]{32}$/.test(endpoint.name);
+    return endpoint?.kind === "windows_named_pipe" && typeof endpoint.name === "string" &&
+      /^\\\\\.\\pipe\\dure-[a-f0-9]{32}$/.test(endpoint.name);
   }
   return endpoint?.kind === "unix_socket" && !/^\\\\\.\\pipe\\/i.test(endpoint.path);
-}
-
-export function windowsPipeName(root, generation) {
-  const platform = "win32";
-  // Only the backend creates local-names. Never log or decode its bytes.
-  const backend = join(root, "backend");
-  try {
-    if (![root, backend].every((path) => ownerDirectory(lstatSync(path), platform))) return null;
-    const bytes = readVerifiedOwnerBytes(join(backend, "local-names"), 32, {
-      platform, refuse: () => fail("backend_profiles_endpoint_invalid"),
-    });
-    if (bytes.length !== 32) return null;
-    const digest = createHash("sha256").update(bytes).update(generationSocketName(generation))
-      .update("\0").digest("hex");
-    return "\\\\.\\pipe\\dure-" + digest.slice(0, 32);
-  } catch {
-    return null;
-  }
 }
 
 function parseEndpoint(value) {
@@ -645,16 +622,7 @@ function readOwnerOnlyFile(filePath, platform) {
 export function loadBackendProfiles(options = {}) {
   const platform = options.platform ?? process.platform;
   const configPath = options.configPath ?? resolveBackendProfilesPath(options);
-  const catalog = parseBackendProfiles(readOwnerOnlyFile(configPath, platform), { platform });
-  if (platform === "win32") {
-    for (const { transport, expected } of catalog.profiles) {
-      if (transport.kind === "local" &&
-          transport.endpoint.name !== windowsPipeName(dirname(configPath), expected.generation)) {
-        fail("backend_profiles_endpoint_invalid");
-      }
-    }
-  }
-  return catalog;
+  return parseBackendProfiles(readOwnerOnlyFile(configPath, platform), { platform });
 }
 
 /** The exact command that makes an app SSH host usable as `--backend`. The

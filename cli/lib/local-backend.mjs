@@ -1,5 +1,5 @@
 import { ownerDirectory, realPath, regularProgram, retryOwnerWrite, syncDirectory } from "./owner-file.mjs";
-import { absoluteProgramPath, environmentValue, isProgramPath, programCandidates, spawnSync } from "./program-launch.mjs";
+import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
   accessSync,
@@ -21,7 +21,6 @@ import {
   dirname,
   join,
   resolve,
-  win32,
 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -31,7 +30,7 @@ import {
   MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
   appHome,
-  generationSocketName, windowsPipeName,
+  localEndpointSupported,
   loadBackendProfiles,
   parseBackendProfiles,
   selectBackendProfile,
@@ -95,6 +94,11 @@ const CURRENT_DESCRIPTOR_SCHEMA_VERSION = 5;
 const GENERATION_SOCKET_DESCRIPTOR_SCHEMA_VERSION = 3;
 const EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION = 4;
 
+function generationSocketName(generation) {
+  const key = createHash("sha256").update(String(generation)).digest("hex").slice(0, 32);
+  return `cp.${key}.sock`;
+}
+
 function legacyGenerationSocketPath(root, generation) {
   return join(root, "backend", generationSocketName(generation));
 }
@@ -116,17 +120,14 @@ function generationSocketPath(root, generation) {
   return join(backendRuntimeRoot(root), generationSocketName(generation));
 }
 
-export function descriptorSocketPath(root, generation, schemaVersion, platform = process.platform) {
+export function validDescriptorSocket(root, { generation, schemaVersion, socketPath }, platform = process.platform) {
   if (platform === "win32") {
-    const name = schemaVersion === CURRENT_DESCRIPTOR_SCHEMA_VERSION && windowsPipeName(root, generation);
-    if (!name) fail("local_backend_descriptor_invalid");
-    return name;
+    return schemaVersion === CURRENT_DESCRIPTOR_SCHEMA_VERSION &&
+      localEndpointSupported({ kind: "windows_named_pipe", name: socketPath }, platform);
   }
-  if (schemaVersion <= 2) return join(root, "backend", "control-plane.sock");
-  if (schemaVersion <= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION) {
-    return legacyGenerationSocketPath(root, generation);
-  }
-  return generationSocketPath(root, generation);
+  if (schemaVersion <= 2) return socketPath === join(root, "backend", "control-plane.sock");
+  return socketPath === (schemaVersion <= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION
+    ? legacyGenerationSocketPath(root, generation) : generationSocketPath(root, generation));
 }
 
 function descriptorDatabasePath(root) {
@@ -142,9 +143,7 @@ function candidateDescriptorPath(root, generation) {
 }
 
 function managedLocalSocketPath(root, endpoint, generation) {
-  if (process.platform === "win32") {
-    return endpoint?.kind === "windows_named_pipe" && endpoint.name === windowsPipeName(root, generation);
-  }
+  if (process.platform === "win32") return localEndpointSupported(endpoint);
   return endpoint?.kind === "unix_socket" && [
     join(root, "backend", "control-plane.sock"),
     legacyGenerationSocketPath(root, generation),
@@ -227,8 +226,7 @@ function parseDescriptor(source, root) {
       (![3, 4, CURRENT_DESCRIPTOR_SCHEMA_VERSION].includes(value.schemaVersion) ||
         !/^local-v1-[a-f0-9]{32}$/.test(value.activationSourceGeneration) ||
         value.activationSourceGeneration === value.generation)) ||
-    value.socketPath !==
-      descriptorSocketPath(root, value.generation, value.schemaVersion) ||
+    !validDescriptorSocket(root, value) ||
     value.databasePath !== descriptorDatabasePath(root) ||
     !Number.isSafeInteger(value.processId) ||
     value.processId < 1 ||
@@ -385,13 +383,9 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
 }
 
 export function resolveLocalBackendExecutable(cliScriptPath, environment = process.env, platform = process.platform) {
-  const override = environmentValue(environment, "DURE_CONTROL_PLANE_BIN", platform);
-  if (override) {
-    if (!absoluteProgramPath(override, platform)) fail("local_backend_executable_invalid");
-    return override;
-  }
-  if (platform === "win32") return win32.join(win32.dirname(cliScriptPath), "dure-control-plane.exe");
-  return join(dirname(cliScriptPath), "dure-control-plane");
+  const program = controlPlaneProgram(environment, platform, cliScriptPath);
+  if (!program) fail("local_backend_executable_invalid");
+  return program;
 }
 
 function executableIdentity(
@@ -619,7 +613,7 @@ export function resolveHmuxToolchainIdentity(environment, cliScriptPath) {
   };
 }
 
-async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
+async function pingObservation(descriptor, environment, deadlineMs = SERVICE_ANSWER_MS) {
   try {
     const response = await performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
@@ -627,7 +621,7 @@ async function pingObservation(descriptor, deadlineMs = SERVICE_ANSWER_MS) {
         body: { schemaVersion: 1 },
         operation: "backend.ping",
       },
-      { deadlineMs },
+      { deadlineMs, environment },
     );
     return response.backend;
   } catch {
@@ -757,7 +751,7 @@ function startService({
 // The exact service that `read` describes (at `generation`, when given), once
 // it answers with a descriptor that did not change during its handshake.
 function waitForCurrentService(
-  started,
+  started, environment,
   read,
   generation,
   controlPlaneIdentity,
@@ -767,7 +761,7 @@ function waitForCurrentService(
   return untilServiceReady(started, async (remainingMs) => {
     const descriptor = read();
     if (!descriptor || (generation && descriptor.generation !== generation)) return null;
-    const observation = await pingObservation(descriptor, process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined);
+    const observation = await pingObservation(descriptor, environment, process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined);
     const exact = observation &&
       currentService(descriptor, observation, controlPlaneIdentity, hmuxIdentity, expectedBuildId);
     return exact && isDeepStrictEqual(read(), descriptor) ? descriptor : null;
@@ -814,7 +808,7 @@ async function recoverRecordedService(descriptor, root, options) {
     const current = readDescriptor(root);
     if (current?.generation !== descriptor.generation) return null;
     // A slow owner that accepted a request gets the time that is left for it.
-    if (!(await pingObservation(current, runs ? remainingMs() : process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined))) return null;
+    if (!(await pingObservation(current, environment, runs ? remainingMs() : process.platform === "win32" ? Math.min(remainingMs(), SERVICE_ANSWER_MS) : undefined))) return null;
     try {
       return await joinCompatibleService(current, root, environment, { deadlineMs: remainingMs() });
     } catch (error) {
@@ -856,7 +850,7 @@ async function activateStagedService(
   if (!isDeepStrictEqual(persisted, intent)) {
     fail("recovering");
   }
-  const readiness = await pingObservation(targetDescriptor);
+  const readiness = await pingObservation(targetDescriptor, environment);
   if (
     !readiness ||
     !currentService(
@@ -871,7 +865,7 @@ async function activateStagedService(
   }
   // The new service asks a source that answers to stop, once it is in its
   // place; one that does not answer must already be gone (activateStagedTarget).
-  const requireSourceStopped = !(await pingObservation(sourceDescriptor));
+  const requireSourceStopped = !(await pingObservation(sourceDescriptor, environment));
   const candidate = readCandidateDescriptor(root, targetDescriptor.generation);
   if (!isDeepStrictEqual(candidate, targetDescriptor)) {
     fail("recovering");
@@ -958,7 +952,7 @@ async function joinCompatibleService(descriptor, root, environment, { required =
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await requestPastAdmission(() => performBackendProfileRequest(
-    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }, { deadlineMs }));
+    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }, { deadlineMs, environment }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
@@ -1005,7 +999,7 @@ async function ensureService(options) {
     existingDescriptor?.buildId === CONTROL_PLANE_BUILD_ID &&
     existingDescriptor.schemaVersion >= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION &&
     !options.activation &&
-    !(await waitsForACli(existingDescriptor, root));
+    !(await waitsForACli(existingDescriptor, root, options.environment));
   if (reuseCompatible) {
     try {
       return await joinCompatibleService(existingDescriptor, root, options.environment);
@@ -1039,7 +1033,7 @@ async function ensureService(options) {
     root,
   });
   if (existingDescriptor) {
-    const observation = await pingObservation(existingDescriptor);
+    const observation = await pingObservation(existingDescriptor, options.environment);
     // An owner of this build that does not answer restarts where it is
     // installed; only an activation puts another installation in its place,
     // and only once that owner's process is gone (activateStagedService).
@@ -1089,7 +1083,7 @@ async function ensureService(options) {
       staged: true,
     });
     const staged = await waitForCurrentService(
-      started,
+      started, options.environment,
       () => readCandidateDescriptor(root, replacementIntent.target.generation),
       replacementIntent.target.generation,
       replacementIntent.target.controlPlaneIdentity,
@@ -1100,7 +1094,7 @@ async function ensureService(options) {
       root, existingDescriptor, staged, replacementIntent, options.environment);
     const profile = profileForDescriptor(activated);
     options.onSwitch?.(profile);
-    await untilTakenOver(activated);
+    await untilTakenOver(activated, options.environment);
     return profile;
   }
   const started = startService({
@@ -1112,7 +1106,7 @@ async function ensureService(options) {
     root,
   });
   const descriptor = await waitForCurrentService(
-    started,
+    started, options.environment,
     () => readDescriptor(root),
     undefined,
     controlPlaneIdentity,
@@ -1217,7 +1211,7 @@ export async function selectBackendProfileForRequest({ takesChanges = false, ...
   const selection = await readPastSwitch(selectProfile, options);
   if (takesChanges && selection.managedLocal) {
     const home = appHome(options.environment);
-    await untilTakenOver(readDescriptor(process.platform === "win32" ? realPath(home) : home));
+    await untilTakenOver(readDescriptor(process.platform === "win32" ? realPath(home) : home), options.environment);
   }
   return selection;
 }
