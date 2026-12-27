@@ -18,6 +18,7 @@ import {
 import { join, resolve } from "node:path";
 import { loadSessionClientProjection } from "./client-registry.mjs";
 import { resolveClientSpaceTarget } from "./space-selection.mjs";
+import { resolveAppSshHostId } from "./ssh-host-selection.mjs";
 import { localFilePanePath } from "./contracts/local-file-pane.mjs";
 import {
   closeSelectedPanes,
@@ -418,10 +419,26 @@ export async function runClientPresentationCommand(
   if (command.domain === "work" && descriptor && !descriptor.capabilities?.includes("work.list_v1")) {
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app to manage Work conversations.");
   }
+  let loadedRegistry;
+  const clientRegistry = () => {
+    if (loadedRegistry === undefined) {
+      loadedRegistry = directory
+        ? loadSessionClientProjection({ registryPath: join(directory, "agents.json") })
+        : undefined;
+    }
+    return loadedRegistry;
+  };
+  if (command.body?.hostId !== undefined) {
+    command.body.hostId = resolveAppSshHostId(command.body.hostId, {
+      registry: clientRegistry(),
+      allowLocal: command.domain !== "host",
+    });
+  }
   if (command.domain === "host") addHostAsker(command, descriptor, presenterSessionId(environment));
   if (command.wait) {
     const request = ({ body, timeoutMs }) => requestAppControl({ descriptor, path: command.path, body, timeoutMs, fetchImpl, advice: command.advice });
-    return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, ...(await waitForHostKey(command, { request })), client: clientIdentity(descriptor) };
+    const hostName = clientRegistry()?.sshHosts?.find((host) => host.id === command.body.hostId)?.name;
+    return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, ...(await waitForHostKey(command, { request, hostName })), client: clientIdentity(descriptor) };
   }
   if (command.domain === "host" && command.body.keyPath !== undefined
     && !command.body.keyPath.startsWith("~/")) {
@@ -447,7 +464,7 @@ export async function runClientPresentationCommand(
     if (command.body.spaceId === undefined && descriptor) {
       const target = resolveClientSpaceTarget({
         spaceSelector: command.spaceSelector, environment,
-        registry: directory ? loadSessionClientProjection({ registryPath: join(directory, "agents.json") }) : undefined,
+        registry: clientRegistry(),
       });
       if (target.state === "requested") command.body.spaceId = target.spaceId;
     }
