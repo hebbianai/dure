@@ -7,9 +7,17 @@ export interface StartPlaceWhy {
   name?: string;
   id?: string;
   code?: string;
+  executionProfile?: unknown;
   picked?: readonly string[];
 }
+export interface RefusedStart {
+  code: string;
+  executionProfile?: unknown;
+  agentId: string;
+}
 export type ChosenPlace =
-  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number }
+  | { kind: "cloud"; environmentId?: string; executionProfile?: unknown; leftPercent?: number; resetsAtMs?: number; refused?: RefusedStart }
   | { kind: "here"; why: StartPlaceWhy };
 export function chosenPlace(result: unknown): ChosenPlace | undefined;
+export function refusedStart(destination: unknown): RefusedStart | undefined;
+export function hereKey(idempotencyKey: string): string;

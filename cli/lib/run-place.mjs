@@ -10,7 +10,7 @@ import { CHOOSE_PLACE, chosenPlace } from "./contracts/start-place.mjs";
 import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 
-const CLOUDS = { codex: "Codex Cloud", claude: "Claude's cloud" };
+export const CLOUDS = { codex: "Codex Cloud", claude: "Claude's cloud" };
 
 /** Options whose work only a computer does. */
 const COMPUTER_OPTIONS = [
@@ -66,10 +66,20 @@ function whyHere(why, { providerId, executionProfile, backend }) {
     case "setup": return SETUP[why.code] ??
       [`${cloud} isn't set up for this project yet.`, cloudStep(why.code, executionProfile, backend?.profile?.id) ??
         `The check ended with ${why.code}.`].join("\n");
+    case "refused": return refusal(why, cloud, backend);
     case "options": return `the cloud can't do what ${why.asked.join(", ")} ${why.asked.length > 1 ? "ask" : "asks"} for.`;
     case "backend": return "its backend can't say yet whether the cloud can run this task. Update the backend.";
     default: return undefined;
   }
+}
+
+function refusal({ code, executionProfile }, cloud, backend) {
+  const id = executionProfile?.reference_id;
+  const account = id === undefined ? "its account" : `account “${id}”`;
+  if (code === "cloud_usage_limit") return `${cloud} refused the task, because ${account} reached its limit.`;
+  if (code === "cloud_rate_limit") return `${cloud} refused the task, because it is limiting ${account} for now.`;
+  const step = cloudStep(code, executionProfile, backend?.profile?.id);
+  return step ? `${cloud} isn't set up for this project yet.\n${step}` : `${cloud} refused the task.`;
 }
 
 function resetsIn(resetsAtMs, nowMs) {
@@ -108,28 +118,32 @@ function accountWords(receipt, { leftPercent, resetsAtMs }, nowMs) {
   return `account “${id}”${week}`;
 }
 
-const here = (why) => ({ kind: "here", why });
+export const here = (why) => ({ kind: "here", why });
 
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
 export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
   const { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs, parentClaim } = context;
+  let ask;
   // The login the start takes: another one only where the backend found that this one can't run the task there.
-  const choice = (destination) => ({ context, destination, executionProfile: destination.executionProfile ?? executionProfile });
+  const choice = (destination) => ({ context, destination, executionProfile: destination.executionProfile ?? executionProfile, ask });
   const asked = COMPUTER_OPTIONS.filter(([, given]) => given(opts)).map(([name]) => name);
   if (asked.length > 0) return choice(here({ reason: "options", asked }));
   if (!Object.hasOwn(CLOUDS, providerId)) return choice(here({ reason: "provider" }));
   if (!backend?.profile?.expected?.capabilities?.includes(CHOOSE_PLACE)) return choice(here({ reason: "backend" }));
   const project = await wholeProjectId(opts.project || undefined, { backend, requestBackend });
   if (project.error) throw Object.assign(new Error(project.error.message), project.error);
+  const place = startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
+  const accountFixed = opts.account !== undefined || opts.noRecovery === true;
   // A check that fails is no reason not to start: the task runs here.
-  const { result } = await requestBackend(backend.profile, {
+  ask = () => requestBackend(backend.profile, {
     operation: "agent_spawn.choose_place", requiredCapabilities: [CHOOSE_PLACE],
-    body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed: opts.account !== undefined || opts.noRecovery === true,
+    body: { schemaVersion: 1, idempotencyKey, providerId, executionProfile, accountFixed,
       // A caller on another computer is no parent this backend can look up.
       ...(validSpawnParentClaim(parentClaim) ? { parentClaim } : {}),
-      place: startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified }) },
-  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).catch(() => ({}));
+      place },
+  }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) }).then(({ result }) => result, () => undefined);
+  const result = await ask();
   if (result === undefined) return choice(here({ reason: "unchecked" }));
   const destination = chosenPlace(result);
   if (!destination) return choice(here({ reason: "backend" }));
