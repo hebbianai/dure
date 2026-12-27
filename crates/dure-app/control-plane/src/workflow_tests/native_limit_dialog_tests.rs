@@ -20,21 +20,21 @@ use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
 
-const CLAUDE: &str = "claude";
+pub(super) const CLAUDE: &str = "claude";
 
-struct Claude {
-    hosts: FakeHosts,
-    agent_id: AgentIdV1,
-    login: ProviderCredentialProfileV1,
-    prompts: FakePromptDeliverer,
+pub(super) struct Claude {
+    pub(super) hosts: FakeHosts,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) login: ProviderCredentialProfileV1,
+    pub(super) prompts: FakePromptDeliverer,
     home: std::path::PathBuf,
     /// Account A's records of the Agent's conversation.
-    transcript: std::path::PathBuf,
+    pub(super) transcript: std::path::PathBuf,
 }
 
 /// A Claude terminal Agent `g` on its Dure account A, which ran its turns on
 /// Fable, and whose usage the app reads into the application home.
-async fn claude() -> Claude {
+pub(super) async fn claude() -> Claude {
     let mut hosts = FakeHosts::new().await;
     let home = hosts
         .state
@@ -136,18 +136,18 @@ fn limit_message(name: &str) -> Value {
 }
 
 impl Claude {
-    fn state(&self) -> &ServiceState {
+    pub(super) fn state(&self) -> &ServiceState {
         &self.hosts.state
     }
 
     /// The Host of `g` shows `runtime`, to the pass and to an exact look.
-    fn show(&mut self, runtime: Value) {
+    pub(super) fn show(&mut self, runtime: Value) {
         self.hosts.inspect("g", CLAUDE, &runtime);
         self.hosts.show("g", runtime);
     }
 
     /// Claude writes `records` to the conversation, after what it wrote.
-    fn record(&self, records: &[Value]) {
+    pub(super) fn record(&self, records: &[Value]) {
         use std::io::Write as _;
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -230,11 +230,11 @@ impl Claude {
             .collect()
     }
 
-    async fn advance(&self) -> Result<AgentRecoveryHoldV1, &'static str> {
+    pub(super) async fn advance(&self) -> Result<AgentRecoveryHoldV1, &'static str> {
         agent_recovery::advance(self.state(), &self.agent_id).await
     }
 
-    async fn attempts(&self) -> Vec<AgentNativeRecoveryRecordV1> {
+    pub(super) async fn attempts(&self) -> Vec<AgentNativeRecoveryRecordV1> {
         self.state()
             .store
             .agent_recovery_attempts(&self.agent_id)
