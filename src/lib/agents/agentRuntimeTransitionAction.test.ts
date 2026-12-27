@@ -1315,6 +1315,27 @@ describe("a change that may wait for the agent's rest (#3902)", () => {
 		expect(shownLast()).toBeUndefined();
 	});
 
+	it("asks its backend to tell the agent to go on, and keeps the change alone where that backend can't (#4621)", async () => {
+		const kept = { ...waiting({ effort: { id: "low" } }), goesOn: true as const };
+		mocks.transitionAtRest.mockResolvedValueOnce({ kind: "waits", atRest: kept, reasonCode: "agent_background_work" });
+		const edit = { ...lowEffort, goesOn: true as const };
+		await expect(transitionAgentRuntimeAtRest({ agentId: "agent-1", edit })).resolves.toEqual({
+			kind: "waits",
+			atRest: kept,
+			reasonCode: "agent_background_work",
+		});
+		const alone = waiting({ effort: { id: "low" } });
+		mocks.transitionAtRest
+			.mockRejectedValueOnce(
+				new DureBackendRequestError("backend_transport_capability_missing", "older", { kind: "contract" }, {
+					capability: "agent_runtime.transition.at_rest.goes_on.v1",
+				}),
+			)
+			.mockResolvedValueOnce({ kind: "waits", atRest: alone, reasonCode: "agent_background_work" });
+		await expect(transitionAgentRuntimeAtRest({ agentId: "agent-1", edit })).resolves.toMatchObject({ atRest: alone });
+		expect(sentToWait().map(({ atRest }) => atRest)).toEqual([{ goesOn: true }, { goesOn: true }, {}]);
+	});
+
 	it("is not applied at once when nothing waits", async () => {
 		await expect(
 			transitionAgentRuntimeAtRest({ agentId: "agent-1", edit: {}, now: true }),

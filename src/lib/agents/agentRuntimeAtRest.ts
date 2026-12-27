@@ -74,6 +74,8 @@ export interface AgentWaitingChange {
 	readonly effort?: ChosenValue;
 	/** It moves a terminal agent into Chat. */
 	readonly chat?: true;
+	/** Its agent is told to go on from its limit once it applied (#4621). */
+	readonly goesOn?: true;
 	/** Why it ended without applying. One without a cause waits. */
 	readonly cause?: string;
 }
@@ -97,6 +99,7 @@ export function agentWaitingChange(
 			...(interactionProfile === "structured_protocol" && {
 				chat: true as const,
 			}),
+			...(kept.goesOn && { goesOn: true as const }),
 			...(kept.cause !== undefined && { cause: kept.cause }),
 		};
 	}
@@ -152,6 +155,8 @@ export interface AgentWaitingChangeEdit {
 	readonly account?: ChosenValue | "drop";
 	readonly settings?: AgentRuntimeLaunchSelectionUpdateV1 | "drop";
 	readonly chat?: true | "drop";
+	/** With `settings`: the agent goes on from its limit with them. */
+	readonly goesOn?: true;
 }
 
 export interface AgentWaitingChangeRequest {
@@ -164,6 +169,8 @@ export interface AgentWaitingChangeRequest {
 	readonly targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	/** The waiting change this request was built on, which it replaces. */
 	readonly replaces?: string;
+	/** The agent is told to go on from its limit once the change applied. */
+	readonly goesOn?: true;
 }
 
 /** One request for everything that is to wait: what already waits at the
@@ -188,6 +195,8 @@ export function waitingChangeRequest(
 			? waits
 			: undefined;
 	const update = edit.settings === "drop" ? undefined : edit.settings;
+	// The wish belongs to the model it was asked with: another pick ends it.
+	const goesOn = update ? edit.goesOn : waitingSettings?.goesOn;
 	return {
 		targetInteractionProfile: chat ? "structured_protocol" : "preserve",
 		...(account && { account }),
@@ -198,6 +207,7 @@ export function waitingChangeRequest(
 			},
 		}),
 		...(kept && { replaces: kept.id }),
+		...(goesOn && { goesOn }),
 	};
 }
 

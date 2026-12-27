@@ -74,8 +74,10 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly targetProviderId?: string;
   /** The change waits for the agent's rest instead of being refused while it
    * is busy (#3902). `replaces` names the waiting change the request was
-   * built on; `withinMs` is how long it may wait, a day when left out. */
-  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number };
+   * built on; `withinMs` is how long it may wait, a day when left out.
+   * `goesOn` tells the agent to go on from the limit it stands at, once the
+   * change applied (#4621). */
+  readonly atRest?: { readonly replaces?: string; readonly withinMs?: number; readonly goesOn?: true };
 }
 
 /** One chosen value. A null `id` is the provider's own default. */
@@ -95,6 +97,8 @@ export interface RuntimeAtRest {
   };
   readonly askedAtMs: number;
   readonly deadlineMs: number;
+  /** Its backend tells the agent to go on once it applied (#4621). */
+  readonly goesOn?: true;
   /** Why it ended without applying. One without a cause waits. */
   readonly cause?: string;
 }
@@ -106,6 +110,7 @@ export function parseAgentRuntimeWaitingEnvelope(
 ): { readonly atRest: RuntimeAtRest; readonly reasonCode: string } | undefined;
 
 export const AGENT_RUNTIME_AT_REST_CAPABILITY: "agent_runtime.transition.at_rest.v1";
+export const AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY: "agent_runtime.transition.at_rest.goes_on.v1";
 
 export function agentRuntimeLaunchSelectionWith<
   Selection extends { readonly model: string | null; readonly effort: string | null },

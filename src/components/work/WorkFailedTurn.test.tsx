@@ -831,6 +831,46 @@ it.each(["refused", "failed", "pending"] as const)("tells the agent nothing whil
 	expect(screen.getByRole("button", { name: withNeon })).toBeTruthy();
 });
 
+it.each([
+	["agent_background_work", true],
+	["agent_input_pending", true],
+	["agent_background_work", false],
+] as const)("says what the change of model waits for, and who tells the agent then: %s, %s (#4621)", async (reasonCode, tells) => {
+	const failedAtMs = { agent_background_work: tells ? 14_030 : 14_031, agent_input_pending: 14_032 }[reasonCode];
+	const requestId = `change-${failedAtMs}`;
+	const selection = { model: "gemini-4-neon", effort: "high", permissionMode: "default" as const };
+	const switchSelection = vi.fn(async (..._asked: unknown[]) => ({ outcome: "pending" as const, value: { requestId, reasonCode } }));
+	groupLimit(2, { switchSelection: switchSelection as never });
+	const view = stoppedAtGroup(failedAtMs);
+	await press(await screen.findByRole("button", { name: withNeon }).then(() => withNeon));
+	expect(switchSelection.mock.calls[0]?.[2]).toMatchObject({ goesOn: true });
+	// Its backend keeps the change; the card comes back with it.
+	view.unmount();
+	groupLimit(2, { pending: { requestId, selection, ...(tells && { goesOn: true as const }) } });
+	stoppedAtGroup(failedAtMs);
+	const model = "Gemini 4 Neon";
+	const until = reasonCode === "agent_input_pending" ? "agents.chat.recovery.goOnWithModelAfterInput" : "agents.chat.recovery.goOnWithModelAfterWork";
+	const then = tells ? "agents.chat.recovery.goOnWithModelThenTold" : "agents.chat.recovery.goOnWithModelThenTell";
+	expect(await screen.findByText(`${t(until, { model })} ${t(then)}`)).toBeTruthy();
+	expect(screen.queryByRole("button", { name: withNeon })).toBeNull();
+	expect(calls.tell).not.toHaveBeenCalled();
+	render(<HubModelOffers />);
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+});
+
+it("offers the press again once the change of model ended without applying (#4621)", async () => {
+	groupLimit(2, {
+		pending: {
+			requestId: "change-ended",
+			selection: { model: "gemini-4-neon", effort: "high", permissionMode: "default" },
+			goesOn: true,
+			error: "deadline_passed",
+		},
+	});
+	stoppedAtGroup(14_033);
+	expect(await screen.findByRole("button", { name: withNeon })).toBeTruthy();
+});
+
 it("offers the same in the Chat beside the card, and a press in either answers both (#4621)", async () => {
 	const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
 	calls.tell.mockResolvedValue({ taken: true });

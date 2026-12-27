@@ -68,7 +68,7 @@ import {
 	type DureAgentRuntimeTransitionIntentV1,
 	type DureAgentRuntimeTransitionResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
-import { assertDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import { assertDureBackendRouteAuthority, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import {
 	type DureBackendRouteAuthorityV1,
 	sameDureBackendRouteAuthority,
@@ -76,7 +76,10 @@ import {
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
-import { agentRuntimeSelectionChange } from "../../../cli/lib/contracts/agent-runtime.mjs";
+import {
+	AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY,
+	agentRuntimeSelectionChange,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 export interface AgentRuntimeTransitionRequest {
 	agentId: string;
@@ -140,7 +143,12 @@ export type AgentRuntimeAtRestOutcome =
 			readonly kind: "applied";
 			readonly result: DureAgentRuntimeTransitionResultV1;
 	  }
-	| { readonly kind: "waits"; readonly atRest: AgentRuntimeAtRestV1 };
+	| {
+			readonly kind: "waits";
+			readonly atRest: AgentRuntimeAtRestV1;
+			/** The busy reason it waits after. */
+			readonly reasonCode: string;
+	  };
 
 /** Executes one explicit runtime mutation against the backend-owned revision.
  * Every UI surface calls this action and observes the one atomic store
@@ -562,15 +570,20 @@ async function transitionOnce(
 			}
 			return applied;
 		}
-		const answer = await client.transitionAtRest({
-			...change,
-			atRest: {
-				...(asked?.replaces !== undefined && { replaces: asked.replaces }),
-			},
-		});
+		const wait = {
+			...(asked?.replaces !== undefined && { replaces: asked.replaces }),
+		};
+		const answer = await (asked?.goesOn
+			? client.transitionAtRest({ ...change, atRest: { ...wait, goesOn: true } }).catch((error: unknown) => {
+					// Refused before it was sent: this backend keeps the change alone,
+					// and its answer shows that it tells the agent nothing.
+					if (!dureBackendCapabilityMissing(error, AGENT_RUNTIME_AT_REST_GOES_ON_CAPABILITY)) throw error;
+					return client.transitionAtRest({ ...change, atRest: wait });
+				})
+			: client.transitionAtRest({ ...change, atRest: wait }));
 		if (answer.kind === "waits") {
 			projectAgentRuntimeAtRest(agentId, answer.atRest, backendProfileId);
-			return { kind: "waits", atRest: answer.atRest };
+			return { kind: "waits", atRest: answer.atRest, reasonCode: answer.reasonCode };
 		}
 		// It applied, or the agent already ran on it: its backend removed the
 		// change this one replaced, and keeps none.

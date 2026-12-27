@@ -76,6 +76,8 @@ export interface ChatTurnFailureRecovery {
 		readonly moving: boolean;
 		/** Something else replaces the agent's runtime now. */
 		readonly blocked?: true;
+		/** The model changes later, and after what. There is nothing to press. */
+		readonly waits?: string;
 		readonly failed?: string;
 		readonly run: () => void;
 	};
@@ -416,7 +418,7 @@ export function ChatTurnFailureActions({
 			]
 		: [];
 	const withModel = recovery?.goOnWithModel;
-	const goOnWithModelActions = withModel
+	const goOnWithModelActions = withModel && withModel.waits === undefined
 		? [
 				{
 					kind: "go_on_with_model",
@@ -438,7 +440,7 @@ export function ChatTurnFailureActions({
 	const failureActions = (otherWay ? others : ways).flatMap((kind) => {
 		const action = available[kind];
 		// The model with room is named already.
-		if (!action || (kind === "choose_model" && withModel)) return [];
+		if (!action || (kind === "choose_model" && withModel && withModel.waits === undefined)) return [];
 		const menu =
 			kind === "switch_account" &&
 			recovery?.switchAccount?.again &&
@@ -483,6 +485,7 @@ export function ChatTurnFailureActions({
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),
 			}),
+		!recovery?.answered && withModel?.waits,
 		// A failed move whose offer no longer holds still says why, and one
 		// offered again says it before the buttons.
 		(!goOnWith || offeredAgain) && !recovery?.answered && moveFailure,

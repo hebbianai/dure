@@ -616,6 +616,9 @@ export function StructuredAgentPanel({
 							goOnWithModel: {
 								name: goOnWithModel.name,
 								moving: goOnWithModel.moving,
+								...(goOnWithModel.waits !== undefined && {
+									waits: goOnWithModel.waits,
+								}),
 								...(goOnWithModel.failed !== undefined && {
 									failed: goOnWithModel.failed,
 								}),
