@@ -126,6 +126,25 @@ impl<H: CodexUsageHost> AccountUsageReader for CodexUsage<H> {
     }
 }
 
+/// Never start App Server to look for a login outside the file.
+fn require_login_file(codex_home: &Path) -> Result<(), &'static str> {
+    match std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(test)]
+            let system = codex_home.join("etc/codex");
+            #[cfg(not(test))]
+            let system = crate::sign_in::codex_system_directory();
+            if crate::sign_in::codex_uses_file_store(codex_home, &system) {
+                Err(NOT_SIGNED_IN)
+            } else {
+                Err(UNAVAILABLE)
+            }
+        }
+        _ => Err(UNAVAILABLE),
+    }
+}
+
 /// Read one profile's limits. A registered account's folder gets its links to
 /// Codex's shared state first, as a launch makes them: App Server installs
 /// its system skills into CODEX_HOME when it starts, and a folder without the
@@ -140,10 +159,7 @@ async fn read_profile(
     registered: bool,
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
-    if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(NOT_SIGNED_IN);
-    }
+    require_login_file(codex_home)?;
     let (shared_home, profile) = (home.to_path_buf(), codex_home.to_path_buf());
     let linked = tokio::task::spawn_blocking(move || {
         sweep_abandoned_marketplace_staging(&profile, SystemTime::now());
@@ -169,10 +185,7 @@ async fn probe_profile(
     sqlite_home: &Path,
     codex_home: &Path,
 ) -> Result<CodexUsageReading, &'static str> {
-    if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
-    {
-        return Err(NOT_SIGNED_IN);
-    }
+    require_login_file(codex_home)?;
     let mut probe = Command::new(&command.executable);
     probe
         // App Server is the complete probe interface. TUI execution policy

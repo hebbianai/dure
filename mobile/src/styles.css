@@ -433,6 +433,18 @@ body {
   border-radius: 8px;
 }
 
+/* Keep wrapped terminal diagnostics clear of the action's hit area. */
+.session > .banner--warn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--warn-ink);
+}
+
+.session > .banner .banner__action {
+  flex: none;
+}
+
 .endpoint {
   color: var(--muted-foreground);
   font-family: ui-monospace, SFMono-Regular, monospace;

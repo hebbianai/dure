@@ -205,7 +205,7 @@ async fn terminalize_source_retained(
             schema_version: 1,
             operation_id: admitted.intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: requested_at_ms + 20,
         })
         .await
@@ -1345,7 +1345,7 @@ async fn recovery_contains_only_authorized_parents_and_retained_terminal_hydrate
             schema_version: 1,
             operation_id: admitted.intent.operation_id.clone(),
             expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+            advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
             advanced_at_ms: 230,
         })
         .await
@@ -1742,7 +1742,7 @@ async fn schema_34_migration_preserves_every_legacy_stop_state_and_plan_token() 
                         schema_version: 1,
                         operation_id: admitted.intent.operation_id.clone(),
                         expected_journal_revision: admitted.journal_revision,
-                        advance: AgentRuntimeCloseAdvanceV1::SourceRetained,
+                        advance: AgentRuntimeCloseAdvanceV1::source_retained(None),
                         advanced_at_ms: 230,
                     })
                     .await

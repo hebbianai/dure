@@ -2036,6 +2036,65 @@ fn a_newest_read_names_where_newer_records_begin() {
     assert_eq!(read.newer_cursor, None);
 }
 
+fn check_split_record(provider: &str, line: &str) {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_owned();
+    let read = |page| activity_page_from_file(&path, provider, "test", page).unwrap();
+    let start = read(ActivityPage::Newest).newer_cursor.unwrap();
+    let split = line.find('한').unwrap() + 1;
+    let bytes = line.as_bytes();
+    // A whole record and the beginning of another in the same append.
+    writeln!(file, "{line}").unwrap();
+    file.write_all(&bytes[..split]).unwrap();
+    let first = read(ActivityPage::After(start));
+    assert_eq!(first.transcript.entries.len(), 1);
+    assert_eq!(first.transcript.entries[0].text, "한");
+    assert_eq!(first.size.unwrap().text_bytes, "한".len());
+    let cursor = first.newer_cursor.unwrap();
+    assert_eq!(cursor.offset, (line.len() + 1) as u64);
+
+    file.write_all(&bytes[split..]).unwrap();
+    let pending = read(ActivityPage::After(cursor.clone()));
+    assert_eq!(pending.newer_cursor.as_ref(), Some(&cursor), "{pending:?}");
+    assert!(pending.transcript.entries.is_empty());
+    assert_eq!(pending.transcript.final_response, None);
+    assert_eq!(pending.size, Some(ActivitySize::default()));
+    // A whole read still shows the last message if the writer died here.
+    assert_eq!(read(ActivityPage::Newest).transcript.entries.len(), 2);
+
+    writeln!(file).unwrap();
+    let next = read(ActivityPage::After(cursor));
+    assert_eq!(next.transcript.entries.len(), 1);
+    assert_eq!(next.transcript.entries[0].text, "한");
+    assert_eq!(offset(&next), Some(2 * (line.len() + 1) as u64));
+    let again = read(ActivityPage::After(next.newer_cursor.unwrap()));
+    assert!(again.transcript.entries.is_empty());
+}
+
+#[test]
+fn claude_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "claude",
+        r#"{"type":"assistant","message":{"content":"한","stop_reason":"end_turn"}}"#,
+    );
+}
+
+#[test]
+fn codex_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "codex",
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"한"}]}}"#,
+    );
+}
+
+#[test]
+fn antigravity_split_record_waits_for_its_line_break() {
+    check_split_record(
+        "antigravity",
+        r#"{"type":"PLANNER_RESPONSE","content":"한","status":"DONE"}"#,
+    );
+}
+
 /// A read's size counts its text in UTF-8 bytes, the unit of its bound.
 #[test]
 fn a_read_counts_its_text_in_utf8_bytes() {

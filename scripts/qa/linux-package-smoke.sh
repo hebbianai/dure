@@ -322,7 +322,7 @@ if [ "$terminal" = 1 ]; then
     require_person_working_directory "the terminal's Host" "$pid"
   done
   elapsed=0
-  until dure_field 'any(.pane.actions[]?; . == "terminal.input")' client pane state "$pane" >/dev/null 2>&1; do
+  until dure_field '.pane.status == "attached" and any(.pane.actions[]?; . == "terminal.input")' client pane state "$pane" >/dev/null 2>&1; do
     [ "$elapsed" -lt "$seconds" ] || fail "the terminal pane did not become ready for input"
     sleep 2
     elapsed=$((elapsed + 2))

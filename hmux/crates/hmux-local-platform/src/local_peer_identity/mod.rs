@@ -176,7 +176,7 @@ impl fmt::Display for PeerIdentityError {
             ),
             Self::SecurityPostureMismatch => write!(
                 formatter,
-                "local peer has an incompatible Windows integrity or elevation posture"
+                "one side runs as administrator and the other does not; start both the same way"
             ),
             Self::InvalidKernelResponse { operation } => {
                 write!(
