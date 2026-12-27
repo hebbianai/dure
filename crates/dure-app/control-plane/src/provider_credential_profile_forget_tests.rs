@@ -448,6 +448,7 @@ async fn a_forgotten_policy_account_is_never_a_recovery_target() {
                 None,
                 &policy,
                 NOW_MS,
+                true,
             )
             .await
             .unwrap()
@@ -513,7 +514,7 @@ async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
     };
     assert_eq!(
         registry
-            .observe_recovery_pool(&source_a, None, None, &policy, NOW_MS)
+            .observe_recovery_pool(&source_a, None, None, &policy, NOW_MS, true)
             .await
             .unwrap_err(),
         "agent_recovery_store_failed"
@@ -526,6 +527,7 @@ async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
                 None,
                 &policy,
                 NOW_MS,
+                true,
             )
             .await
             .unwrap_err(),
@@ -538,7 +540,7 @@ async fn unreadable_registered_accounts_fail_the_look_when_groups_exist() {
     };
     assert!(
         registry
-            .observe_recovery_pool(&source_a, None, None, &ungrouped_policy, NOW_MS)
+            .observe_recovery_pool(&source_a, None, None, &ungrouped_policy, NOW_MS, true)
             .await
             .is_ok()
     );

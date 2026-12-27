@@ -6,8 +6,8 @@ import {
 	recentAgent,
 	recentList,
 	type RecentSource,
-	recentWaiting,
 	staleSources,
+	waitsForPerson,
 } from "@/lib/team/recentConversations";
 
 function row(conversation: string, atMs: number, over: Partial<TeamRecentConversation> = {}): TeamRecentConversation {
@@ -60,7 +60,7 @@ describe("recentConversations", () => {
 			row("cnv-asks", 3, { asking: 1 }),
 			row("cnv-both", 4, { unread: 1, asking: 2 }),
 		];
-		expect(recentWaiting([source("laptop", rows), source("server", [row("cnv-1", 5, { unread: 1 })])])).toBe(4);
+		expect(rows.map(waitsForPerson)).toEqual([false, true, true, true]);
 	});
 
 	it("names a computer that can't be reached only where old rows of it are shown", () => {
@@ -97,8 +97,7 @@ describe("readerMessageUnconfirmed", () => {
 		expect(readerMessageUnconfirmed(row("c", 1, { newest: mine, messagesUnconfirmed: true, with: removed }))).toBe(false);
 	});
 
-	it("is not unread words or an open question: the list of what agents say counts it no differently", () => {
-		const lost = row("c", 1, { newest: mine, messagesUnconfirmed: true });
-		expect(recentWaiting([source("a", [lost])])).toBe(0);
+	it("is not unread words or an open question", () => {
+		expect(waitsForPerson(row("c", 1, { newest: mine, messagesUnconfirmed: true }))).toBe(false);
 	});
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import test from "node:test";
 
-import { spawn, spawnSync } from "./program-launch.mjs";
+import { isEnvironmentName, spawn, spawnSync } from "./program-launch.mjs";
 
 test("starts a program by its absolute path", async () => {
 	const child = spawn(process.execPath, ["-e", "process.stdout.write('ran')"], {
@@ -29,5 +29,13 @@ test("refuses a bare name, a relative path and a shell, starting nothing", () =>
 			assert.throws(() => start(file, []), TypeError);
 		}
 		assert.throws(() => start(process.execPath, ["-e", ""], { shell: true }), TypeError);
+	}
+});
+
+test("knows each system's names of variables", () => {
+	for (const platform of ["darwin", "linux", "win32"]) {
+		for (const name of ["PATH", "_", "npm_config_cache"]) assert.ok(isEnvironmentName(name, platform), name);
+		for (const name of ["", "=C:", "A=B", "A\0B"]) assert.equal(isEnvironmentName(name, platform), false, name);
+		assert.equal(isEnvironmentName("PROGRAMFILES(X86)", platform), platform === "win32");
 	}
 });

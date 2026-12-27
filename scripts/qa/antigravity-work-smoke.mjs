@@ -169,6 +169,12 @@ exec ${quoted(program)} "$@"
   return { command, cleanup };
 }
 
+export function prepareProbeHome(home) {
+  const cache = path.join(home, ".gemini/antigravity-cli/cache");
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, "onboarding.json"), JSON.stringify({ onboardingComplete: true }), { flag: "wx" });
+}
+
 async function main() {
   const { values } = parseArgs({ options: {
     home: { type: "string" }, bin: { type: "string" }, agy: { type: "string" },
@@ -184,7 +190,7 @@ async function main() {
   // Keep the local backend socket below the macOS path limit.
   const root = fs.realpathSync(fs.mkdtempSync("/tmp/dure-work-"));
   const home = probe ? path.join(root, "home") : fs.realpathSync(values.home);
-  if (probe) fs.mkdirSync(path.join(home, ".gemini/antigravity-cli"), { recursive: true });
+  if (probe) prepareProbeHome(home);
   assert.notEqual(home, fs.realpathSync(os.homedir()));
   assert.ok(!fs.existsSync(path.join(home, ".dure")), "Use a clean QA home");
   const work = path.join(root, "project");

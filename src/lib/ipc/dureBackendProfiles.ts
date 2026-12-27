@@ -50,6 +50,8 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	protocolSupported: boolean;
 	/** A server whose backend takes this app's answers about folders (#3460). */
 	takesFolderAnswers?: true;
+	/** The host declared both the read-only suggestion and the Auto start. */
+	offersProviderChoice?: true;
 }
 
 const MAX_MISSING_CAPABILITIES = 1024;
@@ -133,6 +135,7 @@ export async function listDureBackendProfiles(): Promise<
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
 			...(entry.takesFolderAnswers === true && { takesFolderAnswers: true as const }),
+			...(entry.offersProviderChoice === true && { offersProviderChoice: true as const }),
 		};
 	});
 }

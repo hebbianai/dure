@@ -368,6 +368,19 @@ test("each query receives its own conversation instructions", async () => {
 	client.detach();
 });
 
+test("a chat starts with the variables Windows itself sets", async () => {
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: "host-environment",
+		createQuery: fakeQueryFactory(),
+	});
+	const client = attach(host, "client-environment");
+	const env = { ...binding(1).env, "PROGRAMFILES(X86)": "C:\\Program Files (x86)" };
+	const bound = client.bind({ ...binding(1), env });
+	if (process.platform === "win32") await bound;
+	else await assert.rejects(bound, /environment_invalid/u);
+	client.detach();
+});
+
 test("binding paths cannot depend on the current drive", async () => {
 	const host = createSharedClaudeSdkHost({
 		hostGeneration: "host-drive",

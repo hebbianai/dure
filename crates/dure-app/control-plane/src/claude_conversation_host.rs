@@ -623,9 +623,9 @@ where
         {
             let home = attachment
                 .environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .ok_or_else(|| ClaudeConversationHostErrorV1::new("memory_unavailable"))?;
             let config = PathBuf::from(config);
             let memory_cwd = cwd.clone();
@@ -2052,9 +2052,9 @@ fn claude_state_directory(environment: &BTreeMap<String, String>) -> Option<Path
         .map(PathBuf::from)
         .or_else(|| {
             environment
-                .get("HOME")
+                .get(crate::person_home::VARIABLE)
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                .or_else(|| std::env::var_os(crate::person_home::VARIABLE).map(PathBuf::from))
                 .map(|home| home.join(".claude"))
         })
 }
@@ -2063,9 +2063,8 @@ fn exact_directory(path: &Path) -> Result<PathBuf, ClaudeConversationHostErrorV1
     if !path.is_absolute() {
         return Err(ClaudeConversationHostErrorV1::new("cwd_invalid"));
     }
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| ClaudeConversationHostErrorV1::new("cwd_invalid"))?;
+    let canonical =
+        dunce::canonicalize(path).map_err(|_| ClaudeConversationHostErrorV1::new("cwd_invalid"))?;
     if !canonical.is_dir() {
         return Err(ClaudeConversationHostErrorV1::new("cwd_invalid"));
     }
@@ -2313,7 +2312,7 @@ mod tests {
 
         let identity = route.bridge.identity();
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell = std::fs::canonicalize("/bin/sh").unwrap();
+        let shell = dunce::canonicalize("/bin/sh").unwrap();
         let configuration = ClaudeSdkHostSupervisorConfiguration::new(
             &shell,
             &shell,

@@ -145,6 +145,8 @@ async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCr
             agent,
             limit,
             offered: None,
+            terminal: selection.interaction_profile
+                == dure_app::AgentInteractionProfileV1::NativeCli,
         };
         candidate(state, provider, login, model, now, need).await
     };

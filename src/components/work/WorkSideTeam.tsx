@@ -151,6 +151,8 @@ function TeamRow({
 		row.runsOn.length > 0 ||
 		showIssueNumber ||
 		row.pullRequests.length > 0;
+	// The list's own words for it (#4301).
+	const subtitle = row.subtitle ?? (row.unconfirmed ? t("work.conversations.deliveryUnconfirmed") : undefined);
 
 	return (
 		<li className="relative rounded-md transition-colors hover:bg-glass-tint-hover">
@@ -183,7 +185,7 @@ function TeamRow({
 							</span>
 						)}
 					</div>
-					{row.subtitle && (
+					{subtitle && (
 						<p
 							className={cn(
 								"m-0 min-w-0 text-meta [overflow-wrap:anywhere]",
@@ -192,7 +194,7 @@ function TeamRow({
 									: "truncate text-muted-foreground",
 							)}
 						>
-							{row.subtitle}
+							{subtitle}
 						</p>
 					)}
 					{hasMeta && (

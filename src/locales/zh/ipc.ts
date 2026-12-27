@@ -1,4 +1,11 @@
 export const ipc: Record<string, string> = {
+	"ipc.dureRun.antigravityFirstSetup":
+		"{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题，或以 Chat 模式启动此智能体。然后重试。",
+	"ipc.dureRun.antigravityUnchanged":
+		"未做任何更改。{account} 的 Antigravity 初始设置尚未完成。请用此账号启动一个没有任务的智能体，在其终端中回答问题后重试。",
+	"ipc.dureRun.antigravitySchedule": "Antigravity 初始设置尚未完成。",
+	"ipc.dureRun.antigravitySetupInTerminal":
+		"{account} 的 Antigravity 初始设置尚未完成。请在智能体的终端中回答问题。请勿重新发送任务。",
 	"ipc.dureRun.providerNotFound":
 		"运行此智能体的位置未安装其 CLI，或 CLI 不在 PATH 中。请在那里安装，然后重试。",
 	"ipc.dureRun.providerNotExecutable":

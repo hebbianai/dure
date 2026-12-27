@@ -1,3 +1,4 @@
+import { firstSetupLogin } from "../../../cli/lib/contracts/account-preparation-check.mjs";
 import { notePageRead } from "@/lib/workspace/performance/pageWork";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
@@ -394,6 +395,14 @@ export function dureBackendInvokeFailure(
 					: backendCode && !backendCode.startsWith("backend_transport_")
 						? { kind: "operation", disposition: "retry_same" }
 						: { kind: "transport" };
+	if (code === "antigravity_first_setup_open") {
+		const key = details?.unchanged
+			? "ipc.dureRun.antigravityUnchanged"
+			: "ipc.dureRun.antigravityFirstSetup";
+		const account = firstSetupLogin(details ?? {})
+			?? t(details?.accountId ? "agents.account.unnamedLogin" : "work.new.defaultAccount");
+		return new DureBackendRequestError(code, t(key, { account }), failure, details);
+	}
 	return new DureBackendRequestError(code, message, failure, details);
 }
 
