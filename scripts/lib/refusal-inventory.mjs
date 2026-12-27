@@ -51,7 +51,7 @@ function* origins(path, text) {
   const blank = (body) => body.replace(/[^\n]/g, "");
   const source = text
     .replace(/^[ \t]*\/\*[^]*?\*\//gm, blank)
-    .replace(/^#\[cfg\(test\)\]\s*mod \w+\s*\{[^]*?^}/gm, blank);
+    .replace(/^#\[cfg\((?:test|all\(test, [^\]]*\))\)\]\s*mod \w+\s*\{[^]*?^}/gm, blank);
   const lines = source.split(/\r?\n/);
   const pattern = new RegExp(quoted, "g");
   for (const [i, line] of lines.entries()) {

@@ -551,6 +551,48 @@ describe("UnopenedAgentRow", () => {
     }
   });
 
+  it("shows the attention dot for a usage-limit stop and keeps red for real failures (#4724)", () => {
+    const { container, rerender } = render(
+      <UnopenedAgentRow
+        agent={agent}
+        displayState="limit"
+        unread={false}
+        projectName="repo"
+        detail="agent/diff"
+        onOpen={vi.fn()}
+        onViewDiff={vi.fn()}
+        onFork={vi.fn()}
+        onHide={vi.fn()}
+        onKill={vi.fn()}
+      />,
+    );
+    const dot = () =>
+      container.querySelector(
+        `[data-agent-id="${agent.id}"] > button .agent-status-dot`,
+      );
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("attention");
+    expect(dot()?.getAttribute("aria-label")).toBe(
+      t("agents.status.limitReached"),
+    );
+
+    rerender(
+      <UnopenedAgentRow
+        agent={agent}
+        displayState="error"
+        unread={false}
+        projectName="repo"
+        detail="agent/diff"
+        onOpen={vi.fn()}
+        onViewDiff={vi.fn()}
+        onFork={vi.fn()}
+        onHide={vi.fn()}
+        onKill={vi.fn()}
+      />,
+    );
+    expect(dot()?.getAttribute("data-agent-tone")).toBe("danger");
+    expect(dot()?.getAttribute("aria-label")).toBe(t("agents.status.error"));
+  });
+
   it("uses the shared background-free Pi glyph in unopened rows", () => {
     const piAgent: Agent = {
       ...agent,

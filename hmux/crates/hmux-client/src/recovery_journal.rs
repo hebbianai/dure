@@ -428,7 +428,9 @@ impl RecoveryLock {
     fn try_acquire_for_maintenance(file: File) -> Result<Option<Self>, String> {
         match file.try_lock_exclusive() {
             Ok(()) => Ok(Some(Self { file })),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                Ok(None)
+            }
             Err(_) => Err("hmux_recovery_journal_failed: entry lock failed".to_string()),
         }
     }

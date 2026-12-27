@@ -55,14 +55,9 @@ mod tests {
         let canonical = fixture.path().join("canonical-dure-home");
         let legacy = fixture.path().join("legacy-hebbian-home");
         let output = fixture.path().join("catalog-path");
-        let canonical_discovery = canonical.join("state/hmux-hosts");
-        std::fs::create_dir_all(&canonical_discovery).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&canonical_discovery, std::fs::Permissions::from_mode(0o700))
-                .unwrap();
-        }
+        let canonical_discovery = canonical.join("state").join("hmux-hosts");
+        std::fs::create_dir_all(canonical.join("state")).unwrap();
+        dure_private_files::create_private_directory(&canonical_discovery).unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
             .arg("hmux::product_catalog::tests::product_catalog_path_child_helper")

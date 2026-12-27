@@ -50,8 +50,8 @@ export function useSshHostFiledUnder(
 
 /** Tells the app every Host whose key waits on the person in `waiting`, for
  *  their own paired phones, each time that changes. Only the main window
- *  calls it. An app that serves no phones, such as the Windows build, has no
- *  such command, and nothing more is said. */
+ *  calls it. An app that serves no phones has no such command, and nothing
+ *  more is said. */
 export function usePublishSshKeyAskHosts(waiting: readonly SshKeyAsk[]): void {
 	const hosts = useStore((state) => state.sshHosts);
 	const agents = useStore((state) => state.agents);
