@@ -1723,6 +1723,14 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 if let Some(resume_at_ms) = attempt.resume_at_ms() {
                     let fault_cause = match &attempt {
                         AgentRecoveryAttemptV1::Conversation(record) => {
+                            // A newer turn took over: nothing waits any more.
+                            if attempt.repairs_passing_fault()
+                                && !latest_failure_on(&mut connection, &record.source)
+                                    .await?
+                                    .is_some_and(|failure| failure.is_still(&record.failure))
+                            {
+                                continue;
+                            }
                             passing_cause_on(&mut connection, &record.source, &record.failure)
                                 .await?
                         }
