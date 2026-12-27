@@ -12,16 +12,25 @@ use hmux_local_platform::private_storage::{final_path, open_entry};
 use crate::Entry;
 use crate::entry::{open_without_following, refused};
 
-pub(super) fn open(root: &Path, folders: &[&OsStr], file_name: &OsStr) -> io::Result<File> {
+pub(super) fn open(
+    root: &Path,
+    folders: &[&OsStr],
+    file_name: &OsStr,
+    judge: &dyn Fn(usize, &Entry) -> io::Result<()>,
+) -> io::Result<File> {
     folder(&Entry::at(root)?)?;
     let start = open_entry(root)?;
-    folder(&Entry::of(&start)?)?;
+    let opened = Entry::of(&start)?;
+    folder(&opened)?;
+    judge(0, &opened)?;
     let mut path = root.to_path_buf();
     let mut expected = final_path(root, &start)?;
-    for name in folders {
+    for (above, name) in folders.iter().enumerate() {
         path.push(name);
         expected.push(name);
-        folder(&Entry::at(&path)?)?;
+        let entry = Entry::at(&path)?;
+        folder(&entry)?;
+        judge(above + 1, &entry)?;
     }
     path.push(file_name);
     expected.push(file_name);

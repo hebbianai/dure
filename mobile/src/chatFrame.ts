@@ -221,13 +221,21 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
       const keys = rows.map((row) => row.key);
       const change = logChange(drawnKeys, keys);
       drawnKeys = keys;
+      const focused = document.activeElement;
+      const held = focused instanceof HTMLElement && list.contains(focused) ? focused : undefined;
+      // A row can be drawn again around the same button, which lost the focus meanwhile.
+      const keepFocus = () => {
+        if (held && list.contains(held)) held.focus({ preventScroll: true });
+      };
       if (!change) {
         list.replaceChildren(...rows.map((row) => row.draw()));
+        keepFocus();
         return;
       }
       for (let index = 0; index < change.dropped; index++) list.firstElementChild?.remove();
       while (list.childElementCount > change.kept) list.lastElementChild?.remove();
       list.append(...rows.slice(change.kept).map((row) => row.draw()));
+      keepFocus();
     },
     keepPlace(change) {
       if (pinned || !scroll.isConnected) {
