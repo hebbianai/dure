@@ -43,8 +43,8 @@ test("a release lists every program's size and digest and publishes one archive 
   for (const triple of triples) {
     expect(fs.readdirSync(path.join(lists, triple)).sort()).toEqual(["download.json", "install.json"]);
     expect(fs.readFileSync(path.join(lists, triple, "install.json"), "utf8")).toContain(triple);
-    const { schemaVersion, files } = JSON.parse(fs.readFileSync(path.join(lists, triple, "download.json"), "utf8"));
-    expect(schemaVersion).toBe(1);
+    const { schemaVersion, version, files } = JSON.parse(fs.readFileSync(path.join(lists, triple, "download.json"), "utf8"));
+    expect([schemaVersion, version]).toEqual([1, "1.2.3"]);
     expect(files).toEqual(Object.fromEntries(Object.keys(HOST_TOOLS).map((name) => {
       const bytes = `${triple} ${name}`;
       return [name, { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") }];
@@ -72,7 +72,8 @@ test("the release stops for a missing, extra or different archive", async () => 
   fs.mkdirSync(path.join(lists, triples[0], "bin"));
   expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow(`host_tools_still_carried: ${triples[0]}`);
   fs.rmdirSync(path.join(lists, triples[0], "bin"));
-  expect(() => checkHostToolArchives(lists, archives, "1.2.4")).toThrow("host_tools_archives_mismatch");
+  // The app would download from the release its list names.
+  expect(() => checkHostToolArchives(lists, archives, "1.2.4")).toThrow("host_tools_version_mismatch");
   fs.copyFileSync(first, path.join(archives, hostToolArchive("1.2.3", "other")));
   expect(() => checkHostToolArchives(lists, archives, "1.2.3")).toThrow("host_tools_archives_mismatch");
 });
@@ -89,7 +90,7 @@ test("a staged platform too many or too few stops the build", async () => {
 test("an AppImage that lists other programs than its Debian package is not signed", () => {
   const packages = path.join(root, "packages");
   fs.mkdirSync(packages);
-  const lists = Object.fromEntries(triples.slice(1).map((triple) => [triple, { hmux: { size: 1, sha256: "a".repeat(64) } }]));
+  const lists = Object.fromEntries(triples.slice(1).map((triple) => [triple, { version: "1.2.3", files: { hmux: { size: 1, sha256: "a".repeat(64) } } }]));
   for (const arch of ["amd64", "arm64"]) {
     const work = path.join(root, arch);
     fs.mkdirSync(work);
@@ -98,7 +99,7 @@ test("an AppImage that lists other programs than its Debian package is not signe
   const check = (inside) => checkAppImageHostTools(packages, "1.2.3", (image, output, folder) =>
     writeHostToolLists(path.join(output, folder), inside(path.basename(image))));
   expect(() => check(() => lists)).not.toThrow();
-  const other = { ...lists, [triples[1]]: { hmux: { size: 1, sha256: "b".repeat(64) } } };
+  const other = { ...lists, [triples[1]]: { version: "1.2.3", files: { hmux: { size: 1, sha256: "b".repeat(64) } } } };
   expect(() => check((image) => image.includes("aarch64") ? other : lists))
     .toThrow("host_tools_linux_package_mismatch: Dure_1.2.3_aarch64.AppImage");
   expect(() => check(() => ({}))).toThrow("host_tools_linux_package_mismatch");

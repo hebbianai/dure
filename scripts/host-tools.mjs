@@ -60,7 +60,7 @@ export async function packHostTools({ root = repositoryRoot, archives } = {}) {
       fs.mkdirSync(path.join(lists, triple), { recursive: true });
       fs.copyFileSync(path.join(resources, "hmux-remote", triple, "install.json"), path.join(lists, triple, "install.json"));
       fs.writeFileSync(path.join(lists, triple, "download.json"),
-        `${JSON.stringify({ schemaVersion: 1, files: listHostTools(programs) }, null, 2)}\n`);
+        `${JSON.stringify({ schemaVersion: 1, version, files: listHostTools(programs) }, null, 2)}\n`);
       if (archives) {
         await writeGzipTar({
           directory: stage,
