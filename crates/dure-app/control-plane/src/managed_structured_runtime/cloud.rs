@@ -18,7 +18,7 @@ pub(crate) async fn environments(
 /// conversation.
 pub(crate) fn result_branch(binding: &AgentInteractionBindingV1) -> String {
     let session = crate::provider_timeline_journal::digest(binding.interaction_session_id.as_str());
-    format!("{}/dure-{}", binding.provider_id, &session[..20])
+    format!("{}/dure-{}", binding.provider_id.as_str(), &session[..20])
 }
 
 /// Brings that branch into the project at `directory` if it is at `commit`,

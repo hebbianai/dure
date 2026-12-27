@@ -571,7 +571,7 @@ async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
 #[tokio::test]
 async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
     let (_temp, provider, mut binding) =
-        cloud("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
+        client("echo 'Error: remote thread already has an active turn' >&2; exit 1").await;
     binding.provider_conversation_ref = Some(THREAD.into());
     let (_tx, rx) = oneshot::channel();
     let error = provider

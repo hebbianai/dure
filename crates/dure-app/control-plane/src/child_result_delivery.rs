@@ -2617,6 +2617,9 @@ mod tests {
 
     #[test]
     fn a_parent_hears_where_a_cloud_childs_changes_are_only_for_its_finished_turn() {
+        use crate::agent_conversation_outcome::{CompletedTurn, ConversationActivity};
+        use dure_app::AgentTimelineItemIdV1;
+
         let session = AgentInteractionSessionIdV1::new("chat-1").unwrap();
         let mut reading = ConversationOutcome {
             activity: ConversationActivity {
