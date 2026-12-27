@@ -131,8 +131,12 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             conversation: message.conversation.clone(),
             seq: message.seq,
         }),
-        // Whoever shows the message reads where its question stands again.
+        // Whoever shows the message reads again where its question stands,
+        // and whether it is still the newest version.
         Change::EditMessage {
+            conversation, seq, ..
+        }
+        | Change::SetReplacedBy {
             conversation, seq, ..
         }
         | Change::SetAsk {

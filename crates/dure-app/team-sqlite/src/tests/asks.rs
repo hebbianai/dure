@@ -65,6 +65,7 @@ fn post(
         client_id: ClientId::new(id).expect("a client id"),
         ask: ask.map(Box::new),
         answers: answers.map(Box::new),
+        replaces: None,
         signed: None,
     }
 }

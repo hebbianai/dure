@@ -25,10 +25,13 @@ use crate::login_usage::{GROK_NOT_SIGNED_IN, GROK_UNAVAILABLE_HERE};
 
 const PROVIDER: &str = "grok";
 /// The names the program is installed under, in the order they are tried.
-const PROGRAMS: [&str; 2] = ["grok", "cursor-agent"];
-/// The first major version whose `usage --json` reports the plan.
+pub const PROGRAMS: [&str; 2] = ["grok", "cursor-agent"];
+/// The first major version whose `usage --json` and model catalog apply.
 const FIRST_SUPPORTED_MAJOR: u32 = 2;
 const LOGIN_FILE: &str = "auth.json";
+/// Environment variable that stops Grok Build from self-updating during a
+/// bounded read.
+pub const DISABLE_AUTOUPDATER_ENV: (&str, &str) = ("GROK_DISABLE_AUTOUPDATER", "1");
 /// Variables that would sign the program in some other way than the login
 /// this check is compared by, or move its folder.
 const LOGIN_ENVIRONMENT_PREFIXES: [&str; 3] = ["GROK_", "XAI_", "CURSOR_"];
@@ -59,7 +62,7 @@ impl<L: Launches + Send + Sync + 'static> AccountUsageReader for GrokUsage<L> {
     type Renewal = ();
 
     fn default_directory(home: &Path) -> PathBuf {
-        home.join(".grok")
+        default_login_directory(home)
     }
 
     async fn prepare(home: &Path) -> Result<Self::Context, &'static str> {
@@ -96,12 +99,75 @@ impl<L: Launches + Send + Sync + 'static> AccountUsageReader for GrokUsage<L> {
     }
 }
 
+/// Whether Grok Build's default login file (`~/.grok/auth.json`) exists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrokLoginFile {
+    Present,
+    Missing,
+    Unreadable,
+}
+
+/// Checks whether the default login file exists under `directory` without
+/// starting the program.
+pub fn check_login_file(directory: &Path) -> GrokLoginFile {
+    match std::fs::metadata(directory.join(LOGIN_FILE)) {
+        Ok(file) if file.is_file() => GrokLoginFile::Present,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => GrokLoginFile::Missing,
+        _ => GrokLoginFile::Unreadable,
+    }
+}
+
 /// Never start the program to look for a login that is not there.
 fn require_login_file(directory: &Path) -> Result<(), &'static str> {
-    match std::fs::metadata(directory.join(LOGIN_FILE)) {
-        Ok(file) if file.is_file() => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(GROK_NOT_SIGNED_IN),
-        _ => Err("grok_usage_login_unreadable"),
+    match check_login_file(directory) {
+        GrokLoginFile::Present => Ok(()),
+        GrokLoginFile::Missing => Err(GROK_NOT_SIGNED_IN),
+        GrokLoginFile::Unreadable => Err("grok_usage_login_unreadable"),
+    }
+}
+
+/// Outcome when no candidate in [`PROGRAMS`] answered as Grok Build 2.x.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GrokUnsupportedPrograms {
+    /// Every inspected candidate was proven absent or an older version; none
+    /// failed to look up or answer `--version`.
+    OlderOrMissing,
+    /// At least one candidate could not be looked up or failed to answer
+    /// `--version`, so absence or an older version is not proven.
+    CheckFailed,
+}
+
+/// Shared decision rule for choosing the first supported Grok Build 2.x
+/// executable across [`PROGRAMS`] (#4494, #4615).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GrokProgramProbe {
+    saw_unsupported: bool,
+    saw_failure: bool,
+}
+
+impl GrokProgramProbe {
+    pub fn record_unsupported(&mut self) {
+        self.saw_unsupported = true;
+    }
+
+    pub fn record_failure(&mut self) {
+        self.saw_failure = true;
+    }
+
+    pub fn saw_unsupported(&self) -> bool {
+        self.saw_unsupported
+    }
+
+    pub fn saw_failure(&self) -> bool {
+        self.saw_failure
+    }
+
+    pub fn finish(self) -> GrokUnsupportedPrograms {
+        if self.saw_failure {
+            GrokUnsupportedPrograms::CheckFailed
+        } else {
+            GrokUnsupportedPrograms::OlderOrMissing
+        }
     }
 }
 
@@ -134,24 +200,40 @@ fn supported_program<'a>(
     programs: &'a [LaunchCommand],
     home: &Path,
 ) -> Result<&'a LaunchCommand, &'static str> {
-    let mut none = GROK_UNAVAILABLE_HERE;
+    let mut probe = GrokProgramProbe::default();
+    let mut last_error = UNAVAILABLE;
     for program in programs {
         match run(program, home, &["--version"], VERSION_TIMEOUT) {
-            Ok(output) if !output.status.success() => none = UNAVAILABLE,
+            Ok(output) if !output.status.success() => {
+                probe.record_failure();
+                last_error = UNAVAILABLE;
+            }
             Ok(output) => {
                 if supported_version(&String::from_utf8_lossy(&output.stdout)) {
                     return Ok(program);
                 }
+                probe.record_unsupported();
             }
-            Err(code) => none = code,
+            Err(code) => {
+                probe.record_failure();
+                last_error = code;
+            }
         }
     }
-    Err(none)
+    Err(match probe.finish() {
+        GrokUnsupportedPrograms::OlderOrMissing => GROK_UNAVAILABLE_HERE,
+        GrokUnsupportedPrograms::CheckFailed => last_error,
+    })
+}
+
+/// Where Grok Build stores the person's default login (`~/.grok`).
+pub fn default_login_directory(home: &Path) -> PathBuf {
+    home.join(".grok")
 }
 
 /// `grok 2.0.25 (d45bc0d81417, …) [unified]`, under every name it goes by. An
 /// older `cursor-agent` prints a date.
-fn supported_version(printed: &str) -> bool {
+pub fn supported_version(printed: &str) -> bool {
     printed
         .trim_start()
         .strip_prefix("grok ")
@@ -182,7 +264,7 @@ fn run(
     })
 }
 
-fn names_login_environment(name: &str, any_case: bool) -> bool {
+pub fn names_login_environment(name: &str, any_case: bool) -> bool {
     LOGIN_ENVIRONMENT_PREFIXES.iter().any(|prefix| {
         name.get(..prefix.len()).is_some_and(|start| {
             start == *prefix || (any_case && start.eq_ignore_ascii_case(prefix))
@@ -199,10 +281,11 @@ fn plan_command(program: &LaunchCommand, home: &Path, arguments: &[&str]) -> Com
             command.env(key, value);
         }
     }
+    let (disable_key, disable_value) = DISABLE_AUTOUPDATER_ENV;
     command
         .env("HOME", home)
         // A check never installs a newer program.
-        .env("GROK_DISABLE_AUTOUPDATER", "1")
+        .env(disable_key, disable_value)
         .args(arguments)
         .current_dir(home)
         // Only its words tell a login it cannot use. They are never kept.
