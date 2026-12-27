@@ -42,6 +42,12 @@ Check the installed version in **Settings → General**. Retry **Check for updat
 
 For a macOS warning, confirm the official download and follow [Apple's guidance](https://support.apple.com/en-us/102445). Do not disable security protections or force open a file reported as malware.
 
+## An agent can't reach your local network after an update
+
+On a Mac, tools that an agent runs, such as Node.js or Python, can fail with "No route to host" (`EHOSTUNREACH`) for another computer on your network, while the internet still works. macOS ties this permission to the app process that started the agent, and an update replaces that process. macOS shows no question when it blocks a tool this way.
+
+Choose **Update agents** in the notice after the update, or **Restart** in the agent's menu. The agent keeps its conversation. If a restarted agent still can't connect, check that Dure is on under **System Settings → Privacy & Security → Local Network**.
+
 ## Collect a useful report
 
 Include the app version, provider and CLI version, local/SSH context, exact action and error. **Settings → Privacy and telemetry** explains diagnostic reports you can review, then copy, save or send to the Dure team; the [privacy page](/en/privacy-and-telemetry) lists the anonymous usage data the app can send and how to turn it off. Remove credentials, private paths and unrelated conversations before sharing a report.

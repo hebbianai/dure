@@ -28,6 +28,7 @@ import {
 import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** In the main window: the reads of which Dure each agent's Host runs, and
  * the agents the run takes by itself. It shows nothing. */
@@ -146,6 +147,13 @@ function offerBody(card: Extract<AgentUpdateCard, { kind: "offer" }>) {
 	);
 }
 
+/** Whether macOS may keep some of these agents off the local network until
+ * they restart: it goes by the app process that started them, which the
+ * update ended, and gives no sign of it (#4060). */
+function mayLackLocalNetwork(offered: readonly AgentUpdateCandidate[]) {
+	return isMacPlatform() && offered.some((agent) => agent.hostId === undefined);
+}
+
 /** After an update, the agents that were running keep the build they started
  * with (#2694). This card says so in the main window's notice corner, after
  * the app's own update, and opens the list; "Not now" keeps it away until an
@@ -195,6 +203,11 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 						: t("agents.update.cardTitleMany", { count: card.count })}
 				</h2>
 				<p className="mt-3 text-sm text-muted-foreground">{offerBody(card)}</p>
+				{mayLackLocalNetwork(card.offered) && (
+					<p className="mt-2 text-sm text-muted-foreground">
+						{t("agents.update.cardLocalNetwork")}
+					</p>
+				)}
 				<div className="mt-4 flex flex-wrap items-center gap-2">
 					<Button type="button" size="sm" onClick={openAgentUpdate}>
 						{t("agents.update.open")}
