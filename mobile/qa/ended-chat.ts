@@ -3,7 +3,7 @@
  * design captures (`ended-chat.html`, #844): `&lang=en|ko` as the other
  * pages, and `?case=` what the computer answers:
  * - `few` (default): a short conversation, ended 22 hours ago;
- * - resume, resuming, failed, refused: one press of Resume on an unexpected exit;
+ * - resume, resuming, failed, refused, signed_out, folder_gone: one press of Resume on an unexpected exit;
  * - `resting`: the same one, of an agent that rests (#3928);
  * - `long`: a resting agent with a long name (#4179);
  * - `many`: a long one, which leaves its earliest messages out;
@@ -63,15 +63,15 @@ function answer(): ConversationTranscriptAnswer {
 }
 
 const title = shown === "long" ? "MenuBarMeasurementAndWindowFocusRegressionInvestigation" : "menu-flicker";
+const resumeScene = ["resume", "resuming", "failed", "refused", "signed_out", "folder_gone"].includes(shown);
 const chat = createEndedChatView({
   fetch: async () => {
     if (shown === "unread") throw new Error("the computer closed without answering");
     return answer();
   },
   copyText: async () => true,
-  resume: ["resume", "resuming", "failed", "refused"].includes(shown) ? async () => {
-    if (shown === "refused") return "refused" as const;
-    if (shown === "failed") throw new Error("start failed");
+  resume: resumeScene ? async () => {
+    if (shown === "refused" || shown === "failed" || shown === "signed_out" || shown === "folder_gone") return shown;
     if (shown === "resuming") await new Promise<void>(() => {});
   } : undefined,
   activityAt: Date.now() - 22 * HOUR,
@@ -87,4 +87,4 @@ document.querySelector("#root")?.replaceChildren(
   ),
 );
 chat.setVisible(true);
-if (shown === "resuming" || shown === "failed" || shown === "refused") document.querySelector<HTMLButtonElement>(".chat__closed button")?.click();
+if (resumeScene && shown !== "resume") document.querySelector<HTMLButtonElement>(".chat__closed button")?.click();

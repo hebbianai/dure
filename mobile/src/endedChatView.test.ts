@@ -82,7 +82,7 @@ describe("an ended agent's last conversation", () => {
   });
 
   it.each([
-    ["en", "This session can't be resumed from the phone. Look at it on the computer."],
+    ["en", "This session can't be resumed from the phone. Check it on the computer."],
     ["ko", "이 세션은 휴대폰에서 재개할 수 없어요. 컴퓨터에서 확인하세요."],
   ])("removes the button after a final refusal in %s", async (language, refused) => {
     const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);

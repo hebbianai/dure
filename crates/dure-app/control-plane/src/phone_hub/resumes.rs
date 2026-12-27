@@ -5,6 +5,7 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked, read_
 use crate::agent_runtime_transition_apply::deferred::{
     EndedConversationV1, HibernateBodyV1, hibernate_locked, retry_ended_locked,
 };
+use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
 use crate::{BackendDispatchError, ServiceState};
 use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionProfileV1,
@@ -12,7 +13,7 @@ use dure_app::{
     AgentRuntimeTransitionStateV1, AgentSpawnParentV1, AgentStartCauseV1,
 };
 use dure_hub_protocol::catalog::HubCatalogEntry;
-use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
+use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeReason, ResumeSession};
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::session_resume::{SessionResumes, unexpected_exit};
 use serde_json::json;
@@ -22,12 +23,15 @@ use std::time::Duration;
 #[cfg(test)]
 thread_local! {
     pub(crate) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static SLOW_LOOKUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl SessionResumes for BackendChats {
     fn offer(&self, rows: &mut [&mut HubCatalogEntry]) {
         let Ok(state) = self.backend() else { return };
-        let _ = self.wait(Duration::from_secs(1), async {
+        // One budget for the whole list. A slow store can add the offer on
+        // the next read without holding the catalog for a full round trip.
+        let _ = self.wait(Duration::from_millis(50), async {
             let sessions: Vec<_> = rows
                 .iter()
                 .map(|row| AgentSpawnParentV1 {
@@ -37,6 +41,10 @@ impl SessionResumes for BackendChats {
                 .collect();
             #[cfg(test)]
             LOOKUPS.set(LOOKUPS.get() + 1);
+            #[cfg(test)]
+            if SLOW_LOOKUP.get() {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
             let Ok(recorded) = state.store.recorded_session_agents(&sessions).await else {
                 return;
             };
@@ -68,22 +76,38 @@ impl SessionResumes for BackendChats {
     ) -> ResumeOutcome {
         let paired = permission.clone();
         let device = device.to_owned();
-        self.run_full(
+        let answer = self.run_full(
             "agent_runtime.hibernate",
             dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE,
             Asks::Writes(permission),
             move |state| async move { Ok(json!(resume(&state, &target, &device, &paired).await?)) },
-        )
-        .ok()
-        .and_then(|answer| serde_json::from_value(answer).ok())
-        .unwrap_or_else(|| {
-            if permission.holds() {
-                ResumeOutcome::Failed
-            } else {
-                ResumeOutcome::Refused
+        );
+        match answer {
+            Ok(value) => {
+                serde_json::from_value(value).unwrap_or(ResumeOutcome::Failed { reason: None })
             }
-        })
+            Err(_) if !permission.holds() => ResumeOutcome::Refused,
+            Err(error) => failed(
+                crate::agent_runtime_stop_boundary::retained_reason(&error).unwrap_or(&error.code),
+            ),
+        }
     }
+}
+
+// A preflight refusal can name the registry's code directly. Later failures
+// name the same login through the runtime's existing closed list.
+fn failed(code: &str) -> ResumeOutcome {
+    let reason = if crate::runtime_login_failures::wire_reason_code(code)
+        || code == ProviderCredentialProfileErrorV1::Unavailable.code()
+        || code == ProviderCredentialProfileErrorV1::StaleGeneration.code()
+    {
+        Some(ResumeReason::SignedOut)
+    } else if crate::agent_runtime_transition_apply::is_workspace_unavailable(code) {
+        Some(ResumeReason::FolderGone)
+    } else {
+        None
+    };
+    ResumeOutcome::Failed { reason }
 }
 
 struct Source<'a> {
@@ -105,7 +129,7 @@ fn source(observed: &AgentRuntimeObservedV1) -> Result<Source<'_>, ResumeOutcome
             source_close: None,
         } if !transition.is_dormant() => {
             if transition.state != AgentRuntimeTransitionStateV1::RepairRequired {
-                return Err(ResumeOutcome::Failed);
+                return Err(ResumeOutcome::Failed { reason: None });
             }
             let intent = &transition.intent;
             if transition.replacement_authority.is_some()
@@ -225,7 +249,7 @@ pub(crate) async fn resume(
         return Ok(ResumeOutcome::Refused);
     }
     if !state.is_mutation_authority() {
-        return Ok(ResumeOutcome::Failed);
+        return Ok(ResumeOutcome::Failed { reason: None });
     }
 
     // Tauri may already have created the replacement, before apply_resume
@@ -248,8 +272,8 @@ pub(crate) async fn resume(
             return Ok(ResumeOutcome::Refused);
         }
         let attempt = json!(["phone-resume", device, target.action_id]).to_string();
-        if let Some(current) = repair {
-            retry_ended_locked(state, &attempt, current).await?;
+        let started = if let Some(current) = repair {
+            retry_ended_locked(state, &attempt, current).await
         } else {
             hibernate_locked(
                 state,
@@ -268,10 +292,26 @@ pub(crate) async fn resume(
                 },
                 AgentStartCauseV1::Request,
             )
-            .await?;
+            .await
+            .map(|_| ())
+        };
+        // A rejected start records the precise cause in the journal. Read it
+        // under the same lock, including on a replay of that press.
+        if let Err(error) = started
+            && error.code != "agent_runtime_repair_required"
+        {
+            return Err(error);
         }
     }
-    if let AgentRuntimeObservedV1::Stable { authority, .. } = read_locked(state, &agent).await?
+    let observed = read_locked(state, &agent).await?;
+    if let AgentRuntimeObservedV1::Transitioning { transition, .. } = &observed
+        && transition.state == AgentRuntimeTransitionStateV1::RepairRequired
+        && transition.intent.source == *selection
+        && let Some(failure) = &transition.target_failure
+    {
+        return Ok(failed(&failure.provider_code));
+    }
+    if let AgentRuntimeObservedV1::Stable { authority, .. } = observed
         && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = &*authority
         && authority.binding.session_id != target.session_id
     {
@@ -282,5 +322,5 @@ pub(crate) async fn resume(
             ResumeOutcome::Resumed { session_id }
         });
     }
-    Ok(ResumeOutcome::Failed)
+    Ok(ResumeOutcome::Failed { reason: None })
 }

@@ -14,7 +14,9 @@ type ResumeAnswer =
   | { outcome: "resumed" | "already_resumed"; session_id: string }
   | { outcome: "removed" }
   | { outcome: "refused" }
-  | { outcome: "failed" };
+  | { outcome: "failed"; reason?: string };
+
+export type ResumeProblem = "refused" | "failed" | "signed_out" | "folder_gone";
 
 export interface ResumeNavigation {
   trackScreen(): () => boolean;
@@ -31,7 +33,7 @@ export function resumeAction(
   asks: TalkAskApp,
 ) {
   let press: string | undefined;
-  return async (): Promise<"refused" | undefined> => {
+  return async (): Promise<ResumeProblem | undefined> => {
     const here = navigation.trackScreen();
     press ??= newActionId();
     const answer = await invoke<ResumeAnswer>("hub_resume_session", {
@@ -48,7 +50,7 @@ export function resumeAction(
     }
     if (answer.outcome === "failed") {
       press = undefined;
-      throw new Error("resume failed");
+      return answer.reason === "signed_out" || answer.reason === "folder_gone" ? answer.reason : "failed";
     }
     // A completed start can reach the phone before its catalog row does.
     for (let read = 0; read < 2; read++) {

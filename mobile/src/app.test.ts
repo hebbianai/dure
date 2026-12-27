@@ -6215,6 +6215,36 @@ describe("페어링한 컴퓨터", () => {
     expect(reads()).toBe(before + 2);
   });
 
+  it.each([
+    ["en", "signed_out", "That account's sign-in can't be used. Sign in again."],
+    ["ko", "signed_out", "그 계정의 로그인을 사용할 수 없습니다. 다시 로그인하세요."],
+    ["en", "folder_gone", "The agent's folder is no longer there."],
+    ["ko", "folder_gone", "에이전트의 폴더가 더 이상 없습니다."],
+    ["en", "future", "That did not work — it is safe to try again."],
+    ["ko", "future", "이번엔 안 됐어요 — 다시 시도해도 안전해요."],
+  ])("a phone resume explains a failed start in %s for %s and allows a new press", async (language, reason, sentence) => {
+    const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    try {
+      hubRows = [hubRow()];
+      hubCatalogSessions = [interrupted("Interrupted")];
+      const root = await launch();
+      await openEndedRow(root, "Interrupted");
+      resumeAnswer = async () => ({ outcome: "failed", reason });
+      const button = pick(root, ".chat__closed button");
+      button.click();
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(sentence + t("terminal.recovery.resume"));
+      expect(button.disabled).toBe(false);
+      button.click();
+      await settle();
+      const presses = invocations.filter((item) => item.command === "hub_resume_session");
+      expect(presses).toHaveLength(2);
+      expect(presses[1].args.input).not.toEqual(presses[0].args.input);
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
   it.each(["resumed", "already_resumed", "removed", "refused", "failed"])("follows a phone resume after a lost answer: %s", async (outcome) => {
     hubRows = [hubRow()];
     const session = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop",

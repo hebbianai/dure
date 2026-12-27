@@ -19,6 +19,7 @@ import { createTranscriptLog } from "./chatLogRow";
 import { element, loader } from "./dom";
 import { ENDED_LINE, type EndedRead, endedRead } from "./endedChat";
 import { t } from "./i18n";
+import type { ResumeProblem } from "./sessionResume";
 import type { ConversationTranscriptAnswer } from "./ipc";
 import type { OpenProblem } from "./personalCommands";
 import { relativeTime } from "./relativeTime";
@@ -38,7 +39,7 @@ export interface EndedChatOptions {
   readonly restingSinceMs?: number;
   /** Opens Work, or returns why the conversation could not open. */
   readonly write?: () => { readonly name: string; readonly open: () => Promise<OpenProblem | undefined> } | undefined;
-  readonly resume?: () => Promise<"refused" | undefined>;
+  readonly resume?: () => Promise<ResumeProblem | undefined>;
   readonly now?: () => number;
 }
 
@@ -151,17 +152,26 @@ function closedLine(
       button.setAttribute("aria-busy", "true");
       button.textContent = t("terminal.recovery.resuming");
       state.textContent = t("sessions.recovery.ended");
+      let problem: ResumeProblem | undefined;
       try {
-        if (await resume() === "refused") {
-          state.textContent = t("terminal.recovery.resumeRefused");
-          button.remove();
-        }
+        problem = await resume();
       } catch {
-        state.textContent = t("terminal.recovery.resumeFailed");
-        button.textContent = t("terminal.recovery.resume");
-        button.removeAttribute("aria-busy");
-        button.disabled = false;
+        problem = "failed";
       }
+      if (!problem) return;
+      if (problem === "refused") {
+        state.textContent = t("terminal.recovery.resumeRefused");
+        button.remove();
+        return;
+      }
+      state.textContent = t({
+        signed_out: "agents.startFailure.signInSameAccount",
+        folder_gone: "agents.startFailure.folderGone",
+        failed: "terminal.recovery.resumeFailed",
+      }[problem]);
+      button.textContent = t("terminal.recovery.resume");
+      button.removeAttribute("aria-busy");
+      button.disabled = false;
     });
     line.append(button);
     return { line };

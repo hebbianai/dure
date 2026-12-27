@@ -254,7 +254,7 @@ async fn phone_resume_refuses_sign_in_and_stops_and_reports_removal_and_launch_f
     }
     assert!(launcher.requests().is_empty());
     fs::write(&file, source.to_string()).unwrap();
-    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed { reason: None });
     assert_eq!(launcher.requests().len(), 1);
     backend.phone_hub.shutdown().await;
 
@@ -298,7 +298,7 @@ async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
         ended("codex", LaunchOutcome::Reject("start_failed")).await;
     launcher.outcomes.lock().unwrap().push_back(advanced());
     let (backend, phone) = hosted(state).await;
-    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed { reason: None });
     let agent = AgentIdV1::new(AGENT).unwrap();
     let failed = backend
         .store
@@ -312,7 +312,7 @@ async fn phone_resume_another_press_replaces_a_rejected_wake_once() {
     );
     assert_eq!(
         ask(&phone).await,
-        ResumeOutcome::Failed,
+        ResumeOutcome::Failed { reason: None },
         "replay the rejected press"
     );
     assert_eq!(launcher.requests().len(), 1);
@@ -370,7 +370,7 @@ async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
     let (_root, _dest, state, launcher) =
         ended("codex", LaunchOutcome::Fail("retryable_launch_failed")).await;
     let (backend, phone) = hosted(state).await;
-    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed { reason: None });
     let active = backend
         .store
         .active_agent_runtime_transition(&AgentIdV1::new(AGENT).unwrap())
@@ -381,7 +381,7 @@ async fn phone_resume_reports_a_start_under_recovery_as_retryable() {
         active.state,
         dure_app::AgentRuntimeTransitionStateV1::SourceStopped
     );
-    assert_eq!(ask(&phone).await, ResumeOutcome::Failed);
+    assert_eq!(ask(&phone).await, ResumeOutcome::Failed { reason: None });
     assert!(!offered(&backend, &ended_row()).await);
     assert_eq!(launcher.requests().len(), 1);
     backend.phone_hub.shutdown().await;
@@ -491,4 +491,59 @@ async fn phone_resume_one_owner_lookup_for_a_hundred_ended_sessions() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_a_slow_lookup_leaves_the_flag_for_the_next_list() {
+    use crate::phone_hub::resumes::SLOW_LOOKUP;
+    let (_root, _dest, state, _) = ended("codex", advanced()).await;
+    let state = Arc::new(state);
+    let side = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+    tokio::task::spawn_blocking(move || {
+        let mut row: HubCatalogEntry = serde_json::from_value(ended_row()).unwrap();
+        SLOW_LOOKUP.set(true);
+        side.offer(&mut [&mut row]);
+        SLOW_LOOKUP.set(false);
+        assert!(row.last_conversation);
+        assert!(!row.resume_session);
+        side.offer(&mut [&mut row]);
+        assert!(row.resume_session);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_resume_sends_only_an_actionable_reason_for_a_failed_start() {
+    for (launch, reason) in [
+        (
+            LaunchOutcome::Reject("managed_provider_credential_unavailable"),
+            Some("signed_out"),
+        ),
+        (
+            LaunchOutcome::Fail("provider_credential_profile_stale_generation"),
+            Some("signed_out"),
+        ),
+        (
+            LaunchOutcome::Reject("agent_runtime_workspace_unavailable"),
+            Some("folder_gone"),
+        ),
+        (
+            LaunchOutcome::Fail("agent_runtime_workspace_unavailable:/private/work"),
+            Some("folder_gone"),
+        ),
+        (LaunchOutcome::Fail("unrelated:private-account"), None),
+    ] {
+        let (_root, _dest, state, _) = ended("codex", launch).await;
+        let (backend, phone) = hosted(state).await;
+        let answer: Value = phone
+            .ask(HubRequest::ResumeSessionV1 { target: target() })
+            .await;
+        let mut expected = json!({"hub_session_resume_version":1,"outcome":"failed"});
+        if let Some(reason) = reason {
+            expected["reason"] = json!(reason);
+        }
+        assert_eq!(answer, expected);
+        backend.phone_hub.shutdown().await;
+    }
 }
