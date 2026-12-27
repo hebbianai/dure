@@ -73,6 +73,7 @@ pub fn claude_question_request(event: &Map<String, Value>) -> Option<AgentQuesti
         dialog,
         drawing,
         dialog_name: None,
+        takes_answers: false,
     };
     request.is_valid().then_some(request)
 }

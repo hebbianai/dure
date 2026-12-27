@@ -20,7 +20,7 @@ pub const AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES: usize = 1024;
 pub const AGENT_QUESTION_REQUEST_MAX_TOTAL_BYTES: usize = 8192;
 
 /// The questions a provider asks at once, in its order.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AgentQuestionRequest {
     pub questions: Vec<AgentQuestion>,
     /// The dialog that asks them in the provider's terminal, from a reporter
@@ -39,6 +39,13 @@ pub struct AgentQuestionRequest {
     /// reporter's is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog_name: Option<String>,
+    /// On a projection, that the hook which reported it waits for the
+    /// person's answers to all of its questions, and no key reached the
+    /// terminal since it opened. A surface sends them only then
+    /// (`take_answers`). Hosts that predate the field never send it, and a
+    /// reporter's is ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_answers: bool,
 }
 
 /// How a provider's terminal draws the dialog of one question whose options
@@ -212,6 +219,7 @@ impl fmt::Debug for AgentQuestionRequest {
             .field("dialog", &self.dialog)
             .field("drawing", &self.drawing)
             .field("dialog_named", &self.dialog_name.is_some())
+            .field("takes_answers", &self.takes_answers)
             .finish()
     }
 }
@@ -270,9 +278,7 @@ mod tests {
     fn request(questions: Vec<AgentQuestion>) -> AgentQuestionRequest {
         AgentQuestionRequest {
             questions,
-            dialog: None,
-            drawing: None,
-            dialog_name: None,
+            ..AgentQuestionRequest::default()
         }
     }
 
@@ -457,6 +463,11 @@ mod tests {
 
         let mut drawn = drawn(drawing());
         drawn.dialog_name = Some("answer: Which?".into());
+        assert_eq!(
+            serde_json::to_value(&drawn).unwrap().get("takes_answers"),
+            None
+        );
+        drawn.takes_answers = true;
         let encoded = serde_json::to_value(&drawn).unwrap();
         assert_eq!(
             (&encoded["drawing"], &encoded["dialog_name"]),
@@ -470,6 +481,7 @@ mod tests {
                 &serde_json::json!("answer: Which?"),
             )
         );
+        assert_eq!(encoded["takes_answers"], true);
         let decoded: AgentQuestionRequest = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, drawn);
     }

@@ -106,9 +106,13 @@ Var DureProcesses
     ; Windows can hold the file of a program that has just ended a little longer.
     Push $0
     ${For} $0 1 50
-      Delete "$INSTDIR\hmux*.exe"
-      ${IfNot} ${FileExists} "$INSTDIR\hmux*.exe"
-        ${Break}
+      ; hmux.exe last, so that Dure stays whole when a terminal's program stays.
+      Delete "$INSTDIR\hmux-runtime*.exe"
+      ${IfNot} ${FileExists} "$INSTDIR\hmux-runtime*.exe"
+        Delete "$INSTDIR\hmux*.exe"
+        ${IfNot} ${FileExists} "$INSTDIR\hmux*.exe"
+          ${Break}
+        ${EndIf}
       ${EndIf}
       Sleep 100
     ${Next}
