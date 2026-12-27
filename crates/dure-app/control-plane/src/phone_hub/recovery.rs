@@ -57,6 +57,7 @@ impl AgentRecovery for BackendChats {
 
 /// Recovery's records at `now_ms`, by Agent id. A list the store cannot
 /// read now is empty.
+#[cfg(test)]
 pub(crate) async fn recovery(state: &ServiceState, now_ms: u64) -> Recovery {
     recovery_within(state, now_ms, Duration::from_secs(1)).await
 }
