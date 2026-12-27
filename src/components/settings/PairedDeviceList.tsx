@@ -205,7 +205,9 @@ function AccessRow({
 	// become the opposite change when the registry refreshes.
 	const outcome = unconfirmed || reply?.enabled !== installed || reply?.outcome === "connectionsPending"
 		? reply?.outcome : undefined;
-	const retry = !running && (outcome === "unreachable" || outcome === "failed" ||
+	const again = reply?.enabled ?? !installed;
+	// Trying a removal again is what Remove does.
+	const retry = !running && !(unconfirmed && !again) && (outcome === "unreachable" || outcome === "failed" ||
 		outcome === "identityChanged" || outcome === "notSent" || unconfirmed);
 	let message: string | undefined;
 	if (running) message = t(pending ? "settings.mobile.access.adding" : "settings.mobile.access.removing");
@@ -233,7 +235,7 @@ function AccessRow({
 						</Button>
 					)}
 					{retry && (
-						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(reply?.enabled ?? !installed)}>
+						<Button variant="link" size="xs" disabled={disabled} onClick={() => void change(again)}>
 							{t("common.retry")}
 						</Button>
 					)}
@@ -311,8 +313,11 @@ export function DeviceList({
 							<div className="flex items-center gap-3">
 								<DeviceRow device={device} remove={{ run: () => onRevoke(device) }} removing={revoking} />
 							</div>
+							{records && servers.length > 0 && (
+								<p className="mt-2 pl-7 text-xs text-muted-foreground">{t("settings.mobile.pair.servers")}</p>
+							)}
 							{servers.length > 0 && Array.isArray(listing) && (
-								<ul className="mt-2 pl-7" aria-label={device.label}>
+								<ul className={cn("pl-7", !records && "mt-2")} aria-label={device.label}>
 									{servers.map((server) => {
 										const access = records?.find(({ id }) => id === server.id);
 										return access && (

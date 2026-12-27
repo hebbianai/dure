@@ -139,6 +139,7 @@ describe("Direct server access for a paired phone", () => {
 		mobilePairingSetAccess.mockReturnValueOnce(pending.promise);
 		open();
 		const toggle = await build();
+		expect(screen.getByText(t("settings.mobile.pair.servers"))).toBeTruthy();
 		expect(toggle.getAttribute("aria-checked")).toBe("true");
 		expect(screen.getByRole("switch", { name: "Archive" }).getAttribute("aria-checked")).toBe("false");
 		expect(mobilePairingAccess).toHaveBeenCalledTimes(1);
@@ -220,12 +221,13 @@ describe("Direct server access for a paired phone", () => {
 		const row = within(toggle.closest("li")!);
 		expect(toggle.getAttribute("aria-checked")).toBe(String(installed));
 		expect(row.getByText(t("settings.mobile.access.mayRemain"))).toBeTruthy();
-		expect(row.getByRole("button", { name: t("common.retry") })).toBeTruthy();
+		// Remove already tries a removal again; only an unfinished On needs both.
+		expect(row.queryByRole("button", { name: t("common.retry") }) === null).toBe(installed);
 		const remove = row.getByRole("button", { name: t("common.remove") });
 		mobilePairingSetAccess.mockResolvedValue("removed");
 		mobilePairingAccess.mockResolvedValue(listed([]));
 		fireEvent.click(remove);
-		await waitFor(() => expect(row.queryByRole("button", { name: t("common.retry") })).toBeNull());
+		await waitFor(() => expect(row.queryByRole("button", { name: t("common.remove") })).toBeNull());
 		expect(mobilePairingSetAccess.mock.calls).toEqual([["one", "build", false]]);
 	});
 
