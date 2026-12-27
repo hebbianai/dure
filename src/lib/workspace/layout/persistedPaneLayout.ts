@@ -1,9 +1,20 @@
 import { agentPaneLineageParameter } from "@/lib/terminal/paneBindingLineage";
+import { removePanelIdsFromLayout } from "@/lib/workspace/layout/layoutPanelRemoval";
 import {
 	type AgentPaneParameters,
 	agentIdFromAgentPanelId,
 	agentIdFromPaneParameters,
 } from "./agentPaneParameters";
+
+/** Dockview panel components that have been retired and must be stripped from
+ * saved layouts before deserialization so `fromJSON` never hits an unknown
+ * component. */
+const RETIRED_PANE_COMPONENTS = new Set([
+	"github",
+	"githubissue",
+	"githubWorkspace",
+	"githubIssue",
+]);
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -132,11 +143,29 @@ export function mapPersistedPaneDefinitions(
 	return mapLayouts(layouts, (layout) => mapPaneDefinitions(layout, map));
 }
 
+/** Drop persisted panels whose Dockview component has been retired, pruning
+ * any groups that become empty. Returns `layout` itself when nothing is
+ * retired. */
+export function withoutRetiredPanePanels<Layout>(layout: Layout): Layout {
+	const candidate = record(layout);
+	const panels = record(candidate?.panels);
+	if (!candidate || !panels) return layout;
+	const retiredIds = new Set<string>();
+	for (const [panelId, value] of Object.entries(panels)) {
+		const component = paneContentComponent(value);
+		if (component && RETIRED_PANE_COMPONENTS.has(component)) {
+			retiredIds.add(panelId);
+		}
+	}
+	if (retiredIds.size === 0) return layout;
+	return removePanelIdsFromLayout(layout, retiredIds) as Layout;
+}
+
 /** Normalize saved content references without changing pane identity.
  * Agent runtime authority stays in its registry, not copied view parameters. */
 export function normalizePersistedPaneLayout(layout: unknown): unknown {
 	return mapPaneDefinitions(
-		withoutMaximizedPane(layout),
+		withoutMaximizedPane(withoutRetiredPanePanels(layout)),
 		normalizePersistedPaneDefinition,
 	);
 }

@@ -35,11 +35,17 @@ describe("countRawColors", () => {
     expect(countRawColors(source)).toBe(0);
   });
 
-  it("does not classify the real duplicate-issue number placeholder as paint", () => {
-    const source = readFileSync(
-      new URL("../../src/components/github/GitHubIssueStatusControl.tsx", import.meta.url),
-      "utf8",
-    );
+  it("does not classify an issue-number placeholder as paint", () => {
+    const source = `
+      <form className="space-y-1.5">
+        <Input
+          aria-label="Original issue"
+          placeholder="#123"
+          inputMode="numeric"
+          className="h-7 text-xs"
+        />
+      </form>
+    `;
     expect(countRawColors(source)).toBe(0);
   });
 
