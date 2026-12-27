@@ -228,6 +228,8 @@ function normalizedIssueKey(issue: string | undefined): {
 
 function representativeAgent(agents: readonly TeamAgentFact[]): TeamAgentFact {
 	return (
+		// The one whose words the row says, so the row opens that agent.
+		agents.find((agent) => agent.waits && agent.waitingWords) ??
 		agents.find((agent) => agent.waits) ??
 		agents.find((agent) => agent.displayState === "working") ??
 		agents.find((agent) => agent.displayState !== "exited") ??
@@ -371,9 +373,12 @@ export function buildWorkTeamJobs({
 		}
 
 		// Never guessed: only a closed issue, or an ended agent with no active claim,
-		// marks a job as finished. A merged PR or resting agent does not.
+		// marks a job as finished. A merged PR or resting agent does not. Nor is a
+		// job finished while nobody knows whether an agent of it has the person's
+		// message (#4301): its row in Work's list stays out of Finished too.
+		const lost = groupAgents.some((agent) => agent.unconfirmed);
 		const isFinished =
-			issueSummary?.closed === true || (!hasClaim && allEnded);
+			!lost && (issueSummary?.closed === true || (!hasClaim && allEnded));
 
 		if (
 			isFinished &&
@@ -409,7 +414,7 @@ export function buildWorkTeamJobs({
 			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
 			if (waitingWords) subtitle = waitingWords;
 		}
-		const unconfirmed = waits && !subtitle && groupAgents.some((agent) => agent.unconfirmed);
+		const unconfirmed = waits && !subtitle && lost;
 
 		const bucket: TeamJobRow["bucket"] = isFinished
 			? "finished"

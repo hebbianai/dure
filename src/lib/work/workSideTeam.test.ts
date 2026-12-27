@@ -207,6 +207,24 @@ describe("buildWorkTeamJobs", () => {
 		expect(row("asks")?.unconfirmed).toBeUndefined();
 	});
 
+	it("keeps such a job out of Finished, and opens the agent whose words its row says (#4301)", () => {
+		const ended = agent({ id: "ended", title: "lint-run", displayState: "exited", waits: true, unconfirmed: true });
+		const alone = buildWorkTeamJobs({ agents: [ended], claims: [], github: githubLookup(), nowMs: NOW });
+		expect(alone.finished).toEqual([]);
+		expect(alone.waiting.map((row) => row.selectKey)).toEqual(["local\nended"]);
+		// Two agents on one job: the first waits only for its message, the second asks.
+		const lost = agent({ id: "lost", title: "tests", waits: true, unconfirmed: true });
+		const asks = agent({ id: "asks", title: "fix", displayState: "input", waits: true, waitingWords: "Run it?" });
+		const claims = [
+			claim({ holder: "h1", sessionId: lost.sessionId, issue: "7" }),
+			claim({ holder: "h2", sessionId: asks.sessionId, issue: "7" }),
+		];
+		const shared = buildWorkTeamJobs({ agents: [lost, asks], claims, github: githubLookup(), nowMs: NOW }).waiting;
+		expect(shared).toHaveLength(1);
+		expect(shared[0]).toMatchObject({ subtitle: "Run it?", selectKey: "local\nasks" });
+		expect(shared[0].unconfirmed).toBeUndefined();
+	});
+
 	it("places waiting jobs in Waits for you with their request words and orange glyph state", () => {
 		const worker = agent({
 			id: "mig",

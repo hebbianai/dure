@@ -113,13 +113,25 @@ export function readWorkUnread(): TeamUnread {
 	}
 	// Nobody knows whether these agents have the person's message (#4301).
 	// Such a row waits in Work's list and can't be hidden, on this computer
-	// or a server; a conversation that names no agent counts by itself. One
-	// whose own words wait unread counts as unread, listed by the app or not.
-	const unconfirmedFrom = [
-		...new Set(
-			rows.filter((row) => row.unread === 0 && readerMessageUnconfirmed(row)).map((row) => partyAgentId(row) ?? row.key),
-		),
-	].sort();
+	// or a server. One whose own words wait unread counts as unread.
+	const unconfirmed = new Set<string>();
+	for (const row of rows) {
+		if (row.unread > 0 || !readerMessageUnconfirmed(row)) continue;
+		const { profile } = row.source;
+		const id = partyAgentId(row);
+		// An agent the app lists counts under its id, once with what it needs and
+		// what it told; it can run through another entry to its server. Any other
+		// counts by its conversation, so two servers' agents of one id count twice
+		// and one conversation through two entries once.
+		const app = id !== undefined && agents.some((agent) => {
+			const runsOn = agentBackendProfileId(agent);
+			return agent.id === id && (runsOn === profile || !listed.has(runsOn));
+		});
+		unconfirmed.add(
+			app && id !== undefined ? id : String(conversationKey(list.workspaceOf(profile)?.organization ?? profile, row.conversation)),
+		);
+	}
+	const unconfirmedFrom = [...unconfirmed].sort();
 	const now = { channels: team.channels, agents: unread, unreadFrom, ...(unconfirmedFrom.length > 0 && { unconfirmedFrom }) };
 	// The list changes with every delivery; a count that stays keeps its object.
 	last = { inputs, counted: last && sameTeamUnread(last.counted, now) ? last.counted : now };

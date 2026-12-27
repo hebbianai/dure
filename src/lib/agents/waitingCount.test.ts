@@ -13,12 +13,17 @@ const mocks = vi.hoisted(() => ({
 
 // The person's conversations with their agents: the count follows them,
 // since an exit counts while the person's message waits for its agent.
-const direct = vi.hoisted(() => ({ listeners: new Set<() => void>(), rows: [] as unknown[] }));
+const direct = vi.hoisted(() => ({
+	listeners: new Set<() => void>(),
+	rows: [] as unknown[],
+	/** The workspace each entry reaches: two entries to one server reach one. */
+	workspaces: new Map<string, { organization: string }>(),
+}));
 vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
 	directConversations: () => ({
 		getState: () => ({ rows: direct.rows, unread: 0, asking: 0, sources: [], more: false }),
-		workspaceOf: () => undefined,
+		workspaceOf: (profile: string) => direct.workspaces.get(profile),
 		subscribe: (listener: () => void) => {
 			direct.listeners.add(listener);
 			return () => direct.listeners.delete(listener);
@@ -41,6 +46,7 @@ import { noChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
 	direct.rows = [];
+	direct.workspaces.clear();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	mocks.store.setState({
@@ -99,6 +105,19 @@ describe("waitingCount", () => {
 			lost("gone", { with: removed }),
 			lost("b", { messagesUnconfirmed: undefined, messagesReceived: true }),
 		];
+		expect(waitingCount()).toBe(1);
+		// Two servers' agents of one id, which the app doesn't list, are two rows
+		// in the list and count twice; one conversation through two entries to a
+		// server counts once.
+		const on = (server: string, over: object = {}) => lost("x", { key: `${server}\nx`, source: { profile: server }, ...over });
+		direct.rows = [on("s1"), on("s2")];
+		expect(waitingCount()).toBe(2);
+		for (const server of ["s1", "s2"]) direct.workspaces.set(server, { organization: "org-server" });
+		direct.rows = [on("s1"), on("s2")];
+		expect(waitingCount()).toBe(1);
+		// A server's conversation whose words wait unread counts as unread alone.
+		direct.workspaces.clear();
+		direct.rows = [on("s1", { unread: 1 })];
 		expect(waitingCount()).toBe(1);
 		direct.rows = [];
 		expect(waitingCount()).toBe(0);

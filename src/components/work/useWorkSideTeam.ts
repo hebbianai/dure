@@ -187,7 +187,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 				(approval
 					? (approval.request.summary ?? approval.request.toolName)
 					: undefined) ??
-				(convWaits ? conversation.newest.text : undefined);
+				(convWaits && !unconfirmed ? conversation.newest.text : undefined);
 			const atMs =
 				conversation?.newest.atMs ?? activityTimes.get(agent);
 			const localRepoPath =

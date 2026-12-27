@@ -164,6 +164,8 @@ describe("needYouOnly", () => {
 		// "both" needs the person too; the words of "told" wait unread, and it counts there.
 		expect(needYouOnly(["asks", "both"], unread)).toBe(3);
 		expect(needYouOnly([], unread)).toBe(2);
+		// An id the needs name twice counts twice, as it did.
+		expect(needYouOnly(["dup", "dup", "both"], unread)).toBe(4);
 		expect(sameTeamUnread(unread, { ...unread, unconfirmedFrom: ["both", "lost", "told"] })).toBe(true);
 		expect(sameTeamUnread(unread, { ...unread, unconfirmedFrom: ["lost"] })).toBe(false);
 		expect(sameTeamUnread(unread, { channels: 0, agents: 2, unreadFrom: ["told"] })).toBe(false);

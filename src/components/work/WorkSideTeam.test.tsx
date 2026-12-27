@@ -265,9 +265,10 @@ describe("WorkSideTeam", () => {
 				kind: "dm",
 				with: [{ principal: "prn-bench", kind: "agent", agentId: workerB.id, name: workerB.name }],
 				newest: { seq: 2, atMs: Date.now() - 60_000, author: "prn-reader", text: "Run the benchmark again.", files: 0 },
-				unread: 0,
+				// Words of the agent's wait unread too: the row still says why it waits.
+				unread: 1,
 				asking: 0,
-				lastReadSeq: 2,
+				lastReadSeq: 1,
 				messagesUnconfirmed: true,
 			},
 		];
@@ -280,6 +281,8 @@ describe("WorkSideTeam", () => {
 		const words = await screen.findByText(t("work.conversations.deliveryUnconfirmed"));
 		const row = words.closest("li");
 		expect(row?.textContent).toContain(workerB.name);
+		// The person's own message is not a request's words.
+		expect(screen.queryByText("Run the benchmark again.")).toBeNull();
 		// It stands with what waits for the person, not with what is in progress.
 		const waits = screen.getByText(t("work.side.team.waitsForYou")).closest("section");
 		expect(waits?.contains(row ?? null)).toBe(true);

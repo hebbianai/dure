@@ -40,9 +40,10 @@ export interface TeamUnread {
 	/** Agent ids for the needs-person count. The team store names local
 	 * agents only. Work matches senders to app agents by backend first. */
 	unreadFrom: readonly string[];
-	/** The agents of whom nobody knows whether they have the person's message
-	 * (#4301), by the same ids. Their rows wait in Work's list, so its count
-	 * names them (`readWorkUnread`); the team store alone can't say. */
+	/** Of whom nobody knows whether they have the person's message (#4301):
+	 * an agent the app lists by the same id, any other by its conversation.
+	 * Their rows wait in Work's list, so its count names them
+	 * (`readWorkUnread`); the team store alone can't say. */
 	unconfirmedFrom?: readonly string[];
 	/** Work needs the last message even for conversations outside its
 	 * recent page, and even when a read leaves the unread total unchanged. */
@@ -102,8 +103,13 @@ export function sameTeamUnread(one: TeamUnread, other: TeamUnread): boolean {
  * once, as unread (#2970). */
 export function needYouOnly(needsYou: Iterable<string>, unread: TeamUnread): number {
 	const told = new Set(unread.unreadFrom);
+	const needing = new Set<string>();
 	let count = 0;
-	for (const agentId of new Set([...needsYou, ...(unread.unconfirmedFrom ?? [])])) if (!told.has(agentId)) count += 1;
+	for (const agentId of needsYou) {
+		needing.add(agentId);
+		if (!told.has(agentId)) count += 1;
+	}
+	for (const agentId of unread.unconfirmedFrom ?? []) if (!told.has(agentId) && !needing.has(agentId)) count += 1;
 	return count;
 }
 
