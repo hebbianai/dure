@@ -21,7 +21,7 @@ use terminal_state_protocol::{
 use super::*;
 use crate::controller_input::SubmitScanner;
 use crate::input_transaction::{
-    FencedInputGrants, PtyInput, PtyWriteOutcome, apply_input_transaction,
+    FencedInputGrants, PreparedInput, PtyInput, PtyWriteOutcome, complete_synchronously,
 };
 
 const BRIEF: &[u8] = b"the brief";
@@ -117,38 +117,63 @@ impl Runtime {
         input_effect: ControllerInputEffect,
         admission: &InputAdmission,
     ) -> InputTransactionOutcome {
-        let outcome = match apply_input_transaction(
-            &mut self.host.lock().unwrap(),
+        self.apply_at(input, input_effect, admission, Instant::now())
+    }
+
+    fn apply_at(
+        &self,
+        input: PtyInput<'_>,
+        input_effect: ControllerInputEffect,
+        admission: &InputAdmission,
+        now: Instant,
+    ) -> InputTransactionOutcome {
+        let mut host = self.host.lock().unwrap();
+        let outcome = match PreparedInput::new(
+            &mut host,
             &self.fence,
-            &mut self.scanner.lock().unwrap(),
             input,
             input_effect,
             admission.clone(),
-            |bytes| {
-                if self.pty_broken.load(Ordering::Acquire) {
-                    return PtyWriteOutcome::from_progress(
-                        bytes.len(),
-                        0,
-                        Err(OperationReceiptReason::PtyWriteFailed),
-                    );
-                }
-                self.written.lock().unwrap().extend_from_slice(bytes);
-                PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
-            },
-        ) {
+        )
+        .and_then(|prepared| {
+            complete_synchronously(
+                prepared,
+                &mut host,
+                &self.fence,
+                &mut self.scanner.lock().unwrap(),
+                now,
+                |bytes| {
+                    if self.pty_broken.load(Ordering::Acquire) {
+                        return PtyWriteOutcome::from_progress(
+                            bytes.len(),
+                            0,
+                            Err(OperationReceiptReason::PtyWriteFailed),
+                        );
+                    }
+                    self.written.lock().unwrap().extend_from_slice(bytes);
+                    PtyWriteOutcome::from_progress(bytes.len(), bytes.len(), Ok(()))
+                },
+            )
+        }) {
             Ok(transaction) => transaction.outcome,
             Err(failure) => failure.outcome(),
         };
+        drop(host);
         self.signal.notify();
         outcome
     }
 
     fn person_types(&self, bytes: &[u8]) {
+        self.person_types_at(bytes, Instant::now());
+    }
+
+    fn person_types_at(&self, bytes: &[u8], now: Instant) {
         assert_eq!(
-            self.apply(
+            self.apply_at(
                 PtyInput::Bytes(bytes),
                 ControllerInputEffect::DraftCapable,
                 &InputAdmission::Ordinary,
+                now,
             ),
             InputTransactionOutcome::Written
         );
@@ -295,6 +320,31 @@ fn a_held_brief_is_typed_once_after_the_persons_answer_and_ends_the_hold() {
     ends(writer);
     assert_eq!((runtime.attempts(), runtime.typed()), (1, 1));
     assert!(runtime.holds_nothing());
+}
+
+/// Claude Code's folder-trust question takes a number: once the program that
+/// reports it was quiet, `1` answers it as Enter does, and the brief is typed
+/// once after the first report (#4363). Right after output it may be a prompt
+/// of the person's own, and the brief goes.
+#[test]
+fn a_held_brief_outlasts_a_number_that_answers_a_quiet_programs_question() {
+    let runtime = Runtime::new();
+    let writer = hold(&runtime);
+    runtime.program_writes(PROGRAM_BLOCKED);
+    runtime.person_types_at(b"1", Instant::now() + Duration::from_millis(300));
+    runtime.program_writes(PROGRAM_IDLE);
+    assert_eq!(runtime.typed(), 0, "nothing is typed before the report");
+    runtime.provider_reports_ready();
+    ends(writer);
+    assert_eq!((runtime.attempts(), runtime.typed()), (1, 1));
+    assert!(runtime.holds_nothing());
+
+    let runtime = Runtime::new();
+    let writer = hold(&runtime);
+    runtime.program_writes(PROGRAM_BLOCKED);
+    runtime.person_types(b"1");
+    ends(writer);
+    assert_eq!((runtime.attempts(), runtime.typed()), (0, 0));
 }
 
 /// The person's own prompt spends the brief's attempt: at once when they

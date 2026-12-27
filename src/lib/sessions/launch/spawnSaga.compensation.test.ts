@@ -811,15 +811,21 @@ describe("spawn saga journal authority and compensation", () => {
 		expect(mocks.rollbackRegistration).not.toHaveBeenCalled();
 	});
 
-	it("hands the planless worktree artifact to pane registration without replanning", async () => {
+	it("hands the planned worktree artifact to pane registration without replanning", async () => {
 		mocks.receipt.mockResolvedValue({
 			v: 1,
 			receiptId: "spawn-1",
 			request: {
 				receiptId: "spawn-1",
 				project: "project",
+				name: "codex-1",
 				provider: "codex",
 				useWorktree: true,
+				worktreePlan: {
+					branch: "agent/codex-1",
+					worktreePath: "/repo/.worktrees/codex-1",
+					action: "create-new-branch",
+				},
 			},
 			steps: [],
 			state: "running",
@@ -844,6 +850,136 @@ describe("spawn saga journal authority and compensation", () => {
 				},
 			}),
 		);
+	});
+
+	it("refuses a new worktree start that brings no plan", async () => {
+		mocks.receipt.mockResolvedValue({
+			v: 1,
+			receiptId: "spawn-1",
+			request: {
+				receiptId: "spawn-1",
+				project: "project",
+				provider: "codex",
+				useWorktree: true,
+			},
+			steps: [],
+			state: "running",
+			updatedAt: 1,
+		});
+
+		await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+		expect(mocks.provisionWorktree).not.toHaveBeenCalled();
+		expect(store.addAgent).not.toHaveBeenCalled();
+		expect(mocks.append).toHaveBeenCalledWith(
+			"spawn-1",
+			expect.objectContaining({
+				event: "step_failed",
+				step: "worktree",
+				error: expect.objectContaining({ code: "worktree_plan_missing" }),
+			}),
+		);
+		expect(mocks.append).toHaveBeenLastCalledWith("spawn-1", {
+			event: "saga_finished",
+			state: "failed",
+		});
+	});
+
+	describe("a start an older app journaled in named mode", () => {
+		const path = "/repo/.worktrees/codex-1";
+		const branch = "agent/codex-1";
+
+		beforeEach(() => {
+			mocks.ensureManaged.mockResolvedValue({
+				session: { sessionId: "agent-spawn", workspaceId: "workspace-1" },
+				idempotencyKey: "create-1",
+			});
+		});
+
+		function journaled(status: "running" | "failed") {
+			mocks.receipt.mockResolvedValue({
+				v: 1,
+				receiptId: "spawn-1",
+				request: {
+					receiptId: "spawn-1",
+					project: "project",
+					provider: "codex",
+					useWorktree: true,
+				},
+				steps: [
+					{ step: "preflight", status: "ok", artifacts: [] },
+					{
+						step: "worktree",
+						status,
+						artifacts: [],
+						detail: {
+							intent: { path, branch, agentName: "codex-1", mode: "named" },
+						},
+					},
+				],
+				state: status,
+				updatedAt: 1,
+			});
+		}
+
+		it.each([
+			{ made: "nothing", branches: [], action: "create-new-branch" },
+			{
+				made: "only the branch",
+				branches: [{ name: branch }],
+				action: "checkout-existing-branch",
+			},
+		])("makes the worktree when that app made $made", async ({ branches, action }) => {
+			journaled("running");
+			mocks.listBranches.mockResolvedValue(branches);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).toHaveBeenCalledExactlyOnceWith({
+				repo: "/repo",
+				branch,
+				worktreePath: path,
+				action,
+			});
+			expect(store.addAgent).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					name: "codex-1",
+					provisionedWorktree: { path, branch },
+				}),
+			);
+		});
+
+		it("adopts the worktree that app made instead of making a second one", async () => {
+			journaled("running");
+			mocks.listDir.mockResolvedValue([]);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).toHaveBeenCalledExactlyOnceWith({
+				repo: "/repo",
+				branch,
+				worktreePath: path,
+				action: "adopt-worktree",
+			});
+			expect(store.addAgent).toHaveBeenCalledTimes(1);
+		});
+
+		it("still refuses a taken folder it had already refused", async () => {
+			journaled("failed");
+			mocks.listDir.mockResolvedValue([]);
+
+			await runSpawnSagaFromCli({ receiptId: "spawn-1" });
+
+			expect(mocks.provisionWorktree).not.toHaveBeenCalled();
+			expect(mocks.append).toHaveBeenCalledWith(
+				"spawn-1",
+				expect.objectContaining({
+					event: "step_failed",
+					step: "worktree",
+					error: expect.objectContaining({ code: "worktree_path_collision" }),
+				}),
+			);
+		});
 	});
 
 	it("resumes pane registration from the journaled worktree artifact", async () => {
