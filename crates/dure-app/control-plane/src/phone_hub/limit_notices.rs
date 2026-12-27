@@ -66,22 +66,29 @@ async fn current_on(
     let (key, session, reading) = match runtime {
         ChildRuntime::Terminal(selection, authority) => {
             let inspection;
-            let runtime = match host {
-                Some(runtime) => runtime,
+            let (runtime, conversation) = match host {
+                Some(runtime) => (runtime, authority.binding.provider_conversation_id.clone()),
                 None => {
                     inspection = inspect_terminal(state, &selection, &authority)
                         .await
                         .map_err(|_| Lookup::Retry)?
                         .ok_or(Lookup::Absent)?;
-                    inspection
+                    let runtime = inspection
                         .agent_runtime_state
                         .as_ref()
-                        .ok_or(Lookup::Absent)?
+                        .ok_or(Lookup::Absent)?;
+                    let conversation =
+                        crate::agent_runtime_transition_apply::native_source_conversation(
+                            &authority,
+                            &inspection,
+                        );
+                    (runtime, conversation)
                 }
             };
             let key = &authority.binding.session_id;
             if runtime.lifecycle != hmux_session_inspection::AgentRuntimeLifecycle::Running
-                || runtime.attention != hmux_session_inspection::AgentRuntimeAttention::Error
+                || (runtime.attention != hmux_session_inspection::AgentRuntimeAttention::Error
+                    && runtime.terminal_dialog().is_none())
                 || event
                     != event_id(
                         key,
@@ -91,11 +98,17 @@ async fn current_on(
             {
                 return Err(Lookup::Absent);
             }
-            let reading =
-                terminal_reading(state, &selection, &authority.terminal_epoch, runtime, now)
-                    .await
-                    .map_err(|_| Lookup::Retry)?
-                    .ok_or(Lookup::Absent)?;
+            let reading = terminal_reading(
+                state,
+                &selection,
+                &authority.terminal_epoch,
+                runtime,
+                conversation.as_deref(),
+                now,
+            )
+            .await
+            .map_err(|_| Lookup::Retry)?
+            .ok_or(Lookup::Absent)?;
             (
                 key.clone(),
                 Some(WorkflowSessionGenerationV1::from_checkpoint_authority(
@@ -228,8 +241,12 @@ impl LimitNotices {
         now: i64,
     ) -> Option<bool> {
         self.forget(&shown.agent_id);
-        if !state.phone_hub.notices.on() || shown.reading.attention != AgentRuntimeAttention::Error
-        {
+        let limit_candidate = shown.reading.attention == AgentRuntimeAttention::Error
+            || shown
+                .failure
+                .as_ref()
+                .is_some_and(|host| host.terminal_dialog().is_some());
+        if !state.phone_hub.notices.on() || !limit_candidate {
             return Some(false);
         }
         let Some(episode) = attention::due(&shown.reading, None).0 else {

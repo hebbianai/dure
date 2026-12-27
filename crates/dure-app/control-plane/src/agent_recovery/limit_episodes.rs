@@ -157,6 +157,24 @@ struct DialogTurn {
     attention_id: String,
 }
 
+/// What `agent_recovery` decided about an open Claude `terminal_dialog`
+/// episode (#4724).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DialogDecisionV1 {
+    /// Confirmed to be a usage-limit dialog: with a known reset (and optional
+    /// model scope) when usage readings named one, or without one when
+    /// Claude's transcript had a limit message before usage readings did.
+    Confirmed {
+        models: Option<String>,
+        resets_at_ms: Option<i64>,
+    },
+    /// Confirmed not to be a limit dialog (no limit message appeared in time).
+    NotALimit,
+    /// Not yet decided (not inspected yet, or still waiting for Claude's
+    /// transcript message).
+    Pending,
+}
+
 /// The decisions of the episodes the Host pass sees open, one per Agent.
 /// Clones share them: the owner writes them, the pass forgets the ones that
 /// ended, and `agent_recovery.waits` reads them.
@@ -442,6 +460,41 @@ impl LimitEpisodes {
             .collect()
     }
 
+    /// What `agent_recovery` decided about an open `terminal_dialog` episode
+    /// of `agent_id`. Only Claude's `limit_dialog` writes decisions for
+    /// `terminal_dialog` episodes, and it writes `Undecided` only after
+    /// finding Claude's limit message in the transcript (#4724).
+    pub(crate) fn dialog_decision(
+        &self,
+        agent_id: &AgentIdV1,
+        terminal_epoch: &str,
+        attention_id: &str,
+    ) -> DialogDecisionV1 {
+        let decided = self.decided();
+        let Some(decided) = decided
+            .get(agent_id)
+            .filter(|decided| decided.is(terminal_epoch, attention_id))
+        else {
+            return DialogDecisionV1::Pending;
+        };
+        match &decided.decision {
+            LimitDecisionV1::Reached {
+                models,
+                resets_at_ms,
+                ..
+            } => DialogDecisionV1::Confirmed {
+                models: models.clone(),
+                resets_at_ms: Some(*resets_at_ms),
+            },
+            LimitDecisionV1::Undecided { .. } => DialogDecisionV1::Confirmed {
+                models: None,
+                resets_at_ms: None,
+            },
+            LimitDecisionV1::NeverALimit => DialogDecisionV1::NotALimit,
+            LimitDecisionV1::Unread { .. } => DialogDecisionV1::Pending,
+        }
+    }
+
     /// The limits reached whose group has not run again by `now_ms`, in
     /// Agent order.
     pub(crate) fn reached(&self, now_ms: i64) -> Vec<AgentLimitReachedV1> {
@@ -646,5 +699,66 @@ mod tests {
         limits.retain_open(&BTreeSet::from([episode("a", "attention-1")]));
         assert_eq!(listed(1_000), [("a".to_owned(), 5_000)]);
         assert!(!limits.unchanged(&agent("c"), None, None, None));
+    }
+
+    #[test]
+    fn dialog_decision_maps_each_limit_decision_state() {
+        let limits = LimitEpisodes::default();
+        let a = agent("a");
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-1"),
+            DialogDecisionV1::Pending
+        );
+        limits.decide(
+            &a,
+            "terminal-1",
+            "dialog-1",
+            LimitDecisionV1::Unread {
+                first_looked_at_ms: 1_000,
+            },
+            None,
+        );
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-1"),
+            DialogDecisionV1::Pending
+        );
+        limits.decide(
+            &a,
+            "terminal-1",
+            "dialog-1",
+            LimitDecisionV1::Undecided { read_at_ms: None },
+            None,
+        );
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-1"),
+            DialogDecisionV1::Confirmed {
+                models: None,
+                resets_at_ms: None,
+            }
+        );
+        limits.decide(&a, "terminal-1", "dialog-1", reached(9_000), None);
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-1"),
+            DialogDecisionV1::Confirmed {
+                models: Some("Gemini Models".into()),
+                resets_at_ms: Some(9_000),
+            }
+        );
+        // Another episode on the same agent stays pending.
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-2"),
+            DialogDecisionV1::Pending
+        );
+        limits.decide(
+            &a,
+            "terminal-1",
+            "dialog-1",
+            LimitDecisionV1::NeverALimit,
+            None,
+        );
+        assert_eq!(
+            limits.dialog_decision(&a, "terminal-1", "dialog-1"),
+            DialogDecisionV1::NotALimit
+        );
     }
 }

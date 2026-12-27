@@ -67,10 +67,12 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::agent_recovery::DialogDecisionV1;
 use crate::agent_recovery::passing_fault::{self, FaultCallV1};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
+use crate::limit_stop::LIMIT_DIALOG_DECIDES_WITHIN_MS;
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -171,8 +173,9 @@ impl Shown {
             key: host.authority.binding.session_id.clone(),
             agent_id: host.agent_id.clone(),
             on: On::Terminal,
-            failure: (reading.attention == AgentRuntimeAttention::Error)
-                .then(|| host.runtime.clone()),
+            failure: (reading.attention == AgentRuntimeAttention::Error
+                || host.runtime.terminal_dialog().is_some())
+            .then(|| host.runtime.clone()),
             reading,
             answer,
         })
@@ -622,6 +625,7 @@ impl Watch {
         let call = match due.as_ref().map(|episode| episode.kind) {
             Some(EpisodeKind::SignIn) if self.recovery_takes(shown).await => FaultCallV1::NotYet,
             Some(EpisodeKind::Failure) => self.fault_calls(shown).await,
+            Some(EpisodeKind::Question) => self.dialog_calls(shown).await,
             _ => FaultCallV1::Now,
         };
         if call == FaultCallV1::Never {
@@ -762,6 +766,54 @@ impl Watch {
         )
         .await
         .unwrap_or(FaultCallV1::Now)
+    }
+
+    /// Whether a provider's terminal dialog calls the person as a question:
+    /// Claude shows its usage limit as a `terminal_dialog` (#2662, #4724), so
+    /// while recovery has not yet ruled it out as a limit, hold the generic
+    /// question alert until recovery decides or the grace elapses.
+    async fn dialog_calls(&self, shown: &Shown) -> FaultCallV1 {
+        let dialog = shown
+            .failure
+            .as_ref()
+            .and_then(|runtime| runtime.terminal_dialog());
+        let (Some(attention_id), Some(alerting), Some(state)) =
+            (dialog, &self.alerting, self.backend.upgrade())
+        else {
+            return FaultCallV1::Now;
+        };
+        if !state.phone_hub.notices.on() {
+            return FaultCallV1::Now;
+        }
+        let writes_limit_dialogs = self
+            .store
+            .agent(&shown.agent_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|agent| {
+                dure_provider_profile::transcript::writes_api_errors(agent.provider_id.as_str())
+            });
+        if !writes_limit_dialogs {
+            return FaultCallV1::Now;
+        }
+        match state.native_limits.dialog_decision(
+            &shown.agent_id,
+            &shown.reading.terminal_epoch,
+            attention_id,
+        ) {
+            DialogDecisionV1::NotALimit => FaultCallV1::Now,
+            DialogDecisionV1::Confirmed { .. } => FaultCallV1::NotYet,
+            DialogDecisionV1::Pending => {
+                let rows = &alerting.rows;
+                let age = rows.wait_age(&shown.key, &shown.reading, rows.now_ms());
+                if age >= LIMIT_DIALOG_DECIDES_WITHIN_MS {
+                    FaultCallV1::Now
+                } else {
+                    FaultCallV1::NotYet
+                }
+            }
+        }
     }
 
     /// Whether account recovery takes this sign-in, so it is no wait yet:

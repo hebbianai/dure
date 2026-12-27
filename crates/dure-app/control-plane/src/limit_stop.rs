@@ -15,6 +15,8 @@ use dure_app::{
 };
 
 use crate::agent_conversation_outcome::read_tail;
+use crate::agent_recovery::DialogDecisionV1;
+use crate::agent_runtime_transition_apply::limit_message;
 use crate::hmux_session_inspection::{AgentRuntimeState, HmuxSessionInspection};
 use crate::provider_login_observation::LaunchLimit;
 use crate::{ServiceState, utc_minute};
@@ -146,11 +148,20 @@ pub(crate) async fn limit_stop(
         ) else {
             return Ok(None);
         };
-        return Ok(
-            terminal_reading(state, &selection, &host.terminal_epoch, shown, now_ms)
-                .await?
-                .map(|reading| reading.stop),
-        );
+        let conversation = host
+            .provider_conversation_identity
+            .as_ref()
+            .map(|identity| identity.conversation_id.as_str());
+        return Ok(terminal_reading(
+            state,
+            &selection,
+            &host.terminal_epoch,
+            shown,
+            conversation,
+            now_ms,
+        )
+        .await?
+        .map(|reading| reading.stop));
     }
     let Some(binding) = state.store.agent_interaction_for_agent(agent_id).await? else {
         return Ok(None);
@@ -241,12 +252,17 @@ pub(crate) async fn chat_reading(
     )))
 }
 
+/// How long recovery gets to decide whether a Claude `terminal_dialog` is a
+/// limit stop before a phone watch falls back to asking the person (#4724).
+pub(crate) const LIMIT_DIALOG_DECIDES_WITHIN_MS: u64 = DECIDES_WITHIN_MS as u64;
+
 /// Read the Host observation already in hand, including unsent text at the prompt.
 pub(crate) async fn terminal_reading(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     epoch: &str,
     shown: &AgentRuntimeState,
+    conversation: Option<&str>,
     now_ms: i64,
 ) -> Result<Option<LimitReading>, DomainStoreErrorV1> {
     let attempt = state
@@ -265,17 +281,58 @@ pub(crate) async fn terminal_reading(
             }
             _ => None,
         });
+    let dialog_limit = match shown.terminal_dialog().filter(|_| {
+        dure_provider_profile::transcript::writes_api_errors(selection.provider_id.as_str())
+    }) {
+        Some(attention_id) => {
+            match state
+                .native_limits
+                .dialog_decision(&selection.agent_id, epoch, attention_id)
+            {
+                DialogDecisionV1::Confirmed {
+                    models,
+                    resets_at_ms,
+                } => Some((models, resets_at_ms)),
+                DialogDecisionV1::NotALimit => None,
+                DialogDecisionV1::Pending => match conversation {
+                    Some(conversation)
+                        if attempt.is_none()
+                            && limit_message(state, selection, conversation)
+                                .await
+                                .is_some() =>
+                    {
+                        Some((None, None))
+                    }
+                    _ => None,
+                },
+            }
+        }
+        None => None,
+    };
     let login = state
         .credential_profiles
         .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
         .await;
-    let model = selection.model.as_ref().map(|model| model.as_str());
+    let model = selection
+        .model
+        .as_ref()
+        .map(|model| model.as_str())
+        .or_else(|| {
+            dialog_limit
+                .as_ref()
+                .and_then(|(models, _)| models.as_deref())
+        });
     let window = login
         .as_ref()
         .and_then(|login| login.launch_limit(model, now_ms));
     if !shown
         .turn_failure()
         .or_else(|| Some(attempt.as_ref()?.native_failure.reason))
+        .or_else(|| {
+            dialog_limit
+                .as_ref()
+                .map(|_| AgentTurnFailureReasonV1::UsageLimit)
+        })
         .or_else(|| {
             shown.settled_untyped_error()?;
             window
@@ -297,12 +354,14 @@ pub(crate) async fn terminal_reading(
         None => unattempted(state, &selection.provider_id, now_ms).await?,
     };
     // The reset recovery waits for may be that of a window that is not used
-    // up, so without that wait only a used-up one is named.
+    // up, so without that wait only a used-up one is named. For a Claude limit
+    // dialog, `native_limits` keeps the reset that `limit_dialog` read from
+    // the conversation's model even when `selection.model` is unset.
     let awaited = match recovery {
         LimitRecovery::ContinuesAt(_) => {
             attempt.and_then(|attempt| attempt.native_failure.limit_resets_at_ms)
         }
-        _ => None,
+        _ => dialog_limit.and_then(|(_, resets_at_ms)| resets_at_ms),
     };
     Ok(Some(LimitReading::new(
         &selection.provider_id,

@@ -2910,3 +2910,278 @@ async fn grouped_limit_reaches_a_desktop_without_a_hosted_hub() {
         assert!(events.try_recv().is_err());
     }
 }
+
+fn claude_terminal_dialog(epoch: &str, attention_id: &str) -> Value {
+    let mut state = state(epoch, 0, Some(("input_required", attention_id)));
+    state["input_reason"] = "terminal_dialog".into();
+    state
+}
+
+/// Claude shows its account limit in a `terminal_dialog`, which reaches the
+/// Host as `input_required` (#2662, #4724). Once `native_limits` confirms it
+/// is a limit (with or without a known reset), the phone receives the limit
+/// notice naming the agent instead of "An agent is waiting for your answer.".
+/// A non-limit Claude dialog is held until ruled out, then alerts as a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
+    use crate::agent_recovery::{LimitDecisionV1, ReachedRefreshV1};
+
+    let mut watched = Watched::hosting().await;
+    let phone = watched.phone("aa", PushPreference::All);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+
+    // Seed baseline working readings for three Claude agents so the next pass
+    // sees fresh dialog transitions rather than a first-look seed.
+    let agent_reset = watched.hosts.add("reset-agent", "claude").await;
+    let agent_no_reset = watched.hosts.add("no-reset-agent", "claude").await;
+    let agent_plain = watched.hosts.add("plain-agent", "claude").await;
+    for name in ["reset-agent", "no-reset-agent", "plain-agent"] {
+        let mut working = state(&format!("{name}-terminal"), 0, None);
+        working["activity"] = "working".into();
+        watched.hosts.inspect(name, "claude", &working);
+        watched.hosts.show(name, working);
+    }
+    assert_eq!(watched.pass().await, []);
+
+    // All three now show terminal_dialog.
+    // - reset-agent: confirmed limit WITH a known reset 1 hour ahead.
+    // - no-reset-agent: confirmed limit WITHOUT a known reset (Undecided).
+    // - plain-agent: not yet decided (Unread) -> held on Pass 1.
+    let d_reset = claude_terminal_dialog("reset-agent-terminal", "dialog-reset");
+    let d_no_reset = claude_terminal_dialog("no-reset-agent-terminal", "dialog-no-reset");
+    let d_plain = claude_terminal_dialog("plain-agent-terminal", "dialog-plain");
+    watched.hosts.inspect("reset-agent", "claude", &d_reset);
+    watched.hosts.show("reset-agent", d_reset);
+    watched
+        .hosts
+        .inspect("no-reset-agent", "claude", &d_no_reset);
+    watched.hosts.show("no-reset-agent", d_no_reset);
+    watched.hosts.inspect("plain-agent", "claude", &d_plain);
+    watched.hosts.show("plain-agent", d_plain);
+
+    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
+    let reset_at_ms = now_ms + 3_600_000;
+    let state = Arc::new(watched.hosts.state);
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let clock = Arc::clone(&watched.clock);
+    let read_clock = move || clock.load(Ordering::SeqCst);
+    let mut pass = HostPass::default();
+    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
+
+    state.native_limits.decide(
+        &agent_reset,
+        "reset-agent-terminal",
+        "dialog-reset",
+        LimitDecisionV1::Reached {
+            models: None,
+            resets_at_ms: reset_at_ms,
+            refresh: ReachedRefreshV1::UntilEpisodeEnds,
+        },
+        None,
+    );
+    state.native_limits.decide(
+        &agent_no_reset,
+        "no-reset-agent-terminal",
+        "dialog-no-reset",
+        LimitDecisionV1::Undecided { read_at_ms: None },
+        None,
+    );
+    state.native_limits.decide(
+        &agent_plain,
+        "plain-agent-terminal",
+        "dialog-plain",
+        LimitDecisionV1::Unread {
+            first_looked_at_ms: now_ms,
+        },
+        None,
+    );
+
+    assert!(
+        owns_limit(
+            &state,
+            &agent_reset,
+            "hmux:reset-agent-session:reset-agent-terminal:attention:dialog-reset",
+            now_ms,
+        )
+        .await
+    );
+    assert!(
+        owns_limit(
+            &state,
+            &agent_no_reset,
+            "hmux:no-reset-agent-session:no-reset-agent-terminal:attention:dialog-no-reset",
+            now_ms,
+        )
+        .await
+    );
+    assert!(
+        !owns_limit(
+            &state,
+            &agent_plain,
+            "hmux:plain-agent-session:plain-agent-terminal:attention:dialog-plain",
+            now_ms,
+        )
+        .await
+    );
+
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+
+    // Collect the two desktop/hub limit notices: one with reset, one without.
+    let mut noticed = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        noticed.push(event);
+    }
+    assert_eq!(
+        noticed.len(),
+        2,
+        "both limit dialogs produce a limit notice"
+    );
+    let reset_event = noticed
+        .iter()
+        .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some("reset-agent-session"))
+        .expect("limit notice for reset-agent");
+    assert!(
+        reset_event.text.contains("It stopped.")
+            && reset_event.text.contains("at its usage limit.")
+            && reset_event.text.contains("It resets in "),
+        "unexpected reset text: {}",
+        reset_event.text
+    );
+    let no_reset_event = noticed
+        .iter()
+        .find(|e| e.sender.as_ref().map(|s| s.key.as_str()) == Some("no-reset-agent-session"))
+        .expect("limit notice for no-reset-agent");
+    assert_eq!(
+        no_reset_event.text,
+        "It stopped. This account is at its usage limit."
+    );
+
+    // Wait for the two phone notice pushes; verify zero Question ("input") pushes!
+    let mut sent = Vec::new();
+    for _ in 0..50 {
+        sent.extend(watched.pushes.take());
+        if sent.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(sent.len(), 2, "got pushes: {sent:?}");
+    assert!(
+        sent.iter().all(|(_, kind, _)| kind == "message"),
+        "expected only notice ('message') pushes, got: {sent:?}"
+    );
+    for event in &noticed {
+        let answer =
+            state
+                .phone_hub
+                .notices
+                .store
+                .answer(&event.id, &phone, std::time::Instant::now());
+        assert_eq!(answer.limit_count, None);
+    }
+
+    // Pass 2: once recovery rules plain-agent out as NeverALimit, its normal
+    // Question ("input") alert goes through cleanly.
+    state.native_limits.decide(
+        &agent_plain,
+        "plain-agent-terminal",
+        "dialog-plain",
+        LimitDecisionV1::NeverALimit,
+        None,
+    );
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    assert_eq!(
+        watched.pushes.take(),
+        [alert(
+            "input",
+            "plain-agent",
+            "plain-agent-terminal:attention:dialog-plain"
+        )]
+    );
+}
+
+/// While account recovery is moving a Claude agent off its limit dialog to
+/// another account, neither a Question alert nor a LimitNotice is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_limit_notice() {
+    use dure_app::{
+        AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentRecoveryAttemptV1,
+    };
+
+    let mut watched = Watched::hosting().await;
+    let _phone = watched.phone("aa", PushPreference::All);
+    watched
+        .alerting()
+        .owner
+        .follow_rules(dure_phone_hub::alerts::AlertRules {
+            agent_messages: true,
+        });
+    watched.hosts.state.phone_hub.notices =
+        crate::phone_hub::notices::Notices::new(watched.home.path(), true);
+
+    let agent = watched.hosts.add("moving", "claude").await;
+    let mut working = state("moving-terminal", 0, None);
+    working["activity"] = "working".into();
+    watched.hosts.inspect("moving", "claude", &working);
+    watched.hosts.show("moving", working);
+    assert_eq!(watched.pass().await, []);
+
+    let dialog = claude_terminal_dialog("moving-terminal", "dialog-move");
+    watched.hosts.inspect("moving", "claude", &dialog);
+    watched.hosts.show("moving", dialog);
+
+    let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
+    let state = Arc::new(watched.hosts.state);
+    let (_, mut events) = state.phone_hub.notices.join().unwrap();
+    let clock = Arc::clone(&watched.clock);
+    let read_clock = move || clock.load(Ordering::SeqCst);
+    let mut pass = HostPass::default();
+    let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
+
+    state
+        .store
+        .record_agent_recovery_attempt(&AgentRecoveryAttemptV1::Native(
+            AgentNativeRecoveryRecordV1 {
+                schema_version: 1,
+                attempt_id: OperationIdV1::new("attempt-moving").unwrap(),
+                agent_id: agent.clone(),
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                native_failure: AgentNativeTurnFailureV1 {
+                    terminal_epoch: "moving-terminal".into(),
+                    attention_id: "dialog-move".into(),
+                    reason: AgentTurnFailureReasonV1::UsageLimit,
+                    observed_at_ms: now_ms,
+                    turn_completed_count: None,
+                    limit_resets_at_ms: None,
+                    source_credential_generation: None,
+                },
+                resume_at_ms: None,
+                continuation: AgentNativeRecoveryContinuationV1::NotStarted,
+                stopped: None,
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            },
+        ))
+        .await
+        .unwrap();
+
+    pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
+        .await
+        .unwrap();
+    watch.settled().await;
+    assert_eq!(watched.pushes.take(), []);
+    assert!(events.try_recv().is_err());
+}
