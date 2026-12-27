@@ -6,7 +6,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
     CopySid, GetLengthSid, GetTokenInformation, IsValidSid, PSECURITY_DESCRIPTOR, PSID,
@@ -171,6 +172,24 @@ impl Drop for PrivateSecurityDescriptor {
             LocalFree(self.0);
         }
     }
+}
+
+/// The account that `text`, as in `S-1-5-18`, names.
+pub(crate) fn sid_from_text(text: &str) -> Result<OwnedSid, WindowsSecurityError> {
+    let mut encoded = text.encode_utf16().collect::<Vec<_>>();
+    encoded.push(0);
+    let mut sid = null_mut();
+    // SAFETY: `encoded` is NUL-terminated and `sid` is writable.
+    if unsafe { ConvertStringSidToSidW(encoded.as_ptr(), &raw mut sid) } == 0 {
+        return Err(os_error("ConvertStringSidToSidW"));
+    }
+    let copied = copy_sid(sid, "ConvertStringSidToSidW");
+    // SAFETY: the conversion allocated `sid` with LocalAlloc, and it is not
+    // used after this.
+    unsafe {
+        LocalFree(sid);
+    }
+    copied
 }
 
 impl OwnedSid {

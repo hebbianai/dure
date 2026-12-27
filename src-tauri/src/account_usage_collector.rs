@@ -2,8 +2,9 @@
 //! (`dure_provider_profile::usage_check::collector`) over the app's
 //! providers, keeping its readings in the app home. Codex is read through
 //! App Server (`codex_usage_reader`), Claude through the account usage
-//! request Claude Code's `/usage` view makes (`claude_usage_reader`), and
-//! Antigravity through `agy usage` (`antigravity_usage_reader`).
+//! request Claude Code's `/usage` view makes (`claude_usage_reader`),
+//! Antigravity through `agy usage` (`antigravity_usage_reader`), and Grok
+//! Build through `grok usage` (`usage_check::grok_reader`).
 //!
 //! A backend that checks its own Dure home's accounts of a provider says so
 //! with `account_usage.collect.<provider>.v1`. While the backend the app
@@ -22,6 +23,7 @@ use dure_provider_profile::usage_check::collector::{
     collect_capability, now_millis, now_secs, validate_accounts, AccountUsageProfileInput,
     AccountUsageReader, ProviderAccounts, ScheduleSignals, UsageHome,
 };
+use dure_provider_profile::usage_check::grok_reader;
 
 use crate::antigravity_usage_reader::AntigravityUsage;
 use crate::claude_usage_reader::ClaudeUsage;
@@ -29,6 +31,7 @@ use crate::codex_usage_reader::CodexUsage;
 use crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle;
 use crate::dure_backend_transport::{BackendProfile, ProfileTransport};
 use crate::usage::{UsageRefreshOutcome, UsageReport};
+use crate::usage_launch::DesktopLaunch;
 use crate::usage_recent_runtime::UsageRefreshProvider;
 
 /// What a backend that checks a provider's accounts says when it can be
@@ -39,6 +42,9 @@ pub(crate) const REFRESH_OPERATION: &str = "account_usage.refresh";
 /// How long a refresh waits for that backend's answer, which comes within
 /// the 60 s it waits for its own check.
 pub(crate) const REFRESH_WITHIN: Duration = Duration::from_secs(70);
+
+/// Grok Build's usage reader as the desktop runs it.
+type GrokUsage = grok_reader::GrokUsage<DesktopLaunch>;
 
 /// The app home, where the check keeps its readings, which its owner keeps
 /// private.
@@ -64,6 +70,7 @@ struct CollectorShared {
     codex: ProviderAccounts<CodexUsage>,
     claude: ProviderAccounts<ClaudeUsage>,
     antigravity: ProviderAccounts<AntigravityUsage>,
+    grok: ProviderAccounts<GrokUsage>,
     /// Whose accounts the catalog lists: the person's home, read the same
     /// way the checks read it.
     home: Arc<dyn UsageHome>,
@@ -82,6 +89,7 @@ impl CollectorShared {
             codex: ProviderAccounts::new(Arc::clone(&home)),
             claude: ProviderAccounts::new(Arc::clone(&home)),
             antigravity: ProviderAccounts::new(Arc::clone(&home)),
+            grok: ProviderAccounts::new(Arc::clone(&home)),
             home,
             backend_refreshes: AtomicBool::new(false),
             sides_known: AtomicBool::new(true),
@@ -89,11 +97,12 @@ impl CollectorShared {
         }
     }
 
-    fn signals(&self) -> [&ScheduleSignals; 3] {
+    fn signals(&self) -> [&ScheduleSignals; 4] {
         [
             self.codex.signals(),
             self.claude.signals(),
             self.antigravity.signals(),
+            self.grok.signals(),
         ]
     }
 }
@@ -141,6 +150,7 @@ impl AccountUsageCollector {
         self.shared.codex.check_here(false);
         self.shared.claude.check_here(false);
         self.shared.antigravity.check_here(false);
+        self.shared.grok.check_here(false);
         let collector = self.clone();
         async move {
             backend
@@ -169,6 +179,7 @@ impl AccountUsageCollector {
         shared
             .antigravity
             .check_here(checks_beside::<AntigravityUsage>(local));
+        shared.grok.check_here(checks_beside::<GrokUsage>(local));
         shared.sides_known.store(true, Ordering::Release);
     }
 
@@ -193,6 +204,7 @@ impl AccountUsageCollector {
             UsageRefreshProvider::Antigravity => {
                 self.refresh_of(&self.shared.antigravity, ask).await
             }
+            UsageRefreshProvider::Grok => self.refresh_of(&self.shared.grok, ask).await,
         }
     }
 
@@ -247,6 +259,7 @@ impl AccountUsageCollector {
             UsageRefreshProvider::Codex => self.shared.codex.behind(now),
             UsageRefreshProvider::Claude => self.shared.claude.behind(now),
             UsageRefreshProvider::Antigravity => self.shared.antigravity.behind(now),
+            UsageRefreshProvider::Grok => self.shared.grok.behind(now),
         }
     }
 
@@ -256,13 +269,14 @@ impl AccountUsageCollector {
     /// runtime.
     pub(crate) async fn attach_logins(&self, reports: &mut [&mut UsageReport]) {
         let shared = Arc::clone(&self.shared);
-        let (claude_logins, codex_logins, antigravity_logins) =
+        let (claude_logins, codex_logins, antigravity_logins, grok_logins) =
             tokio::task::spawn_blocking(move || {
                 let observed_at_ms = now_millis();
                 (
                     shared.claude.login_usage(observed_at_ms),
                     shared.codex.login_usage(observed_at_ms),
                     shared.antigravity.login_usage(observed_at_ms),
+                    shared.grok.login_usage(observed_at_ms),
                 )
             })
             .await
@@ -271,6 +285,7 @@ impl AccountUsageCollector {
             report.claude_logins = claude_logins.clone();
             report.codex_logins = codex_logins.clone();
             report.antigravity_logins = antigravity_logins.clone();
+            report.grok_logins = grok_logins.clone();
         }
     }
 
@@ -285,6 +300,7 @@ impl AccountUsageCollector {
             CodexUsage::PROVIDER,
             ClaudeUsage::PROVIDER,
             AntigravityUsage::PROVIDER,
+            GrokUsage::PROVIDER,
         ];
         if profiles
             .iter()
@@ -302,10 +318,12 @@ impl AccountUsageCollector {
         let claude = validate_accounts::<ClaudeUsage>(&home, &of(ClaudeUsage::PROVIDER))?;
         let antigravity =
             validate_accounts::<AntigravityUsage>(&home, &of(AntigravityUsage::PROVIDER))?;
+        let grok = validate_accounts::<GrokUsage>(&home, &of(GrokUsage::PROVIDER))?;
         let (codex_changed, codex_persisted) = self.shared.codex.sync(codex);
         let (claude_changed, claude_persisted) = self.shared.claude.sync(claude);
         let (antigravity_changed, antigravity_persisted) =
             self.shared.antigravity.sync(antigravity);
+        let (grok_changed, grok_persisted) = self.shared.grok.sync(grok);
         // A schedule that just started goes from this catalog and the file's
         // readings anyway.
         if !self.start() {
@@ -318,10 +336,14 @@ impl AccountUsageCollector {
             if antigravity_changed {
                 self.shared.antigravity.wake();
             }
+            if grok_changed {
+                self.shared.grok.wake();
+            }
         }
         codex_persisted
             .and(claude_persisted)
             .and(antigravity_persisted)
+            .and(grok_persisted)
     }
 
     fn start(&self) -> bool {
@@ -339,6 +361,8 @@ impl AccountUsageCollector {
         tauri::async_runtime::spawn(async move { shared.claude.run(&shared.signals()).await });
         let shared = self.shared.clone();
         tauri::async_runtime::spawn(async move { shared.antigravity.run(&shared.signals()).await });
+        let shared = self.shared.clone();
+        tauri::async_runtime::spawn(async move { shared.grok.run(&shared.signals()).await });
         true
     }
 }
@@ -369,7 +393,7 @@ mod tests {
     use dure_provider_profile::usage_check::collector::{credential_key, UsageAccount};
     use dure_provider_profile::usage_check::{
         AntigravityUsageBucket, AntigravityUsageReading, ClaudeExtraUsage, ClaudeUsageReading,
-        ClaudeUsageWindow, ClaudeUsageWindowKind, CodexUsageReading,
+        ClaudeUsageWindow, ClaudeUsageWindowKind, CodexUsageReading, GrokUsageReading,
     };
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
@@ -664,6 +688,54 @@ mod tests {
         }
     }
 
+    /// The person's own Grok Build login carries its plan's use, and none
+    /// before a check read it.
+    #[tokio::test]
+    async fn the_grok_login_carries_its_plan_once_it_was_read() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let now = now_secs();
+        let account = UsageAccount {
+            credential_id: None,
+            directory: Some(root.path().join("person/.grok")),
+        };
+        let catalog = BTreeMap::from([(credential_key(None), account.clone())]);
+        collector.shared.grok.sync(catalog).1.unwrap();
+        let served = |collector: AccountUsageCollector| async move {
+            let mut report = UsageReport::default();
+            collector.attach_logins(&mut [&mut report]).await;
+            serde_json::to_value(&report).unwrap()["grokLogins"][0].clone()
+        };
+        collector
+            .shared
+            .grok
+            .record_result(&account, now - 90, Err("grok_usage_timeout"));
+        let unread = served(collector.clone()).await;
+        assert_eq!(unread["usage"]["capturedAtMs"], Value::Null);
+        assert_eq!(unread["usage"]["weekly"], Value::Null);
+
+        collector.shared.grok.record_result(
+            &account,
+            now - 60,
+            Ok(GrokUsageReading {
+                period: Some("weekly".into()),
+                used_percent: Some(27.5),
+                resets_at: Some(now + 86_400),
+                ..GrokUsageReading::default()
+            }),
+        );
+        let read = served(collector).await;
+        assert_eq!(read["credentialId"], Value::Null);
+        assert_eq!(
+            read["usage"]["weekly"],
+            json!({
+                "usedPercent": 27.5,
+                "resetsAtMs": (now + 86_400) * 1000,
+                "capturedAtMs": (now - 60) * 1000,
+            })
+        );
+    }
+
     /// A manual Claude refresh checks the Claude accounts, not Codex's.
     #[tokio::test]
     async fn a_manual_refresh_checks_only_the_provider_asked_for() {
@@ -888,11 +960,12 @@ mod tests {
     const COLLECTS_CLAUDE: &str = "account_usage.collect.claude.v1";
 
     /// Whether the app checks each provider's accounts beside `local`.
-    fn checked_beside(local: Option<&BackendProfile>) -> [bool; 3] {
+    fn checked_beside(local: Option<&BackendProfile>) -> [bool; 4] {
         [
             checks_beside::<CodexUsage>(local),
             checks_beside::<ClaudeUsage>(local),
             checks_beside::<AntigravityUsage>(local),
+            checks_beside::<GrokUsage>(local),
         ]
     }
 
@@ -912,30 +985,31 @@ mod tests {
             collect_capability::<AntigravityUsage>(),
             "account_usage.collect.antigravity.v1"
         );
-        assert_eq!(checked_beside(None), [true; 3]);
-        assert_eq!(checked_beside(Some(&local_backend(&[OLDER]))), [true; 3]);
+        assert_eq!(checked_beside(None), [true; 4]);
+        assert_eq!(checked_beside(Some(&local_backend(&[OLDER]))), [true; 4]);
         assert_eq!(
             checked_beside(Some(&local_backend(&[COLLECTS_CLAUDE, OLDER]))),
-            [true, false, true]
+            [true, false, true, true]
         );
         assert_eq!(
             checked_beside(Some(&local_backend(&["account_usage.collect.v1", OLDER]))),
-            [true; 3]
+            [true; 4]
         );
         let mut remote = dure_backend_client::test_support::remote_profile("build", true);
         remote["expected"]["capabilities"] = serde_json::json!([COLLECTS_CLAUDE, OLDER]);
         assert_eq!(
             checked_beside(Some(&serde_json::from_value(remote).unwrap())),
-            [true; 3]
+            [true; 4]
         );
     }
 
     /// Whether each provider's accounts are checked here.
-    fn checks_here(collector: &AccountUsageCollector) -> [bool; 3] {
+    fn checks_here(collector: &AccountUsageCollector) -> [bool; 4] {
         [
             collector.shared.codex.checks_here(),
             collector.shared.claude.checks_here(),
             collector.shared.antigravity.checks_here(),
+            collector.shared.grok.checks_here(),
         ]
     }
 
@@ -974,19 +1048,20 @@ mod tests {
         let collector = collector_in(root.path());
         let backend = ManagedBackendCoordinatorHandle::starting_for_test();
         let following = collector.follow(backend.clone());
-        assert_eq!(checks_here(&collector), [false; 3]);
+        assert_eq!(checks_here(&collector), [false; 4]);
         tokio::pin!(following);
         follow_a_moment(&mut following).await;
-        assert_eq!(checks_here(&collector), [false; 3]);
+        assert_eq!(checks_here(&collector), [false; 4]);
         for provider in [
             UsageRefreshProvider::Codex,
             UsageRefreshProvider::Claude,
             UsageRefreshProvider::Antigravity,
+            UsageRefreshProvider::Grok,
         ] {
             assert_eq!(collector.refresh(provider, not_asked).await, None);
         }
         backend.start_attempt_failed_for_test();
-        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
+        follow_until(&mut following, || checks_here(&collector) == [true; 4]).await;
         assert_eq!(
             collector
                 .refresh(UsageRefreshProvider::Claude, not_asked)
@@ -1010,15 +1085,15 @@ mod tests {
             ManagedBackendCoordinatorHandle::ready_for_test(older.clone());
         let following = collector.follow(backend.clone());
         tokio::pin!(following);
-        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
+        follow_until(&mut following, || checks_here(&collector) == [true; 4]).await;
 
         let ticket = backend.begin_recovery(&older).unwrap();
         assert_eq!(requests.recv().await.unwrap().ticket, ticket);
         follow_a_moment(&mut following).await;
-        assert_eq!(checks_here(&collector), [true; 3]);
+        assert_eq!(checks_here(&collector), [true; 4]);
         backend.complete_for_test(&ticket, checking.clone());
         follow_until(&mut following, || {
-            checks_here(&collector) == [true, false, true]
+            checks_here(&collector) == [true, false, true, true]
         })
         .await;
 
@@ -1026,8 +1101,8 @@ mod tests {
         let ticket = backend.begin_recovery(&checking).unwrap();
         assert_eq!(requests.recv().await.unwrap().ticket, ticket);
         follow_a_moment(&mut following).await;
-        assert_eq!(checks_here(&collector), [true, false, true]);
+        assert_eq!(checks_here(&collector), [true, false, true, true]);
         backend.complete_for_test(&ticket, older);
-        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
+        follow_until(&mut following, || checks_here(&collector) == [true; 4]).await;
     }
 }

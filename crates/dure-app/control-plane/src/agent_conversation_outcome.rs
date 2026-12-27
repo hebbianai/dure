@@ -8,13 +8,13 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentPendingRequestKindV1,
-    AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1,
-    AgentTimelineCursorV1, AgentTimelineItemBodyV1, AgentTimelineItemIdV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
-    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
-    AgentTimelineRowV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentCloudChangesWaitingV1, AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeTransitionStateV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
+    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -169,8 +169,8 @@ pub(crate) struct CompletedTurn {
     pub(crate) item_id: AgentTimelineItemIdV1,
     /// The turn's last assistant message, when the tail holds it.
     pub(crate) final_response: Option<String>,
-    /// Where the changes of a cloud agent's turn are.
-    pub(crate) cloud_result: Option<AgentCloudResultV1>,
+    /// Where the changes of a cloud agent's turn are, as its parent hears it.
+    pub(crate) cloud_result: Option<String>,
 }
 
 /// One reading of a chat conversation: its activity and the facts that name
@@ -495,7 +495,12 @@ fn completed_turn(page: &AgentTimelinePageV1) -> Option<CompletedTurn> {
     Some(CompletedTurn {
         item_id: completed.item.item_id.clone(),
         final_response,
-        cloud_result: turn().find_map(|row| AgentCloudResultV1::read(&row.item.body)),
+        cloud_result: turn().find_map(|row| {
+            let body = &row.item.body;
+            AgentCloudResultV1::read(body)
+                .map(|result| result.summary())
+                .or_else(|| Some(AgentCloudChangesWaitingV1::read(body)?.summary()))
+        }),
     })
 }
 

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
-use dure_team::conversation::{ConversationKind, Delivery, DeliveryState};
+use dure_team::conversation::{ConversationKind, Delivery, DeliveryState, MAX_BODY_BYTES};
 use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
@@ -25,16 +25,25 @@ tokio::task_local! {
     pub(crate) static LIMIT_PASSED_AFTER_STORING: std::time::Duration;
 }
 
+/// How long an answer waits to learn its question's project.
+const PROJECT_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How the person's words are answered, as the agent that received them or
 /// is reminded of them is told. Being kept is not being notified: an agent
 /// that takes one for the other reports it wrongly, or sends it again.
 ///
 /// It names each form this backend keeps, so an agent need not find them in the
-/// guide (#4479). The first page of `cli/skills/dure/SKILL.md` says the same.
+/// guide (#4479). The block a response ends with is read by
+/// [`super::answer_block`]. The first page of `cli/skills/dure/SKILL.md` says
+/// the same.
 pub(super) fn how_to_answer(auto_reply: bool) -> String {
-    let (delivery, instead) = if auto_reply {
+    let (delivery, choice, instead) = if auto_reply {
         (
             "Your final response returns to this conversation automatically, as text.",
+            "end your response with a fenced code block marked `dure` that holds `question: \
+             <question>` and 2 to 6 lines `- <choice>`, not a numbered list. One that asks leave \
+             to spend, delete, publish, give access or sign in: `dure notify --permission --option \
+             A --option B -- <question>`.",
             " Once a message by `dure notify` without `--progress` is kept, your final response is \
              not sent: put your whole answer in that message.",
         )
@@ -43,18 +52,19 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
         (
             "Your terminal response is not sent to this conversation automatically. To answer the \
              user, run `dure notify -- <text>`.",
+            "`dure notify --option A --option B -- <question>`, not a numbered list; add \
+             `--permission` only when it asks leave to spend, delete, publish, give access or sign \
+             in.",
             "",
         )
     };
     format!(
-        "{delivery} Use the form that fits. A choice for the person: `dure notify --option A \
-         --option B -- <question>`, not a numbered list; add `--permission` only when it asks \
-         leave to spend, delete, publish, give access or sign in. A picture, page or document: \
-         `dure notify --file PATH -- <text>`. More than a minute of work: first `dure notify \
-         --progress -- <one line>`. Several things compared: a table. Give a command the person \
-         should run in a fenced code block of its own: the exact text to paste, without `$`. Say \
-         why first.{instead} A kept message can be read even when nobody was notified: never send \
-         it again."
+        "{delivery} Use the form that fits. A choice for the person: {choice} A picture, page or \
+         document: `dure notify --file PATH -- <text>`. More than a minute of work: first `dure \
+         notify --progress -- <one line>`. Several things compared: a table. Give a command the \
+         person should run in a fenced code block of its own: the exact text to paste, without \
+         `$`. Say why first.{instead} A kept message can be read even when nobody was notified: \
+         never send it again."
     )
 }
 
@@ -599,17 +609,42 @@ pub(crate) async fn conclude(
         return Ok(TurnAnswer::NoText);
     };
     let client_id = client_id(agent.as_str(), &turn.key, received);
-    let (text, _) = cut(text, dure_team::conversation::MAX_BODY_BYTES);
-    let posted = opened
+    let claim = CallerAgentClaimV1 {
+        agent_id: Some(agent.clone()),
+        session: None,
+    };
+    let whole = cut(text, MAX_BODY_BYTES).0.to_owned();
+    let mut said = (whole.clone(), None);
+    if let Some(asking) = super::answer_block::read(text) {
+        let mut question = asking.question.clone();
+        // As for `dure notify`, only this backend names the project.
+        if let Some(sender) = super::notices::resolve(state, &claim).await {
+            // A disk that does not answer holds no answer back.
+            let project = super::notices::project_of(state, &sender);
+            let project = tokio::time::timeout(PROJECT_WITHIN, project).await;
+            question.project = project.ok().flatten();
+        }
+        said = (asking.body(MAX_BODY_BYTES), Some(question));
+    }
+    let received_at = (conversation.clone(), received);
+    let mut posted = opened
         .answer_turn(
             home,
-            agent_ref,
-            (conversation.clone(), received),
-            text.to_owned(),
-            client_id,
+            agent_ref.clone(),
+            received_at.clone(),
+            said.clone(),
+            client_id.clone(),
             next,
         )
         .await?;
+    // A question the host does not take, such as one with a single choice,
+    // is no reason to lose the answer: it goes as it was written.
+    if said.1.is_some() && !matches!(posted, Decided::Done(_)) {
+        said = (whole, None);
+        posted = opened
+            .answer_turn(home, agent_ref, received_at, said.clone(), client_id, next)
+            .await?;
+    }
     let seq = match posted {
         Decided::Done(Some(seq)) => seq,
         Decided::Done(None) => return Ok(TurnAnswer::Skipped),
@@ -632,15 +667,11 @@ pub(crate) async fn conclude(
     if received == 1 && opened.order_report(state, home, &conversation, seq).await {
         return Ok(TurnAnswer::Posted);
     }
-    let claim = CallerAgentClaimV1 {
-        agent_id: Some(agent.clone()),
-        session: None,
-    };
     if let Some(sender) = super::notices::resolve(state, &claim).await {
         super::notices::alert_kept(
             state,
             &sender,
-            text,
+            &said.0,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,

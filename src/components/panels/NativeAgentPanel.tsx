@@ -83,6 +83,7 @@ import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
 import { useHoldLaunchPicks } from "@/components/panels/useHoldLaunchPicks";
 import { useTerminalLaunchSelectionOwner } from "@/components/agents/useTerminalLaunchSelectionOwner";
 import { useAgentSessionLaunchSelectionPublication } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { usePaneRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import { AgentPluginClaimStatus } from "@/components/plugins/AgentPluginClaimStatus";
 import { DelegateTaskControl } from "@/components/agents/DelegateTaskControl";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
@@ -218,6 +219,7 @@ export function NativeAgentPanel({
     busy: runtimeTransitioning,
   });
   useAgentSessionLaunchSelectionPublication(paneId, launchControls);
+  const rehost = usePaneRehost(agent, paneId);
   const recoveryRequest = useManagedRecoveryRequest(paneId, binding);
   const [conversationFailure, setConversationFailure] =
     useRuntimeOwnedValue<string>(runtimeOwnerKey);
@@ -620,7 +622,7 @@ export function NativeAgentPanel({
               agent={agent}
               disabled={responseViewDisabled}
               shown={paneVisible}
-              paneId={paneId}
+              rehost={rehost}
               launchSelection={launchControls}
               setView={viewPort.setView}
             >
