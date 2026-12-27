@@ -39,9 +39,15 @@ async fn seed_old_fallback(
         .await
         .unwrap();
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    crate::agent_queued_steer::requeue_refused_on(&mut tx, &interaction_binding(), &prepared, 202)
-        .await
-        .unwrap();
+    crate::agent_queued_steer::requeue_refused_on(
+        &mut tx,
+        false,
+        &interaction_binding(),
+        &prepared,
+        202,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     input
 }
@@ -326,6 +332,7 @@ async fn an_unconfirmed_drain_and_its_old_fallback_never_replay_after_restart() 
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
                 &mut tx,
+                false,
                 &interaction_binding(),
                 &prepared,
                 202,

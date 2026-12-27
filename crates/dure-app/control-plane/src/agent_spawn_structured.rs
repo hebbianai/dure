@@ -55,7 +55,7 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
     fn start_turn(&self, request: StructuredAgentPromptRequest) -> StructuredPromptFuture<'_> {
         Box::pin(async move {
             self.conversations
-                .submit_turn(
+                .start_turn_intent(
                     &AgentStartTurnIntentV1 {
                         schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
                         interaction_session_id: request.binding.interaction_session_id,
@@ -66,14 +66,13 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
                         requested_at_ms: request.requested_at_ms,
                     },
                     None,
-                    crate::agent_conversation::StartWait::Journal,
                 )
                 .await
                 .map_err(|error| match error {
                     crate::agent_conversation_api::AgentConversationApiErrorV1::ProviderFailed(
                         error,
                     ) if error.code.starts_with("cloud_")
-                        || error.code == "agent_conversation_turn_unconfirmed" =>
+                        || error.code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
                     {
                         failure_with_detail(error.code, Some(error.detail))
                     }

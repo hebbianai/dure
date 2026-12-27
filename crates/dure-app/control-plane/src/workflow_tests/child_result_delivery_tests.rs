@@ -1,3 +1,4 @@
+mod late_inputs;
 mod login_wait;
 mod stops;
 

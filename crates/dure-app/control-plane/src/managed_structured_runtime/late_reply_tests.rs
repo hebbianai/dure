@@ -372,7 +372,7 @@ async fn a_break_and_backend_shutdown_release_waiters_but_only_a_break_stops_the
 }
 
 #[tokio::test]
-async fn the_spawn_journal_gets_the_original_first_prompt_reply() {
+async fn the_spawn_caller_returns_uncertain_and_the_chat_gets_the_original_reply() {
     use crate::agent_spawn_apply::{StructuredAgentPromptRequest, StructuredAgentSessionLauncher};
     for kind in [Codex, Pi] {
         let chat = Chat::attached(kind).await;
@@ -393,8 +393,77 @@ async fn the_spawn_journal_gets_the_original_first_prompt_reply() {
             .await
             .unwrap();
         pass(31).await;
-        chat.f.held.send_replace(None);
-        assert_eq!(task.await.unwrap().unwrap().state, State::Accepted);
+        let receipt = timeout(Duration::from_secs(2), task)
+            .await
+            .expect("the spawn must release the agent lock")
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.state, State::Uncertain);
+        chat.answer(State::Accepted).await;
         assert_eq!(chat.f.asked(chat.start), 1);
     }
+}
+
+#[tokio::test]
+async fn a_written_codex_start_lost_with_its_socket_is_unconfirmed() {
+    let chat = Chat::attached(Codex).await;
+    let task = chat.waiting(chat.start).await;
+    chat.f.refused.send_replace(Some("disconnect"));
+    chat.f.held.send_replace(None);
+    assert!(task.await.unwrap().is_err());
+    let effect = chat
+        .f
+        .manager
+        .store
+        .agent_input_effect(
+            &chat.intent.interaction_session_id,
+            &chat.intent.client_message_id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()),
+        "{effect:?}"
+    );
+    chat.stopped().await;
+}
+
+#[tokio::test]
+async fn a_silent_idle_pi_releases_the_queue_for_a_replacement() {
+    let chat = Chat::attached(Pi).await;
+    for number in ["first", "second"] {
+        let intent = conformance_support::turn_intent(&chat.f.binding, number, number);
+        chat.api
+            .queue_input(&intent, dure_app::AgentQueuedInputRouteV1::Sent, None)
+            .await
+            .unwrap();
+    }
+    let before = chat.f.asked("get_state");
+    chat.f.held.send_replace(Some("get_state"));
+    let drain = chat.api.clone();
+    let binding = chat.f.binding.clone();
+    let task = tokio::spawn(async move { drain.start_queued_turn(&binding).await });
+    timeout(PROCESS_WAIT, async {
+        while chat.f.asked("get_state") == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    pass(31).await;
+    let _ = task.await.unwrap();
+    assert!(
+        !chat.connected().await,
+        "an idle provider that cannot admit a prompt must be replaced"
+    );
+    assert_eq!(chat.f.asked("prompt"), 0);
+    assert_eq!(chat.f.queued().await, 2);
+    timeout(PROCESS_WAIT, async {
+        while !chat.f.stopped() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
 }

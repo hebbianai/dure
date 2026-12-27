@@ -89,6 +89,7 @@ async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
             let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
             crate::agent_queued_steer::requeue_refused_on(
                 &mut tx,
+                false,
                 &interaction_binding(),
                 &prepared,
                 at,

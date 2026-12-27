@@ -263,23 +263,25 @@ async fn copy_origin_on(
 /// cannot leave input dispatched but with nowhere to retry it.
 pub(crate) async fn requeue_refused_on(
     connection: &mut SqliteConnection,
+    background: bool,
     binding: &AgentInteractionBindingV1,
     effect: &AgentTurnEffectReceiptV1,
     at_ms: i64,
 ) -> Result<(), DomainStoreErrorV1> {
     let intent = &effect.intent;
-    let Some(queued) = receipt_on(
+    let queued = receipt_on(
         connection,
         &intent.interaction_session_id,
         &intent.client_message_id,
     )
-    .await?
-    else {
-        return Ok(());
+    .await?;
+    let requested_at_ms = match queued {
+        Some(first) if first.state == AgentQueuedTurnStateV1::Dispatched => {
+            first.intent.requested_at_ms
+        }
+        None if background => intent.requested_at_ms,
+        _ => return Ok(()),
     };
-    if queued.state != AgentQueuedTurnStateV1::Dispatched {
-        return Ok(());
-    }
     // A caller may choose the same turn ID as the active turn. Its start
     // row, rather than an ID comparison, says whether this was a new turn.
     let started: bool = sqlx::query_scalar(
@@ -298,7 +300,7 @@ pub(crate) async fn requeue_refused_on(
     }
     // It has waited since it was first queued.
     let queued = AgentStartTurnIntentV1 {
-        requested_at_ms: queued.intent.requested_at_ms,
+        requested_at_ms,
         ..requeued(intent)?
     };
     if receipt_on(

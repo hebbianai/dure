@@ -1461,30 +1461,33 @@ async fn execute_prepared_stage(
                     )
                     .await
                 }
-                Ok(_) => {
+                result => {
+                    let (code, detail) = match result {
+                        Ok(effect)
+                            if matches!(
+                                effect.state,
+                                AgentTurnEffectStateV1::Uncertain
+                                    | AgentTurnEffectStateV1::Prepared
+                            ) || dure_app::agent_input_is_unconfirmed(
+                                effect.provider_receipt.as_ref(),
+                            ) =>
+                        {
+                            (dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(), None)
+                        }
+                        Ok(_) => ("agent_spawn_structured_prompt_failed".into(), None),
+                        Err(failure) => (failure.code, failure.detail),
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::StructuredPromptDelivery,
                             attempt,
-                            error_code: "agent_spawn_structured_prompt_failed".into(),
-                            error_detail: None,
-                            may_have_written: None,
-                        },
-                    )
-                    .await
-                }
-                Err(failure) => {
-                    append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::StructuredPromptDelivery,
-                            attempt,
-                            error_code: failure.code,
-                            error_detail: failure.detail,
-                            may_have_written: None,
+                            may_have_written: (code
+                                == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                                .then_some(true),
+                            error_code: code,
+                            error_detail: detail,
                         },
                     )
                     .await

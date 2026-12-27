@@ -53,7 +53,6 @@ struct PiTimelineBridge<S> {
     journal: ProviderTimelineJournal<S>,
     projection: Mutex<Projection>,
     replies: crate::agent_conversation::TurnReplies,
-    refresh: tokio::sync::Notify,
     established: AtomicBool,
     connected: AtomicBool,
     accepting: AtomicBool,
@@ -142,7 +141,6 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
         journal,
         projection: Mutex::new(projection),
         replies: Default::default(),
-        refresh: Default::default(),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
@@ -381,7 +379,7 @@ impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
                         Some(event) if event.method != "pi/changed" => continue,
                         _ => (),
                     },
-                    () = bridge.refresh.notified() => (),
+                    () = bridge.replies.refresh.notified() => (),
                 }
                 // A change may be the last one. Retry its reads even if no
                 // more events come, releasing the projection between tries.
@@ -440,15 +438,34 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for PiTimelineBr
     }
 }
 
-impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
-    fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
-        Some((&self.replies, self.client.rpc.request_timeout()))
+impl<S: AgentTimelineStore + 'static> PiTimelineBridge<S> {
+    async fn before_prompt(
+        &self,
+        projection: &mut Projection,
+        id: Option<&AgentClientMessageIdV1>,
+    ) -> Result<Option<String>, Error> {
+        let read = async {
+            let history = self.sync(projection).await?;
+            if let Some(entry) = id.and_then(|id| history.accepted.get(id)) {
+                return Ok(Some(entry.clone()));
+            }
+            if self.client.state().await?.busy() {
+                return Err(Error::new("turn_busy", "Pi already has an active turn"));
+            }
+            Ok(None)
+        };
+        read.await.inspect_err(|e| {
+            if e.code == "request_timeout" {
+                self.client.rpc.disconnect();
+            }
+        })
     }
 
-    fn start_turn<'a>(
+    fn prompt<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
+        queued: bool,
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
@@ -456,8 +473,11 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
             if !self.accepting.load(Ordering::SeqCst) {
                 return Err(Error::new("runtime_draining", "Pi is switching runtimes"));
             }
-            let history = self.sync(&mut projection).await?;
-            if let Some(id) = history.accepted.get(&intent.client_message_id) {
+            if !queued
+                && let Some(id) = self
+                    .before_prompt(&mut projection, Some(&intent.client_message_id))
+                    .await?
+            {
                 return Ok(json!({"entryId":id}));
             }
             let leaf = projection
@@ -468,7 +488,6 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .active
                 .as_ref()
                 .is_some_and(|turn| turn.client_message_id != intent.client_message_id)
-                || self.client.state().await?.busy()
             {
                 return Err(Error::new("turn_busy", "Pi already has an active turn"));
             }
@@ -528,8 +547,54 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                     projection.active = None;
                 }
             }
-            result.map_err(|lost| store_error(lost.error))
+            result.map_err(|lost| {
+                if lost.unanswered {
+                    Error::new(AGENT_INPUT_UNCONFIRMED_ERROR_CODE, lost.error.detail)
+                } else {
+                    store_error(lost.error)
+                }
+            })
         })
+    }
+}
+
+impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge<S> {
+    fn turn_replies(&self) -> Option<(&crate::agent_conversation::TurnReplies, Duration)> {
+        Some((&self.replies, self.client.rpc.request_timeout()))
+    }
+
+    fn queue_ready<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            self.exact_binding(binding)?;
+            let mut projection = self.projection.lock().await;
+            if self.replies.starting()
+                || projection.active.is_some()
+                || !self.accepting.load(Ordering::SeqCst)
+            {
+                return Ok(false);
+            }
+            self.before_prompt(&mut projection, None).await?;
+            Ok(projection.active.is_none())
+        })
+    }
+
+    fn start_queued<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.prompt(binding, intent, true)
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        binding: &'a AgentInteractionBindingV1,
+        intent: &'a AgentStartTurnIntentV1,
+    ) -> AgentProviderCommandFuture<'a> {
+        self.prompt(binding, intent, false)
     }
 
     fn answer_pending<'a>(
@@ -556,7 +621,7 @@ impl<S: AgentTimelineStore + 'static> AgentProviderCommands for PiTimelineBridge
                 .await
                 .map_err(|error| {
                     if error.code == "request_timeout" {
-                        self.refresh.notify_one();
+                        self.replies.refresh.notify_one();
                         Error::new("answer_unconfirmed", error.to_string())
                     } else {
                         store_error(error)

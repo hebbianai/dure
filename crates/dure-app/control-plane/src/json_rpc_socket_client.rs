@@ -530,10 +530,16 @@ impl JsonRpcSocketClient {
         if code != "request_timeout" {
             return false;
         }
+        // Three consecutive missed 30 s reads allow a busy provider the
+        // same latitude as a running attach, then let the manager replace it.
+        if *delay >= Duration::from_secs(4) {
+            self.disconnect();
+            return false;
+        }
         tokio::select! {
             _ = self.ended() => false,
             () = tokio::time::sleep(*delay) => {
-                *delay = (*delay * 2).min(REQUEST_TIMEOUT);
+                *delay *= 2;
                 self.is_connected()
             }
         }

@@ -61,6 +61,12 @@ where
                         .lock()
                         .await
                         .take_if(|turn| turn.client_message_id == intent.client_message_id);
+                    if lost.unanswered {
+                        return Err(AgentProviderCommandErrorV1::new(
+                            dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
+                            lost.error.detail,
+                        ));
+                    }
                     Err(provider_client_error(lost.error))
                 }
             }
@@ -90,24 +96,31 @@ where
             let provider_turn_id = active.provider_turn_id.ok_or_else(|| {
                 AgentProviderCommandErrorV1::new("turn_not_ready", "Codex turn has no provider id")
             })?;
-            self.client
-                .request_once(
-                    "turn/steer",
-                    json!({
-                        "threadId": self.thread_id,
-                        "expectedTurnId": provider_turn_id,
-                        "clientUserMessageId": intent.client_message_id,
-                        "input": [{ "type": "text", "text": intent.input, "text_elements": [] }],
-                    }),
-                )
-                .await
-                .map_err(|lost| {
-                    if lost.unanswered {
-                        crate::agent_conversation::steer_unanswered("Codex")
-                    } else {
-                        provider_client_error(lost.error)
-                    }
-                })
+            let mut interrupted = self.interrupted.subscribe();
+            let reply = self.client.request_once(
+                "turn/steer",
+                json!({
+                    "threadId": self.thread_id,
+                    "expectedTurnId": provider_turn_id,
+                    "clientUserMessageId": intent.client_message_id,
+                    "input": [{ "type": "text", "text": intent.input, "text_elements": [] }],
+                }),
+            );
+            // Prefer an answer already received, even if Stop also finished.
+            tokio::select! {
+                biased;
+                reply = reply => reply,
+                _ = interrupted.wait_for(|id| id.as_ref() == Some(&provider_turn_id)) => {
+                    return Err(crate::agent_conversation::steer_unanswered("Codex"));
+                }
+            }
+            .map_err(|lost| {
+                if lost.unanswered {
+                    crate::agent_conversation::steer_unanswered("Codex")
+                } else {
+                    provider_client_error(lost.error)
+                }
+            })
         })
     }
 
@@ -225,7 +238,10 @@ where
                     self.client.request_timeout(),
                 )
                 .await
-                .map(|reply| reply.result)
+                .map(|reply| {
+                    self.interrupted.send_replace(Some(provider_turn_id));
+                    reply.result
+                })
                 .map_err(provider_client_error)
         })
     }

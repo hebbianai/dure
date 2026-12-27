@@ -857,13 +857,22 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a dure_app::AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
+        Box::pin(agent_timeline::complete_turn_effect(
+            &self.pool, completion, None, true,
+        ))
+    }
+
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a dure_app::AgentCompleteTurnEffectV1,
         deferred: Option<dure_app::AgentTurnAdmission>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::complete_turn_effect(
-            &self.pool, completion, deferred,
+            &self.pool, completion, deferred, false,
         ))
     }
 

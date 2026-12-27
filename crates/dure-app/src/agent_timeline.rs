@@ -1905,6 +1905,13 @@ pub trait AgentTimelineStore: Send + Sync {
         self.complete_agent_turn_effect_with_admission(completion, None)
     }
 
+    /// A background steer can outlive its sender. The store owns its
+    /// fallback on refusal, even if the input never waited in the queue.
+    fn complete_agent_background_steer<'a>(
+        &'a self,
+        completion: &'a AgentCompleteTurnEffectV1,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
+
     fn complete_agent_turn_effect_with_admission<'a>(
         &'a self,
         completion: &'a AgentCompleteTurnEffectV1,

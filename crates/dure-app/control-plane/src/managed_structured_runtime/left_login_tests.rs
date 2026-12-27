@@ -477,6 +477,9 @@ fn app_server(
                     asked_notify.notify_waiters();
                     let paged = *held.borrow() == Some("thread/turns/list");
                     let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
+                    if *refused.borrow() == Some("disconnect") {
+                        return;
+                    }
                     let reply = match method.as_str() {
                         method if *refused.borrow() == Some(method) => {
                             json!({ "id": id, "error": { "code": -32600, "message": "refused" } })

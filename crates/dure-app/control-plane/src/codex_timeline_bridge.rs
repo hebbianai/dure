@@ -104,6 +104,8 @@ pub(crate) struct CodexTimelineBridge<S> {
     connection_generation: String,
     active_turn: Mutex<Option<ActiveTurn>>,
     replies: crate::agent_conversation::TurnReplies,
+    /// A confirmed Stop ends unanswered steers for that provider turn only.
+    interrupted: tokio::sync::watch::Sender<Option<String>>,
     conversation_established: Mutex<bool>,
     connected: AtomicBool,
     accepting_turns: AtomicBool,
@@ -151,6 +153,7 @@ where
             connection_generation: connection_generation()?,
             active_turn: Mutex::new(None),
             replies: Default::default(),
+            interrupted: Default::default(),
             conversation_established: Mutex::new(conversation_established),
             connected: AtomicBool::new(true),
             accepting_turns: AtomicBool::new(true),

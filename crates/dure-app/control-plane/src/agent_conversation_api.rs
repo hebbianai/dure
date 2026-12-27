@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use crate::agent_conversation::{
     AgentConversationErrorV1, AgentConversationNotificationV1, AgentConversationService,
-    AgentProviderCommandErrorV1, AgentProviderCommands, StartWait,
+    AgentProviderCommandErrorV1, AgentProviderCommands,
 };
 use crate::runtime_login_failures::{ReattachFailure, ReattachFailures, WaitsFor};
 use crate::{
@@ -527,6 +527,8 @@ pub struct AgentConversationApi<S> {
 /// Where input for an agent stands ([`AgentConversationApi::steer_input`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputState {
+    /// A direct steer whose original reply is still outstanding.
+    Awaiting,
     Undelivered,
     /// Waiting in the queue for the next turn.
     Queued,
@@ -910,15 +912,13 @@ where
         &self,
         intent: &AgentStartTurnIntentV1,
         notice: Option<&dure_app::AgentNoticeV1>,
-    ) -> Result<(), AgentConversationApiErrorV1>
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         let steered = self.steer_background_input_from(intent, notice).await?;
         let route = AgentQueuedInputRouteV1::Backend(notice);
-        self.queue_unsteered(intent, steered, None, route)
-            .await
-            .map(|_| ())
+        self.queue_unsteered(intent, steered, None, route).await
     }
 
     /// Steers background/non-person input into a running turn unless that turn
@@ -1096,6 +1096,11 @@ where
             {
                 InputState::SteerRefused
             }
+            Some(dure_app::AgentInputReceiptV1::Turn { receipt })
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Prepared =>
+            {
+                InputState::Awaiting
+            }
             Some(dure_app::AgentInputReceiptV1::Turn { .. }) => InputState::Taken,
             Some(dure_app::AgentInputReceiptV1::Queued { receipt }) => {
                 InputState::of_queued(receipt.state)
@@ -1185,21 +1190,12 @@ where
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<AgentTurnEffectReceiptV1, AgentConversationApiErrorV1> {
-        self.submit_turn(intent, origin, StartWait::Caller).await
-    }
-
-    pub(crate) async fn submit_turn(
-        &self,
-        intent: &AgentStartTurnIntentV1,
-        origin: Option<AgentInputOriginV1>,
-        wait: StartWait,
-    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationApiErrorV1> {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
         let commands = self.commands(&intent.interaction_session_id).await?;
         self.service
-            .submit_turn(commands.as_ref(), intent, origin, wait)
+            .start_turn(commands.as_ref(), intent, origin)
             .await
             .map_err(Into::into)
     }

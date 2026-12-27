@@ -3528,13 +3528,14 @@ pub(crate) async fn complete_turn_effect(
     pool: &SqlitePool,
     completion: &AgentCompleteTurnEffectV1,
     deferred: Option<dure_app::AgentTurnAdmission>,
+    background: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     completion.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    let result = complete_turn_effect_on(&mut connection, completion, deferred).await?;
+    let result = complete_turn_effect_on(&mut connection, completion, deferred, background).await?;
     connection
         .commit()
         .await
@@ -3546,6 +3547,7 @@ async fn complete_turn_effect_on(
     connection: &mut SqliteConnection,
     completion: &AgentCompleteTurnEffectV1,
     deferred: Option<dure_app::AgentTurnAdmission>,
+    background: bool,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     let binding = validate_current_runtime(
         connection,
@@ -3712,6 +3714,7 @@ async fn complete_turn_effect_on(
     {
         crate::agent_queued_steer::requeue_refused_on(
             connection,
+            background,
             &binding,
             &receipt,
             completion.updated_at_ms,

@@ -179,11 +179,27 @@ async fn kept_input(
     session: &dure_app::AgentInteractionSessionIdV1,
     input: &AgentClientMessageIdV1,
 ) -> Result<Option<AgentInputReceiptV1>, BackendDispatchError> {
-    state
+    let failed = |error: crate::agent_conversation_api::AgentConversationApiErrorV1| {
+        BackendDispatchError::from(error.code())
+    };
+    let kept = state
         .agent_conversations
         .kept(session, input)
         .await
-        .map_err(|error| BackendDispatchError::from(error.code()))
+        .map_err(failed)?;
+    if matches!(&kept, Some(AgentInputReceiptV1::Turn {receipt})
+        if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+            && !dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()))
+        && let Ok(id) = crate::agent_conversation_api::refused_steer_requeue_id(input)
+        && let Some(copy) = state
+            .agent_conversations
+            .kept(session, &id)
+            .await
+            .map_err(failed)?
+    {
+        return Ok(Some(copy));
+    }
+    Ok(kept)
 }
 
 /// The IDs one Message takes in each kind of inbox.
@@ -801,7 +817,14 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let conversations = &state.agent_conversations;
     let given = match hearing {
-        Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
+        Hearing::NextStep | Hearing::OwnTurn => {
+            match conversations.deliver_input(&intent, notice).await {
+                Ok(held) if held.state == crate::agent_conversation_api::InputState::Awaiting => {
+                    return Err(RECIPIENT_SILENT.into());
+                }
+                result => result.map(|_| ()),
+            }
+        }
         Hearing::NextTurn => return own_turn::start(state, binding, &intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
