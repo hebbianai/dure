@@ -16,6 +16,7 @@ import { replaceOwnerStateFile } from "./local-backend.mjs";
 import { refreshApprovedIntegrations } from "./orchestration-integration-dependency.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { ReleaseUseUnknownError } from "./release-uses.mjs";
+import { installedRelease } from "./runtime-diagnostics.mjs";
 import { refreshSkills } from "./skill-install.mjs";
 import { formatBytes } from "./storage-command.mjs";
 
@@ -164,7 +165,7 @@ function cleanupReport(store, { cliScriptPath, channel }) {
     dureHome: store.dureHomes[0],
   });
   try {
-    refreshSkills({ home: homeDirectory });
+    refreshSkills({ home: homeDirectory, release: installedRelease(cliScriptPath) });
   } catch {
     // `dure doctor` still names a skill that stayed behind.
   }

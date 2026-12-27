@@ -999,7 +999,7 @@ describe("the note of what was removed", () => {
       home: fixture.home,
       environment: { DURE_HOME: join(fixture.home, ".dure") },
       bundleDir: older,
-      cliVersion: "0.0.1",
+      release: "0.0.1",
     });
 
     expect(prune(fixture).code).toBe(0);

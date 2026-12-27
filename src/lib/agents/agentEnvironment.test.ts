@@ -265,7 +265,7 @@ describe("dure-skills doctor contract", () => {
   it.each([
     ["dure skills refresh --global", ["dure skills refresh --global"]],
     [null, []],
-    ["dure skills refresh --global; echo x", []],
+    ["dure skills refresh --global && dure", []],
   ])("lets the updater run only the owned skills refresh, not %j", (refreshCommand, commands) => {
     const report = parseAgentEnvironmentReport({
       code: 0,

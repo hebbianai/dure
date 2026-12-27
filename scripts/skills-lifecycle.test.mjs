@@ -15,7 +15,7 @@
 // scripts/skill-install.test.mjs uses for the library layer underneath this.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,9 +67,9 @@ function bundledSkillNames() {
  *  process's working directory — used only by the legacy cwd-scoped
  *  `install` path, which must never run against this test file's own cwd
  *  (the shared worktree checkout). */
-function runCli(args, home, cwd) {
+function runCli(args, home, cwd, script = cliPath) {
 	try {
-		const stdout = execFileSync(process.execPath, [cliPath, ...args], {
+		const stdout = execFileSync(process.execPath, [script, ...args], {
 			encoding: "utf8",
 			env: { ...process.env, HOME: home, DURE_HOME: join(home, "dure-home") },
 			...(cwd ? { cwd } : {}),
@@ -410,34 +410,44 @@ describe("dure doctor — dure-skills dependency", () => {
 });
 
 describe("dure skills refresh", () => {
-	it("updates what an older Dure installed, as the command dure doctor names", () => {
+	it("updates what an older release installed, as the command dure doctor names", () => {
 		const home = makeTempHome();
 		markProviderPresent(home, "claude");
 		expect(runCli(["skills", "install", "--global"], home).status).toBe(0);
-		const doctor = () =>
-			JSON.parse(runCli(["doctor", "--json"], home).stdout).dependencies.find(({ id }) => id === "dure-skills");
-		expect(doctor().refreshCommand).toBeNull();
 		// Dure 0.0.1 installed another text.
 		const target = installedFileFor(home, "claude", "dure");
 		const shipped = readFileSync(target, "utf8");
 		const receiptFile = receiptFileFor(home, "claude", "dure");
+		const { release: _, ...receipt } = JSON.parse(readFileSync(receiptFile, "utf8"));
+		const digest = createHash("sha256").update("older\n").digest("hex");
 		writeFileSync(target, "older\n");
+		writeFileSync(receiptFile, JSON.stringify({ ...receipt, digest, cliVersion: "0.0.1" }));
+		// This CLI as the stable release 9.9.9, where an install puts it.
+		const bin = join(home, "versions", "9.9.9", "bin");
+		cpSync(join(repoRoot, "cli"), bin, { recursive: true });
 		writeFileSync(
-			receiptFile,
+			join(bin, "..", "install.json"),
 			JSON.stringify({
-				...JSON.parse(readFileSync(receiptFile, "utf8")),
-				digest: createHash("sha256").update("older\n").digest("hex"),
-				cliVersion: "0.0.1",
+				schemaVersion: 3,
+				command: "dure",
+				packageVersion: "9.9.9",
+				buildId: "9.9.9+fixture",
+				bundle: { app: { schemaVersion: 2, channel: "stable", sourceRevision: "a".repeat(40) } },
 			}),
 		);
+		const release = (args) => runCli(args, home, undefined, join(bin, "dure.mjs"));
+		const skills = (run) =>
+			JSON.parse(run(["doctor", "--json"], home).stdout).dependencies.find(({ id }) => id === "dure-skills");
 
-		expect(doctor()).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
-		const refresh = runCli(["skills", "refresh", "--global"], home);
+		// A source checkout has no order to a release, so it leaves the skill.
+		expect(skills(runCli)).toMatchObject({ ok: false, refreshCommand: null });
+		expect(skills(release)).toMatchObject({ ok: false, refreshCommand: "dure skills refresh --global" });
+		const refresh = release(["skills", "refresh", "--global"]);
 
 		expect(refresh.status).toBe(0);
 		expect(refresh.stdout).toContain("dure (claude): refreshed");
 		expect(readFileSync(target, "utf8")).toBe(shipped);
-		expect(doctor()).toMatchObject({ ok: true, refreshCommand: null });
+		expect(skills(release)).toMatchObject({ ok: true, refreshCommand: null });
 	});
 
 	it.each([[[]], [["--global", "--provider", "claude"]], [["dure", "--global"]]])("refuses %j", (args) => {

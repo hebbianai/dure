@@ -338,7 +338,7 @@ export function integrationDetailsOf(
 export function refreshCommandsOf(report: AgentEnvironmentReport): string[] {
 	return [
 		...integrationDetailsOf(report).map((detail) => detail.refreshCommand),
-		...report.dependencies.map((dependency) => dependency.refreshCommand),
+		report.dependencies.find(({ id }) => id === "dure-skills")?.refreshCommand,
 	].filter((command) => typeof command === "string");
 }
 

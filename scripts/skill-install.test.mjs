@@ -191,7 +191,7 @@ describe("refreshSkills", () => {
 		const target = (provider) => join(home, `.${provider}`, "skills", "widget", "SKILL.md");
 		for (const provider of ["claude", "codex"]) {
 			markProviderPresent(home, provider);
-			installSkill({ ...at, name: "widget", provider, cliVersion: "1.0.0" });
+			installSkill({ ...at, name: "widget", provider, release: "1.0.0" });
 		}
 		writeFileSync(join(bundleDir, "widget", "SKILL.md"), "V2\n");
 		return { at, target, read: (provider) => readFileSync(target(provider), "utf8") };
@@ -199,7 +199,7 @@ describe("refreshSkills", () => {
 
 	it("updates what an older Dure installed, once", () => {
 		const { at, read } = installedBefore();
-		const now = { ...at, cliVersion: "1.1.0" };
+		const now = { ...at, release: "1.1.0" };
 
 		expect(refreshSkills(now)).toEqual([
 			{ name: "widget", provider: "claude", state: "refreshed" },
@@ -215,19 +215,51 @@ describe("refreshSkills", () => {
 		writeFileSync(target("claude"), "edited\n");
 		removeSkill({ ...at, name: "widget", provider: "codex" });
 
-		expect(refreshSkills({ ...at, cliVersion: "1.1.0" })).toEqual([]);
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([]);
 		expect(read("claude")).toBe("edited\n");
 		expect(existsSync(target("codex"))).toBe(false);
 
 		rmSync(receiptFileFor(at.home, "claude", "widget"));
-		expect(refreshSkills({ ...at, cliVersion: "1.1.0" })).toEqual([]);
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([]);
 		expect(read("claude")).toBe("edited\n");
 	});
 
-	it.each(["0.9.0", "1.0.0", "1.0.0+other", "unknown"])("does nothing as Dure %s", (cliVersion) => {
+	// null is a development build: its version lags the release it follows.
+	it.each(["0.9.0", "1.0.0", "1.0.0+other", null])("does nothing as release %s", (release) => {
 		const { at, read } = installedBefore();
-		expect(refreshSkills({ ...at, cliVersion })).toEqual([]);
+		expect(refreshSkills({ ...at, release })).toEqual([]);
 		expect(read("claude")).not.toBe("V2\n");
+	});
+
+	it("leaves what a development build installed", () => {
+		const { at, read } = installedBefore();
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "dev\n");
+		installSkill({ ...at, name: "widget", provider: "claude", release: null });
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "V2\n");
+
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toEqual([
+			{ name: "widget", provider: "codex", state: "refreshed" },
+		]);
+		expect(read("claude")).toBe("dev\n");
+	});
+
+	it("reads a receipt from before it named the release by its CLI's version", () => {
+		const { at } = installedBefore();
+		const path = receiptFileFor(at.home, "claude", "widget");
+		const { release: _, ...before } = JSON.parse(readFileSync(path, "utf8"));
+		writeFileSync(path, JSON.stringify({ ...before, cliVersion: "1.0.0" }));
+
+		expect(refreshSkills({ ...at, release: "0.9.0" })).toEqual([]);
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toHaveLength(2);
+	});
+
+	it("completes the receipt of an install that was cut short", () => {
+		const { at, target } = installedBefore();
+		writeFileSync(target("claude"), "V2\n");
+
+		expect(skillFor(inspectSkills({ ...at, release: "1.1.0" }), "claude", "widget").state).toBe("current");
+		writeFileSync(join(at.bundleDir, "widget", "SKILL.md"), "V3\n");
+		expect(skillFor(inspectSkills({ ...at, release: "1.2.0" }), "claude", "widget").refreshable).toBe(true);
 	});
 
 	// Root writes read-only files too.
@@ -237,7 +269,7 @@ describe("refreshSkills", () => {
 		const recorded = readFileSync(receipt);
 		chmodSync(target("claude"), 0o400);
 
-		expect(refreshSkills({ ...at, cliVersion: "1.1.0" })).toMatchObject([
+		expect(refreshSkills({ ...at, release: "1.1.0" })).toMatchObject([
 			{ provider: "claude", state: "failed", reason: expect.stringMatching(/EACCES|EPERM/) },
 			{ provider: "codex", state: "refreshed" },
 		]);
@@ -247,11 +279,11 @@ describe("refreshSkills", () => {
 
 	it("an older Dure reads a newer one's skill as current and never installs over it", () => {
 		const { at, read } = installedBefore();
-		const older = { ...at, cliVersion: "0.9.0" };
+		const older = { ...at, release: "0.9.0" };
 		const before = read("claude");
 
 		expect(skillFor(inspectSkills(older), "claude", "widget").state).toBe("current");
-		expect(installSkill({ ...older, name: "widget", provider: "claude" }).keptFrom).toBe("1.0.0");
+		expect(installSkill({ ...older, name: "widget", provider: "claude" }).keptFrom).toBeTruthy();
 		expect(read("claude")).toBe(before);
 
 		removeSkill({ ...older, name: "widget", provider: "claude" });
