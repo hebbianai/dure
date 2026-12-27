@@ -56,8 +56,15 @@ describe("the names of what waits, for the person's phones", () => {
 		useStore.setState({ sshHosts: [{ ...address, id: "host-1", name: "Build box", auth: "auto" }] });
 		useBackendCompatibilityStore.setState({
 			profiles: [
-				{ id: "ssh-box", kind: "ssh", target: { source: "ssh", appHostId: "host-1", ...address } },
-			] as never,
+				{
+					id: "ssh-box",
+					default: false,
+					kind: "ssh",
+					target: { source: "ssh", hostId: "ssh-box", appHostId: "host-1", remote: address },
+					missingCapabilities: [],
+					protocolSupported: true,
+				},
+			],
 		});
 		const provider = "Claude Code";
 		const waiting = [
