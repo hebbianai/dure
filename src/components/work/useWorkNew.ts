@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useCloudEnvironments } from "./useCloudEnvironments";
 import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
@@ -13,6 +14,7 @@ import {
 	useAvailableProviders,
 	useVisibleProviders,
 } from "@/lib/agents/agentInstalls";
+import { firstLocalChatDownloadNoticeKey } from "@/lib/agents/agentSpawnRuntime";
 import { resolveDefaultProvider } from "@/lib/agents/defaultProvider";
 import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential";
 import { useHostBackend } from "@/components/agents/addAgent/useHostBackend";
@@ -42,12 +44,15 @@ export function useWorkNew(observe = true) {
 	const projects = useStore((state) => state.projects);
 	const accounts = useStore((state) => state.accounts);
 	const hosts = useStore((state) => state.sshHosts);
-	const preferred = useStore((state) => state.uiPrefs.defaultProvider);
+	const uiPrefs = useStore((state) => state.uiPrefs);
+	const preferred = uiPrefs.defaultProvider;
 	const activeAccounts = useStore((state) => state.activeAccounts);
+	const installed = useStore((state) => state.installedAgents);
+	const installedDetected = useStore((state) => state.installedAgentsDetected);
 	const available = useAvailableProviders();
 	const providers = useVisibleProviders();
 	const conversations = useWorkConversations();
-	const provider = resolveDefaultProvider(preferred, available);
+	const provider = resolveDefaultProvider(preferred, available, installed);
 	const initialProject =
 		projects.find(
 			(project) => project.id === conversations.selected?.agent?.app.projectId,
@@ -75,6 +80,41 @@ export function useWorkNew(observe = true) {
 	};
 	const state = useWorkNewStore();
 	const choices = state.choices ?? initial;
+	// If local provider detection resolves after Work + New already opened on
+	// an Auto default, switch to the resolved installed provider unless the
+	// person explicitly chose one, picked a server/cloud, or started sending.
+	useEffect(() => {
+		if (
+			!state.open ||
+			!state.choices ||
+			state.attempt ||
+			state.providerChosen ||
+			preferred !== undefined ||
+			state.choices.hostId !== null ||
+			state.choices.cloud ||
+			!installedDetected ||
+			installed.length === 0 ||
+			state.choices.provider === provider
+		) {
+			return;
+		}
+		state.applyAutoProvider(
+			provider,
+			selectedAccount(provider, state.choices.hostId),
+		);
+	}, [
+		state.open,
+		state.choices,
+		state.attempt,
+		state.providerChosen,
+		state.applyAutoProvider,
+		preferred,
+		installedDetected,
+		installed,
+		provider,
+		accounts,
+		activeAccounts,
+	]);
 	const project = projects.find((project) => project.id === choices.projectId);
 	const folder = newAgentFolder(choices, projects);
 	const repository = useProjectRepository(
@@ -179,10 +219,16 @@ export function useWorkNew(observe = true) {
 		backend.known &&
 		backend.runs &&
 		!backend.profileId;
+	const activeTarget = state.attempt ?? choices;
+	const firstLocalChatNoticeKey =
+		!activeTarget.hostId && !activeTarget.cloud
+			? firstLocalChatDownloadNoticeKey(activeTarget.provider, uiPrefs, agents)
+			: undefined;
 	return {
 		weeklyPercent: weeklyPercent < 0 ? null : weeklyPercent,
 		limited,
 		offline,
+		firstLocalChatNoticeKey,
 		...state,
 		activeSpaceId,
 		initial,
@@ -198,6 +244,8 @@ export function useWorkNew(observe = true) {
 		projects,
 		hosts,
 		providers,
+		installed,
+		installedDetected,
 		accountChoices,
 		models,
 		efforts,

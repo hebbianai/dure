@@ -331,6 +331,14 @@ describe("TeamAgentNow", () => {
 		expect(line()).toBe(t("work.conversations.notRunning"));
 	});
 
+	it("says that the turn failed before the rest its backend put it to, beside Resume (#4550)", () => {
+		runsHere("exited");
+		useAgentAttention.setState({ restingSince: { "agent-helper": Date.now() - 180_000 }, restingAfterFailure: { "agent-helper": true } });
+		shows();
+		expect(line()?.startsWith(t("agents.chat.lifecycle.turn_failed"))).toBe(true);
+		expect(screen.getByRole("button", { name: t("common.resumeContinue") })).toBeTruthy();
+	});
+
 	it("shows nothing while the agent rests, or for a person", () => {
 		shows();
 		expect(line()).toBeNull();

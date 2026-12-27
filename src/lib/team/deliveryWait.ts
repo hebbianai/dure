@@ -12,6 +12,7 @@ const SEND_AGAIN: ReadonlySet<string> = new Set([
 	"delivery.person_prompt",
 	"delivery.agent_exited",
 	"delivery.write_failed",
+	"delivery.failed",
 ]);
 
 export const canSendAgain = (reason: string): boolean => SEND_AGAIN.has(reason);

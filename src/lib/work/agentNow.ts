@@ -58,7 +58,7 @@ export type AgentNow =
 	/** Its session ended, or this window can't reach it: each as its mark
 	 * names it, so one that can't be reached is never called ended. One that
 	 * its backend lists as resting ended, and says since when it rests. */
-	| { kind: "away"; display: "exited" | "unknown"; restingSinceMs?: number };
+	| { kind: "away"; display: "exited" | "unknown"; restingSinceMs?: number; restsAfterFailure?: true };
 
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
@@ -77,6 +77,8 @@ export interface AgentNowFacts {
 	activityAtMs?: number;
 	/** Since when its backend says that it rests (#3928). */
 	restingSinceMs?: number;
+	/** Its last turn had failed when it was put to rest (#4550). */
+	restsAfterFailure?: boolean;
 	/** The error reported of it now (`reportedError`). */
 	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
@@ -197,8 +199,10 @@ export function agentNow(
 		return { kind: "continues", atMs: recovery.continuesAtMs };
 	}
 	if (display === "exited" || display === "unknown") {
-		const { restingSinceMs } = facts;
-		return restingSinceMs === undefined ? { kind: "away", display } : { kind: "away", display: "exited", restingSinceMs };
+		const { restingSinceMs, restsAfterFailure } = facts;
+		return restingSinceMs === undefined
+			? { kind: "away", display }
+			: { kind: "away", display: "exited", restingSinceMs, ...(restsAfterFailure ? { restsAfterFailure } : {}) };
 	}
 	return undefined;
 }

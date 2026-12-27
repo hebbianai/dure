@@ -67,7 +67,7 @@ function useAgentWords(
 	row: WorkRow,
 	markedUnread: boolean,
 	need: NeedsPerson | undefined,
-): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working"; stopped?: true } {
+): { words?: string; state?: string; ended?: true; mark?: "waiting" | "working" | "error"; stopped?: true } {
 	const messageWaits = row.direct !== undefined && readerMessageWaits(row.direct);
 	const unanswered = row.direct !== undefined && readerMessageUnanswered(row.direct);
 	const wordsWait =
@@ -101,16 +101,19 @@ function useAgentWords(
 	if (now.kind === "stopped") return { words: stopWords(now).text, stopped: true };
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
-		const said = !resting
-			? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
-			: now.messageWaits
-				? t("work.conversations.restingMessageWaits")
-				: resting;
+		const said = now.restsAfterFailure
+			? stopWords({}).text
+			: !resting
+				? t(AWAY_WORDS[now.kind][now.messageWaits ? 1 : 0])
+				: now.messageWaits
+					? t("work.conversations.restingMessageWaits")
+					: resting;
 		const ended = now.kind === "unreached" ? {} : { ended: true as const };
 		return {
 			...(now.inPlace ? { words: said } : { state: said }),
 			...ended,
-			mark: resting ? "waiting" : undefined,
+			mark: !resting ? undefined : now.restsAfterFailure ? "error" : "waiting",
+			...(now.restsAfterFailure ? { stopped: true as const } : {}),
 		};
 	}
 	if (now.switchingAccount) return { words: agentRecoveryText({ switchingAccount: true }) };
@@ -252,7 +255,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 							agent
 							size={14}
 							provider={workRowProvider(row)}
-							activity={rowMarkState(waits, failedStart ? "exited" : waitsForLead ? "waiting" : (said.mark ?? session))}
+							activity={rowMarkState(waits, failedStart ? "exited" : said.mark ?? (waitsForLead ? "waiting" : session))}
 							className="h-4 items-center"
 						/>
 						<span className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -31,6 +31,11 @@ struct FakeSession {
     /// Whether Pi takes a request for its models and never answers it. Half a
     /// minute then passes at once.
     hides_models: bool,
+    miss_read: bool,
+    silent: bool,
+    missed: usize,
+    slash: Option<Value>,
+    answered: usize,
 }
 
 impl FakeSession {
@@ -133,6 +138,50 @@ impl FakePi {
                         tokio::time::resume();
                         continue;
                     }
+                    if request["method"] == "prompt" && request["params"]["message"] == "/work" {
+                        {
+                            let mut pi = session.lock().unwrap();
+                            pi.prompts.insert(
+                                request["params"]["clientMessageId"]
+                                    .as_str()
+                                    .unwrap()
+                                    .to_owned(),
+                                "accepted",
+                            );
+                            pi.slash = Some(request["id"].clone());
+                            pi.running = true;
+                        }
+                        socket
+                            .send(Message::Text(
+                                json!({"method":"pi/changed","params":{}})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                        continue;
+                    }
+                    if request["method"] == "get_state" && session.lock().unwrap().silent {
+                        session.lock().unwrap().missed += 1;
+                        continue;
+                    }
+                    if request["method"] == "extension_ui_response" {
+                        session.lock().unwrap().answered += 1;
+                        session.lock().unwrap().pending_ui.clear();
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::time::resume();
+                        continue;
+                    }
+                    if request["method"] == "get_state" && session.lock().unwrap().miss_read {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                        tokio::task::yield_now().await;
+                        tokio::time::advance(std::time::Duration::from_secs(2)).await;
+                        tokio::time::resume();
+                        session.lock().unwrap().miss_read = false;
+                        continue;
+                    }
                     let mut reply = json!({"jsonrpc": "2.0", "id": request["id"]});
                     match session.lock().unwrap().handle(&transcript, &request) {
                         Ok(result) => reply["result"] = result,
@@ -144,6 +193,32 @@ impl FakePi {
                         .send(Message::Text(reply.to_string().into()))
                         .await
                         .unwrap();
+                    if request["method"] == "prompt" && request["params"]["message"] == "silent" {
+                        session.lock().unwrap().silent = true;
+                        socket
+                            .send(Message::Text(
+                                json!({"method":"pi/changed","params":{}})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    if request["method"] == "get_entries" {
+                        let slash = session.lock().unwrap().slash.take();
+                        if let Some(id) = slash {
+                            session.lock().unwrap().running = false;
+                            tokio::time::pause();
+                            tokio::time::advance(std::time::Duration::from_secs(31)).await;
+                            tokio::time::resume();
+                            socket
+                                .send(Message::Text(
+                                    json!({"id":id, "result":{}}).to_string().into(),
+                                ))
+                                .await
+                                .unwrap();
+                        }
+                    }
                 }
             }
         });
@@ -290,6 +365,7 @@ async fn attached() -> (
         service: Arc::clone(&service),
         journal,
         projection: Mutex::default(),
+        replies: Default::default(),
         established: AtomicBool::new(true),
         compaction: Default::default(),
         connected: AtomicBool::new(true),
@@ -846,4 +922,113 @@ async fn a_compaction_stored_before_dure_turns_without_answers_stays_out() {
     }
     sync(&bridge).await;
     assert_eq!(rows(&newest_page(&service, &binding).await), stored);
+}
+
+#[tokio::test]
+async fn an_unanswered_permission_refreshes_the_list_without_another_change_event() {
+    let (root, service, binding) = conversation_fixture("pi", SESSION).await;
+    let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
+    pi.session()
+        .pending_ui
+        .push(json!({"id":"one","method":"confirm","title":"Run?"}));
+    attached.connection.activity().await.unwrap();
+    let pending = newest_page(&service, &binding)
+        .await
+        .pending_requests
+        .remove(0);
+    let answer = AgentPendingAnswerIntentV1 {
+        schema_version: 1,
+        interaction_session_id: binding.interaction_session_id.clone(),
+        runtime: binding.runtime.clone(),
+        request_id: pending.request.request_id,
+        client_message_id: pending.request.client_message_id,
+        idempotency_key: "answer-one".into(),
+        answer: json!({"decision":"allow"}),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    pi.session().miss_read = true;
+    let receipt = service
+        .answer_pending(attached.commands.as_ref(), &answer)
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, AgentPendingAnswerStateV1::Uncertain);
+    // The first refresh also misses its 30-second deadline.
+    tokio::time::timeout(std::time::Duration::from_secs(40), async {
+        // Advancing Pi's clock would also expire a concurrent SQLite pool wait.
+        while pi.session().miss_read {
+            tokio::task::yield_now().await;
+        }
+        while !newest_page(&service, &binding)
+            .await
+            .pending_requests
+            .is_empty()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(attached.connection.is_connected());
+    assert_eq!(pi.session().answered, 1);
+}
+
+#[tokio::test]
+async fn a_pi_slash_command_ends_on_its_reply_and_releases_the_queue() {
+    let (root, service, binding) = conversation_fixture("pi", SESSION).await;
+    let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
+    let intent = |id: &str, input: &str| {
+        crate::agent_inbox::input_intent(&binding, id.into(), input.into()).unwrap()
+    };
+    let commands = attached.commands.as_ref();
+    let receipt = service
+        .start_turn(commands, &intent("command", "/work"), None)
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, AgentTurnEffectStateV1::Uncertain);
+    service
+        .enqueue_turn(
+            &intent("next", "Prompt"),
+            None,
+            AgentQueuedInputRouteV1::Sent,
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while turn_ends(&newest_page(&service, &binding).await) != ["TurnCompleted"] {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Pi sends no change after the command finishes");
+    assert!(
+        service
+            .start_queued_turn(commands, &binding)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(pi.session().prompts.len(), 2);
+}
+
+#[tokio::test]
+async fn a_pi_that_stops_answering_changes_mid_turn_is_eventually_replaced() {
+    let (root, service, binding) = conversation_fixture("pi", SESSION).await;
+    let (pi, attached) = attach_to_fake(&root, &service, &binding, "pi.sock").await;
+    let intent =
+        crate::agent_inbox::input_intent(&binding, "turn".into(), "silent".into()).unwrap();
+    service
+        .start_turn(attached.commands.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    tokio::time::pause();
+    for _ in 0..120 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    assert!(pi.session().missed >= 2);
+    assert!(
+        !attached.connection.is_connected(),
+        "a provider that no longer answers any read should be replaced"
+    );
 }
