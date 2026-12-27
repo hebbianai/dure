@@ -107,6 +107,8 @@ computer otherwise, and says which and why in one line. It checks what it can: e
 the cloud ready, an account with room. If the cloud then refuses the task and surely has nothing
 of it, the task goes on here as a new agent. It doesn't judge the task: leave the option out when the
 work needs this computer's apps, devices, services, logins or system.
+Your person can choose this for a repository in the app. A start that names no place then does the
+same by itself, so pass `--here` when the work needs this computer. You can't turn the choice on.
 When the project's GitHub repository is private, Dure asks a Codex or Claude cloud agent
 to push its changes to a branch that Dure names, `codex/dure-…` or `claude/dure-…`,
 unless the task says not to publish. Otherwise, also when Dure can't tell, it asks for a

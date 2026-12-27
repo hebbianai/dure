@@ -1,4 +1,5 @@
-// `dure run --cloud-if-possible`: the backend says whether the cloud can run the
+// `dure run --cloud-if-possible`, and a `dure run` without a place for a
+// repository whose person chose the cloud when possible: the backend says whether the cloud can run the
 // task, this file says so in one line, and the start that follows is an
 // ordinary one with --cloud or without it (#4429).
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -6,7 +7,7 @@ import { startPlace } from "./agent-start-query.mjs";
 import { cloudStep } from "./cloud-steps.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { hostName } from "./run-host-check.mjs";
-import { CHOOSE_PLACE, chosenPlace } from "./contracts/start-place.mjs";
+import { CHOOSE_PLACE, CLOUD_CHOICE, chosenPlace } from "./contracts/start-place.mjs";
 import { validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
 
@@ -107,7 +108,7 @@ export function placeLine(choice, { receipt, accountNotice: notice }, nowMs = Da
   const used = receipt.plan.request.executionProfile;
   const usage = notice?.reason === "first" ? notice
     : used.reference_id === choice.executionProfile.reference_id ? destination : {};
-  return `Dure chose ${[CLOUDS[context.providerId], accountWords(receipt, usage, nowMs)].filter(Boolean).join(", ")}.`;
+  return `Dure chose ${[CLOUDS[context.providerId], accountWords(receipt, usage, nowMs)].filter(Boolean).join(", ")}.${choice.setFor ? ` Set for ${choice.setFor}.` : ""}`;
 }
 
 function accountWords(receipt, { leftPercent, resetsAtMs }, nowMs) {
@@ -120,6 +121,40 @@ function accountWords(receipt, { leftPercent, resetsAtMs }, nowMs) {
 
 export const here = (why) => ({ kind: "here", why });
 
+async function projectPlace(opts, { backend, requestBackend, projectPath }) {
+  const project = await wholeProjectId(opts.project || undefined, { backend, requestBackend });
+  if (project.error) throw Object.assign(new Error(project.error.message), project.error);
+  return startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
+}
+
+/** The repository whose person chose the cloud when possible for tasks of this
+ * provider, or undefined. Asked at each start, so turning it off counts from
+ * the next one. Without an answer the start is an ordinary one. */
+async function chosenRepository(opts, context) {
+  const { backend, providerId, requestBackend, deadlineMs } = context;
+  if (opts.cloud || opts.here || opts.worktreeSpecified || !Object.hasOwn(CLOUDS, providerId) ||
+      COMPUTER_OPTIONS.some(([, given]) => given(opts)) ||
+      ![CLOUD_CHOICE, CHOOSE_PLACE].every((capability) => backend?.profile?.expected?.capabilities?.includes(capability))) return undefined;
+  try {
+    const { result } = await requestBackend(backend.profile, {
+      operation: "agent_spawn.cloud_choice", requiredCapabilities: [CLOUD_CHOICE],
+      body: { schemaVersion: 1, place: await projectPlace(opts, context) },
+    }, { ...backend.transportOptions, ...(deadlineMs === undefined ? {} : { deadlineMs }) });
+    return result?.schemaVersion === 1 && Array.isArray(result.clouds) && result.clouds.includes(providerId) &&
+      typeof result.repository === "string" ? result.repository : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where Dure runs a task that names no place of its own; undefined for an
+ * ordinary start, which says nothing of its place. */
+export async function placeForRun(opts, context) {
+  if (opts.cloudIfPossible) return chooseRunPlace(opts, context);
+  const setFor = await chosenRepository(opts, { requestBackend: performBackendProfileRequest, ...context });
+  return setFor && { ...await chooseRunPlace(opts, context), setFor };
+}
+
 /** Asks once, before anything starts, and turns `opts` into the start with
  * --cloud where the cloud can run it. */
 export async function chooseRunPlace(opts, { requestBackend = performBackendProfileRequest, ...context }) {
@@ -131,9 +166,7 @@ export async function chooseRunPlace(opts, { requestBackend = performBackendProf
   if (asked.length > 0) return choice(here({ reason: "options", asked }));
   if (!Object.hasOwn(CLOUDS, providerId)) return choice(here({ reason: "provider" }));
   if (!backend?.profile?.expected?.capabilities?.includes(CHOOSE_PLACE)) return choice(here({ reason: "backend" }));
-  const project = await wholeProjectId(opts.project || undefined, { backend, requestBackend });
-  if (project.error) throw Object.assign(new Error(project.error.message), project.error);
-  const place = startPlace({ projectId: project.projectId, projectPath, implicitProject: !opts.projectSpecified && !opts.pathSpecified });
+  const place = await projectPlace(opts, { backend, requestBackend, projectPath });
   const accountFixed = opts.account !== undefined || opts.noRecovery === true;
   // A check that fails is no reason not to start: the task runs here.
   ask = () => requestBackend(backend.profile, {

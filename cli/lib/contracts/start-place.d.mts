@@ -1,4 +1,5 @@
 export const CHOOSE_PLACE: string;
+export const CLOUD_CHOICE: string;
 /** Why a task stays on the computer; the other fields belong to one reason each. */
 export interface StartPlaceWhy {
   reason: string;
