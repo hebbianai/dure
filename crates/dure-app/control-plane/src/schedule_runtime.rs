@@ -331,18 +331,33 @@ pub(crate) async fn tick(
         }
     }
 
-    progress::review(state, observed_at_ms).await?;
+    // Keep the minute that fired this tick, even across the shared review deadline.
     let minute_ms = observed_at_ms - observed_at_ms.rem_euclid(60_000);
-    let (schedules, _) = state
+    let schedules = state
         .store
-        .schedules(MAX_SCHEDULE_ITEMS)
+        .enabled_schedules(MAX_SCHEDULE_ITEMS)
         .await
         .map_err(schedule_store_error)?;
+    let pauses = progress::review(state, &schedules, observed_at_ms).await;
     for schedule in schedules {
-        if !schedule.enabled
-            || progress::pause_if_blocked(state, &schedule, observed_at_ms).await?
-            || !is_due(&schedule, minute_ms)?
-        {
+        if let Some(&reason) = pauses.get(&schedule.schedule_id) {
+            let why = format!(
+                "schedule-blocked:{:x}",
+                Sha256::digest(schedule.schedule_id.as_str())
+            );
+            let pause = dure_app::ScheduleAutoPauseV1 {
+                reason,
+                at_ms: observed_at_ms,
+            };
+            if let Err(code) = turn_off(state, schedule, &why, Some(pause)).await {
+                tracing::warn!(%code, "Could not pause a schedule");
+            }
+            continue;
+        }
+        if !is_due(&schedule, minute_ms).unwrap_or_else(|e| {
+            tracing::warn!(code = %e.code, "Skipping an invalid schedule");
+            false
+        }) {
             continue;
         }
         let idempotency_key = occurrence_idempotency_key(&schedule.schedule_id, minute_ms);
@@ -356,7 +371,10 @@ pub(crate) async fn tick(
                 observed_at_ms,
             )
             .await
-            .map_err(schedule_store_error)?
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "Skipping a schedule whose occurrence could not be claimed");
+                None
+            })
         else {
             continue;
         };

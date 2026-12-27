@@ -105,7 +105,7 @@ pub(crate) async fn put(
                 run_template_json = excluded.run_template_json,
                 updated_at_ms = excluded.updated_at_ms,
                 auto_pause_json = excluded.auto_pause_json,
-                progress_since_revision = CASE WHEN excluded.enabled AND NOT schedules.enabled
+                progress_since_revision = CASE WHEN (excluded.enabled AND NOT schedules.enabled) OR ?12
                     THEN excluded.revision ELSE schedules.progress_since_revision END,
                 deleted_at_ms = NULL
             "#,
@@ -121,6 +121,7 @@ pub(crate) async fn put(
         .bind(record.created_at_ms)
         .bind(record.updated_at_ms)
         .bind(pause_json)
+        .bind(current.as_ref().is_some_and(|old| old.target != record.target))
         .execute(&mut *connection)
         .await
         .map_err(|error| map_sqlx("put_schedule", error))?;
@@ -218,9 +219,10 @@ pub(crate) async fn get(
     Ok(record.filter(|record| record.deleted_at_ms.is_none()))
 }
 
-pub(crate) async fn list(
+async fn list(
     pool: &SqlitePool,
     maximum: usize,
+    ticking: bool,
 ) -> Result<(Vec<ScheduleRecordV1>, bool), DomainStoreErrorV1> {
     if !(1..=MAX_SCHEDULES).contains(&maximum) {
         return Err(DomainStoreErrorV1::InvalidRecord {
@@ -231,9 +233,10 @@ pub(crate) async fn list(
     let limit = i64::try_from(maximum + 1)
         .map_err(|error| storage("schedule_limit_invalid", error.to_string()))?;
     let rows = sqlx::query(
-        "SELECT * FROM schedules WHERE deleted_at_ms IS NULL ORDER BY schedule_id LIMIT ?1",
+        "SELECT * FROM schedules WHERE deleted_at_ms IS NULL AND (NOT ?2 OR enabled) ORDER BY schedule_id LIMIT ?1",
     )
     .bind(limit)
+    .bind(ticking)
     .fetch_all(pool)
     .await
     .map_err(|error| map_sqlx("list_schedules", error))?;
@@ -242,6 +245,13 @@ pub(crate) async fn list(
         .into_iter()
         .take(maximum)
         .map(schedule_from_row)
+        .filter(|row| {
+            if ticking && let Err(error) = row {
+                log::warn!("Skipping an unreadable schedule: {error}");
+                return false;
+            }
+            true
+        })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((records, complete))
 }
@@ -519,6 +529,13 @@ impl crate::SqliteDomainStore {
         &self,
         maximum: usize,
     ) -> Result<(Vec<dure_app::ScheduleRecordV1>, bool), DomainStoreErrorV1> {
-        list(&self.pool, maximum).await
+        list(&self.pool, maximum, false).await
+    }
+
+    pub async fn enabled_schedules(
+        &self,
+        maximum: usize,
+    ) -> Result<Vec<ScheduleRecordV1>, DomainStoreErrorV1> {
+        Ok(list(&self.pool, maximum, true).await?.0)
     }
 }

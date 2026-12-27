@@ -93,6 +93,7 @@ async fn three_due_launches_pause_before_the_next_admission_even_across_a_restar
         "codex_app_server_credential_unavailable",
     )
     .await;
+    tick(&state, 23 * MINUTE).await.unwrap();
     tick(&state, 24 * MINUTE - 1).await.unwrap();
     assert_eq!(shown(&state, "daily").await["enabled"], true);
     tick(&state, 24 * MINUTE).await.unwrap();
@@ -190,16 +191,44 @@ async fn two_schedules_count_separately_and_an_existing_agents_prompts_never_cou
 
 // The fixture Host for one scheduled terminal. Time starts at launch acceptance.
 async fn started() -> (TempDir, ServiceState, i64, PathBuf, Value) {
-    let (root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    started_on("codex").await
+}
+
+async fn database(state: &ServiceState) -> sqlx::SqlitePool {
+    sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap()
+}
+
+async fn started_on(provider: &str) -> (TempDir, ServiceState, i64, PathBuf, Value) {
+    let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let mut request = schedule("daily");
+    if provider != "codex" {
+        state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+            provider,
+            root.path().join("codex-fixture").to_str().unwrap(),
+            false,
+        ));
+        let dure_app::ScheduleTargetV1::RunTemplate(template) = &mut request.target else {
+            unreachable!()
+        };
+        template.provider_id = ProviderIdV1::new(provider).unwrap();
+        trust_in_claude(root.path(), root.path());
+    }
     prepare_project(&root, &state).await;
-    state
-        .store
-        .put_schedule(&schedule("daily"), 0)
-        .await
-        .unwrap();
+    state.store.put_schedule(&request, 0).await.unwrap();
     failed(&state, "daily", 1, "start_refused").await;
     let key = claim(&state, "daily", 2).await;
     tick(&state, 2 * MINUTE).await.unwrap();
+    // Bring the launcher's wall clock onto the fixture clock.
+    sqlx::query(
+        "UPDATE schedule_occurrences SET updated_at_ms = 180000 WHERE scheduled_for_ms = 120000",
+    )
+    .execute(&database(&state).await)
+    .await
+    .unwrap();
     let (run, _) = state
         .store
         .schedule_occurrence(&key)
@@ -235,8 +264,9 @@ async fn started() -> (TempDir, ServiceState, i64, PathBuf, Value) {
 }
 
 #[tokio::test]
-async fn an_unreadable_host_is_asked_again_and_a_turn_at_eleven_minutes_clears_the_mark() {
+async fn an_unreadable_host_is_asked_again_and_a_paused_run_only_checked_on_request() {
     let (_root, state, start, path, mut host) = started().await;
+    host["providerConversationIdentity"] = Value::Null;
     let key = "run-daily-2";
     failed(&state, "daily", 3, "start_refused").await;
     tick(&state, start + 10 * MINUTE).await.unwrap();
@@ -244,19 +274,58 @@ async fn an_unreadable_host_is_asked_again_and_a_turn_at_eleven_minutes_clears_t
     assert_eq!(shown(&state, "daily").await["enabled"], true);
     fs::write(&path, host.to_string()).unwrap();
     tick(&state, start + 10 * MINUTE + 1).await.unwrap();
+    assert_eq!(reason(&state, key).await, Value::Null);
+    tick(&state, start + 11 * MINUTE).await.unwrap();
     assert_eq!(reason(&state, key).await, "no_turn");
     let paused = shown(&state, "daily").await;
     assert_eq!(paused["enabled"], false);
     host["agentRuntimeState"]["activity"] = json!("working");
     fs::write(path, host.to_string()).unwrap();
-    tick(&state, start + 11 * MINUTE).await.unwrap();
+    tick(&state, start + 12 * MINUTE).await.unwrap();
+    assert!(
+        matches!(
+            state
+                .store
+                .schedule_occurrence(key)
+                .await
+                .unwrap()
+                .unwrap()
+                .0
+                .progress,
+            Some(dure_app::ScheduleProgressV1::Blocked { .. })
+        ),
+        "a paused schedule is not polled"
+    );
     assert_eq!(reason(&state, key).await, Value::Null);
     assert_eq!(shown(&state, "daily").await, paused);
 }
 
 #[tokio::test]
+async fn a_turn_at_eleven_minutes_clears_the_stored_mark() {
+    let (_root, state, start, path, mut host) = started().await;
+    host["providerConversationIdentity"] = Value::Null;
+    host["agentRuntimeState"]["source"] = Value::Null;
+    fs::write(&path, host.to_string()).unwrap();
+    tick(&state, start + 10 * MINUTE).await.unwrap();
+    assert_eq!(reason(&state, "run-daily-2").await, "no_turn");
+    host["agentRuntimeState"]["activity"] = json!("working");
+    fs::write(path, host.to_string()).unwrap();
+    tick(&state, start + 11 * MINUTE).await.unwrap();
+    let run = state
+        .store
+        .schedule_occurrence("run-daily-2")
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(run.progress, Some(dure_app::ScheduleProgressV1::Progressed));
+    assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
+}
+
+#[tokio::test]
 async fn a_turn_at_nine_minutes_breaks_the_streak_even_if_the_provider_asks_later() {
     let (_root, state, start, path, mut host) = started().await;
+    host["providerConversationIdentity"] = Value::Null;
     host["agentRuntimeState"]["activity"] = json!("working");
     fs::write(&path, host.to_string()).unwrap();
     tick(&state, start + 9 * MINUTE).await.unwrap();
@@ -290,6 +359,7 @@ async fn a_gate_at_ten_minutes_takes_precedence_and_keeps_its_original_reason() 
         runtime["turn_failure"] = json!(failure);
         runtime["turn_completed_count"] = json!("1");
         fs::write(&path, host.to_string()).unwrap();
+        tick(&state, start + 9 * MINUTE).await.unwrap();
         tick(&state, start + 10 * MINUTE - 1).await.unwrap();
         assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
         tick(&state, start + 10 * MINUTE).await.unwrap();
@@ -304,4 +374,361 @@ async fn a_gate_at_ten_minutes_takes_precedence_and_keeps_its_original_reason() 
         tick(&state, start + 12 * MINUTE).await.unwrap();
         assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
     }
+}
+
+async fn check_terminal(provider: &str, evidence: &str) {
+    let (_root, state, start, path, mut host) = started_on(provider).await;
+    if evidence != "conversation" {
+        host["providerConversationIdentity"] = Value::Null;
+    }
+    let runtime = &mut host["agentRuntimeState"];
+    match evidence {
+        "background" => {
+            runtime["activity"] = json!("working");
+            runtime["background_work"] = json!(true);
+        }
+        "failure" => {
+            runtime["attention"] = json!("error");
+            runtime["attention_id"] = json!("failed");
+            runtime["turn_failure"] = json!("context_window_exceeded");
+        }
+        _ => {}
+    }
+    fs::write(path, host.to_string()).unwrap();
+    tick(&state, start + 10 * MINUTE).await.unwrap();
+    let run = state
+        .store
+        .schedule_occurrence("run-daily-2")
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
+    assert_eq!(run.progress, Some(dure_app::ScheduleProgressV1::Progressed));
+}
+
+#[tokio::test]
+async fn a_provider_conversation_is_progress_before_the_first_completion() {
+    check_terminal("codex", "conversation").await;
+}
+
+#[tokio::test]
+async fn claude_background_work_is_progress_after_stop() {
+    check_terminal("claude", "background").await;
+}
+
+#[tokio::test]
+async fn a_failed_terminal_turn_is_progress() {
+    check_terminal("codex", "failure").await;
+}
+
+#[tokio::test]
+async fn a_terminal_without_hooks_is_undecided() {
+    let (_root, _state, _, _, mut host) = started().await;
+    host["providerConversationIdentity"] = Value::Null;
+    host["agentRuntimeState"]["source"] = Value::Null;
+    // OpenCode can launch without its optional reporter.
+    for provider in ["kimi", "grok", "copilot", "amp", "opencode"] {
+        host["provider_id"] = json!(provider);
+        let observed = serde_json::from_value(host.clone()).unwrap();
+        assert!(
+            schedule_runtime::observation::terminal_turn(&observed).is_none(),
+            "{provider}"
+        );
+    }
+    host["agentRuntimeState"]["source"] = json!("provider_event");
+    let observed = serde_json::from_value(host).unwrap();
+    assert!(schedule_runtime::observation::terminal_turn(&observed).is_some());
+}
+
+async fn chat_ended(end: dure_app::AgentTimelineLifecycleStateV1) {
+    use child_result_delivery_tests::{ChatConversation, move_child_to_chat};
+    let (_root, state, start, _, _) = started().await;
+    let agent = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("run-daily-2")
+        .await
+        .unwrap()
+        .unwrap()
+        .plan
+        .agent_id;
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(&state, &agent).await,
+        sequence: 0,
+    };
+    let events = vec![
+        chat.lifecycle(
+            "start",
+            dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
+        ),
+        chat.lifecycle("end", end),
+    ];
+    chat.commit(&state, events).await;
+    tick(&state, start + 10 * MINUTE).await.unwrap();
+    assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
+    assert_eq!(
+        state
+            .store
+            .schedule_occurrence("run-daily-2")
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .progress,
+        Some(dure_app::ScheduleProgressV1::Progressed)
+    );
+}
+
+#[tokio::test]
+async fn a_failed_chat_turn_was_started() {
+    chat_ended(dure_app::AgentTimelineLifecycleStateV1::TurnFailed).await;
+}
+
+#[tokio::test]
+async fn a_canceled_chat_turn_was_started() {
+    chat_ended(dure_app::AgentTimelineLifecycleStateV1::TurnCanceled).await;
+}
+
+async fn recovery_before_ten_minutes(evidence: &str) {
+    let (_root, state, _, path, mut host) = started().await;
+    failed(&state, "daily", 3, "refused").await;
+    failed(&state, "daily", 4, "refused").await;
+    // The successful run came after all three failures, before another
+    // launch that is still too young to judge.
+    sqlx::query("UPDATE schedule_occurrences SET scheduled_for_ms = 300000, created_at_ms = 300000, updated_at_ms = 300000 WHERE scheduled_for_ms = 120000")
+        .execute(&database(&state).await).await.unwrap();
+    failed(&state, "daily", 7, "refused").await;
+    host["providerConversationIdentity"] = Value::Null;
+    if evidence == "running" {
+        host["agentRuntimeState"]["activity"] = json!("working");
+    } else if evidence == "report" {
+        let spawn = state
+            .store
+            .agent_spawn_receipt_by_idempotency_key("run-daily-2")
+            .await
+            .unwrap()
+            .unwrap();
+        let session = spawn
+            .completed
+            .iter()
+            .find_map(|stage| match &stage.evidence {
+                dure_app::AgentSpawnStageEvidenceV1::RuntimeLaunch { session, .. } => Some(session),
+                _ => None,
+            })
+            .unwrap();
+        fs::write(&path, host.to_string()).unwrap();
+        let mut body = existing_session_run_body();
+        body["session"] = json!(session);
+        let created =
+            invoke_orchestration(&state, "scheduled-report-enroll", "run.create", body).await;
+        complete_report(
+            &state,
+            &created["receipt"]["context"],
+            "scheduled-report-complete",
+            "Done",
+        )
+        .await;
+    } else {
+        host["agentRuntimeState"]["turn_completed_count"] = json!("1");
+    }
+    fs::write(path, host.to_string()).unwrap();
+    tick(&state, 14 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+    tick(&state, 17 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+}
+
+#[tokio::test]
+async fn a_newer_report_prevents_a_pause() {
+    recovery_before_ten_minutes("report").await;
+}
+
+#[tokio::test]
+async fn a_newer_running_turn_prevents_a_pause() {
+    recovery_before_ten_minutes("running").await;
+}
+
+#[tokio::test]
+async fn a_newer_finished_turn_prevents_a_pause() {
+    recovery_before_ten_minutes("finished").await;
+}
+
+async fn three_failures(state: &ServiceState, id: &str) {
+    state.store.put_schedule(&schedule(id), 0).await.unwrap();
+    for minute in 1..=3 {
+        failed(state, id, minute, "refused").await;
+    }
+}
+
+#[tokio::test]
+async fn pre_migration_rows_cannot_pause_a_repaired_schedule() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    three_failures(&state, "daily").await;
+    sqlx::query("UPDATE schedule_occurrences SET progress_json = NULL")
+        .execute(&database(&state).await)
+        .await
+        .unwrap();
+    tick(&state, 13 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+    assert_eq!(reason(&state, "run-daily-3").await, Value::Null);
+    failed(&state, "daily", 14, "refused").await;
+    tick(&state, 24 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "daily").await["enabled"], true);
+    assert_eq!(reason(&state, "run-daily-14").await, "start_failed");
+}
+
+#[tokio::test]
+async fn only_a_target_change_restarts_the_count() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    for id in ["changed", "renamed"] {
+        let mut request = schedule(id);
+        state.store.put_schedule(&request, 0).await.unwrap();
+        for minute in 1..=2 {
+            failed(&state, id, minute, "refused").await;
+        }
+        request.expected_revision = 1;
+        request.idempotency_key = format!("edit-{id}");
+        request.name = "Renamed".into();
+        request.timezone = "Asia/Seoul".into();
+        if id == "changed" {
+            let dure_app::ScheduleTargetV1::RunTemplate(template) = &mut request.target else {
+                unreachable!()
+            };
+            template.prompt = "Another task".into();
+        }
+        state
+            .store
+            .put_schedule(&request, 3 * MINUTE)
+            .await
+            .unwrap();
+        failed(&state, id, 4, "refused").await;
+    }
+    tick(&state, 14 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "renamed").await["enabled"], false);
+    assert_eq!(shown(&state, "changed").await["enabled"], true);
+}
+
+#[tokio::test]
+async fn review_stops_after_a_day_and_excludes_manual_older_and_disabled_runs() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    for id in ["off", "on", "gone"] {
+        three_failures(&state, id).await;
+    }
+    let db = database(&state).await;
+    sqlx::query("UPDATE schedules SET enabled = 0 WHERE schedule_id = 'off'")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE schedules SET deleted_at_ms = 1 WHERE schedule_id = 'gone'")
+        .execute(&db)
+        .await
+        .unwrap();
+    failed(&state, "on", 4, "refused").await;
+    state
+        .store
+        .run_schedule_once(&schedule("on").schedule_id, 1, "manual", 0)
+        .await
+        .unwrap();
+    state
+        .store
+        .finish_schedule_launch("manual", None, Some("refused"), 0)
+        .await
+        .unwrap();
+    tick(&state, 14 * MINUTE).await.unwrap();
+    for key in ["run-off-1", "run-gone-3", "run-on-1", "manual"] {
+        assert_eq!(reason(&state, key).await, Value::Null, "{key}");
+    }
+    assert_eq!(shown(&state, "on").await["enabled"], false);
+    three_failures(&state, "old").await;
+    tick(&state, 1444 * MINUTE).await.unwrap();
+    assert_eq!(shown(&state, "old").await["enabled"], true);
+    assert_eq!(reason(&state, "run-old-3").await, Value::Null);
+}
+
+async fn independent_schedules(fault: &'static str) {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    three_failures(&state, "bad").await;
+    three_failures(&state, "other").await;
+    let mut due = schedule("due");
+    due.expression = "13 * * * *".into();
+    state.store.put_schedule(&due, 0).await.unwrap();
+    sqlx::query(fault)
+        .execute(&database(&state).await)
+        .await
+        .unwrap();
+    let _ = tick(&state, 13 * MINUTE).await;
+    assert_eq!(shown(&state, "other").await["enabled"], false);
+    assert_eq!(
+        state
+            .store
+            .schedule_occurrences(Some(&due.schedule_id), 2)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_bad_occurrence_does_not_hide_other_schedules() {
+    independent_schedules(
+        "UPDATE schedule_occurrences SET progress_json = 'bad' WHERE schedule_id = 'bad'",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_bad_schedule_does_not_hide_other_schedules() {
+    independent_schedules(
+        "UPDATE schedules SET run_template_json = 'bad' WHERE schedule_id = 'bad'",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_progress_write_failure_does_not_hide_other_schedules() {
+    independent_schedules("CREATE TRIGGER refuse_progress BEFORE UPDATE OF progress_json ON schedule_occurrences WHEN NEW.schedule_id = 'bad' BEGIN SELECT RAISE(ABORT, 'lost progress'); END").await;
+}
+
+#[tokio::test]
+async fn the_whole_review_has_one_deadline_and_the_due_minute_still_fires() {
+    let (_root, state, start, _, _) = started().await;
+    let mut due = schedule("due");
+    let dure_app::ScheduleTargetV1::RunTemplate(template) = &mut due.target else {
+        unreachable!()
+    };
+    template.project_id = dure_app::ProjectIdV1::new("gone").unwrap();
+    due.expression = "13 * * * *".into();
+    state.store.put_schedule(&due, 0).await.unwrap();
+    let agent = state
+        .store
+        .agent_spawn_receipt_by_idempotency_key("run-daily-2")
+        .await
+        .unwrap()
+        .unwrap()
+        .plan
+        .agent_id;
+    let guard = crate::HMUX_TEST_QUERY_LOCK.lock().await;
+    let work = tick(&state, start + 10 * MINUTE + 59_999);
+    tokio::pin!(work);
+    tokio::select! {
+        _ = &mut work => panic!("the Host was never inspected"),
+        _ = async { while !state.agent_operations.in_use(&agent) { tokio::task::yield_now().await; } } => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    tokio::time::resume();
+    let result = tokio::time::timeout(Duration::from_secs(5), work).await;
+    drop(guard);
+    result
+        .expect("the review must not wait for this Host")
+        .unwrap();
+    let runs = state
+        .store
+        .schedule_occurrences(Some(&due.schedule_id), 2)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].trigger.scheduled_for_ms(), Some(13 * MINUTE));
+    assert_eq!(reason(&state, "run-daily-2").await, Value::Null);
 }

@@ -252,10 +252,12 @@ pub enum ScheduleBlockReasonV1 {
 }
 
 /// A decision survives a restart. The Host's turn count or the Chat's
-/// completion sequence distinguishes an earlier turn from a later one.
+/// start sequence distinguishes an earlier turn from a later one.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleProgressV1 {
+    /// Only new timed Runs are admitted for review. Migrated rows stay NULL.
+    Undecided,
     Progressed,
     Blocked {
         reason: ScheduleBlockReasonV1,

@@ -1,25 +1,37 @@
 //! Read-only projection of the current runtime authority. Launch acceptance,
 //! Host attention and the retained Dispatch report remain separate facts.
 use super::*;
-use crate::agent_conversation_outcome::{ConversationAttention, latest_turn_completed};
+use crate::agent_conversation_outcome::ConversationAttention;
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::agent_runtime_transition_apply::deferred::{MessageWake, message_wake};
 use crate::hmux_session_inspection::AgentRuntimeAttention;
 use dure_app::{
     AccountRecoveryCauseV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeTransitionStateV1,
     AgentSpawnJournalStore, ScheduleBlockReasonV1 as Reason, ScheduleLaunchStateV1,
+    ScheduleProgressV1 as Progress,
 };
 use futures_util::{StreamExt, stream};
 
 pub(super) async fn occurrences(
     state: &ServiceState,
     occurrences: &[ScheduleOccurrenceRecordV2],
+    include_runtime: bool,
+    progress: bool,
 ) -> Value {
     // One shared budget bounds the whole history read, including stale Hosts.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
     let values: Vec<Value> = stream::iter(occurrences.to_vec())
         .map(|occurrence| async move {
             let mut value = json!(occurrence);
+            if progress
+                && !occurrence.run.as_ref().is_some_and(|run| run.completed)
+                && let Some(Progress::Blocked { reason, .. }) = occurrence.progress
+            {
+                value["blockedReason"] = json!(reason);
+            }
+            if !include_runtime {
+                return value;
+            }
             if let Some(folder) = waits_about(state, &occurrence).await {
                 value["runtime"] = json!({
                     "state": "unavailable",
@@ -44,8 +56,15 @@ pub(super) async fn occurrences(
             let observed = tokio::time::timeout_at(deadline, runtime(state, &occurrence))
                 .await
                 .unwrap_or(Err("schedule_runtime_observation_timeout"));
-            let mut runtime =
-                observed.unwrap_or_else(|code| json!({"state": "unavailable", "errorCode": code}));
+            let (mut runtime, turn) = observed
+                .unwrap_or_else(|code| (json!({"state": "unavailable", "errorCode": code}), None));
+            // Paused schedules are no longer polled. A requested live read
+            // can still show that a previously blocked Run went on to work.
+            if value.get("blockedReason").is_some()
+                && turn.is_some_and(|t| t.decision(occurrence.progress) == Progress::Progressed)
+            {
+                value = json!(occurrence);
+            }
             runtime["observedAtMs"] = json!(now_ms().unwrap_or(0));
             value["runtime"] = runtime;
             value
@@ -77,11 +96,13 @@ pub(super) async fn waits_about(
 async fn runtime(
     state: &ServiceState,
     occurrence: &ScheduleOccurrenceRecordV2,
-) -> Result<Value, &'static str> {
+) -> Result<(Value, Option<Turn>), &'static str> {
     if let Some(agent) = &occurrence.agent_id {
-        return prompted_agent_runtime(state, agent).await;
+        return Ok((prompted_agent_runtime(state, agent).await?, None));
     }
-    agent_runtime(state, &spawned_agent(state, occurrence).await?).await
+    let agent = spawned_agent(state, occurrence).await?;
+    let _guard = state.agent_operations.acquire(&agent).await;
+    stands(state, read(state, &agent).await?).await
 }
 
 async fn spawned_agent(
@@ -107,10 +128,29 @@ async fn spawned_agent(
 /// The turn behind the display state. A queued Chat input can look busy
 /// before any turn runs. A terminal can look idle after many finished turns.
 #[derive(Default)]
-pub(super) struct Turn {
-    pub completed: u64,
-    pub running: bool,
-    pub gate: Option<Reason>,
+pub(crate) struct Turn {
+    sequence: u64,
+    working: bool,
+    gate: Option<Reason>,
+}
+
+impl Turn {
+    pub(super) fn decision(&self, previous: Option<Progress>) -> Progress {
+        if let Some(blocked @ Progress::Blocked { turn, .. }) = previous {
+            return if self.gate.is_none() && (self.working || self.sequence > turn) {
+                Progress::Progressed
+            } else {
+                blocked
+            };
+        }
+        if self.gate.is_none() && (self.working || self.sequence > 0) {
+            return Progress::Progressed;
+        }
+        Progress::Blocked {
+            reason: self.gate.unwrap_or(Reason::NoTurn),
+            turn: self.sequence,
+        }
+    }
 }
 
 pub(super) async fn turn(
@@ -135,6 +175,7 @@ const SLEEPING: &str = "schedule_runtime_sleeping";
 
 /// The runtime state of one agent a schedule started, whichever interface it
 /// runs on.
+#[cfg(test)]
 pub(crate) async fn agent_runtime(
     state: &ServiceState,
     agent: &dure_app::AgentIdV1,
@@ -266,12 +307,14 @@ async fn stands(
                     .and_then(|failure| account_gate(failure.reason)),
                 ConversationAttention::None => None,
             };
-            let turn = latest_turn_completed(&state.store, &binding)
+            let turn = state
+                .store
+                .latest_agent_turn_started(&binding)
                 .await
                 .ok()
                 .map(|sequence| Turn {
-                    completed: sequence.unwrap_or_default() as u64,
-                    running: page.active_turn.is_some(),
+                    sequence: sequence.unwrap_or_default() as u64,
+                    working: page.active_turn.is_some(),
                     gate,
                 });
             return Ok((display, turn));
@@ -299,8 +342,7 @@ async fn stands(
         }
     };
     let signed_out = observed.is_signed_out();
-    let completed = observed.turn_completed_count();
-    let Some(runtime) = observed.agent_runtime_state else {
+    let Some(runtime) = &observed.agent_runtime_state else {
         return Ok((
             json!({"state": "unavailable", "session": session, "errorCode": "hmux_agent_runtime_state_unavailable"}),
             None,
@@ -313,6 +355,23 @@ async fn stands(
     if signed_out {
         value["signedOut"] = json!(true);
     }
+    Ok((value, terminal_turn(&observed)))
+}
+
+pub(crate) fn terminal_turn(observed: &crate::HmuxSessionInspection) -> Option<Turn> {
+    // The bundled providers always launch with their integration, even
+    // before someone reviews Codex's hooks. An optional reporter may be
+    // absent, so wait for the provider's own event in that case.
+    let provider = observed.provider_id.as_str();
+    let reports = matches!(provider, "codex" | "claude")
+        || (dure_app::MANAGED_HOOK_PROVIDERS_V1.contains(&provider)
+            && (dure_app::managed_hook_integration_required_v1(provider)
+                || observed.provider_reported()));
+    if !reports {
+        return None;
+    }
+    let runtime = observed.agent_runtime_state.as_ref()?;
+    let signed_out = observed.is_signed_out();
     let gate = match runtime.attention {
         AgentRuntimeAttention::InputRequired if signed_out => Some(Reason::SignIn),
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => {
@@ -321,12 +380,13 @@ async fn stands(
         AgentRuntimeAttention::Error => runtime.turn_failure().and_then(account_gate),
         AgentRuntimeAttention::None => None,
     };
-    Ok((
-        value,
-        completed.map(|completed| Turn {
-            completed,
-            running: runtime.is_turn_running(),
-            gate,
-        }),
-    ))
+    let sequence = observed.turn_completed_count()?;
+    Some(Turn {
+        sequence,
+        working: runtime.is_turn_running()
+            || observed.has_background_work()
+            || observed.last_turn_failure().is_some()
+            || (sequence == 0 && observed.provider_conversation_identity.is_some()),
+        gate,
+    })
 }

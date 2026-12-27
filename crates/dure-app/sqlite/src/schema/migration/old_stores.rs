@@ -394,6 +394,20 @@ async fn schedule_progress_migration_preserves_v103_launch_states_and_starts_und
     .await
     .unwrap();
     assert_eq!(states, ["pending", "started", "failed"]);
+    // Make the migrated rows visible to a live scheduler without issuing
+    // a new revision that would itself reset the count.
+    sqlx::query("UPDATE schedules SET deleted_at_ms = NULL, enabled = 1")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let id = dure_app::ScheduleIdV1::new("schedules.schedule_id").unwrap();
+    assert!(
+        store
+            .schedule_progress_window(&id, 1700001000000, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     store.close().await;
 }
 

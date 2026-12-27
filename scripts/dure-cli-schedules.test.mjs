@@ -192,7 +192,35 @@ describe("dure schedule", () => {
     ["start_failed", "agent failed to start"],
   ])("explains %s on the occurrence line", (blockedReason, words) => {
     const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason };
-    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked (${words})`);
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it.each([
+    ["start_failed", "hmux_managed_runtime_failed", "Start failed: hmux_managed_runtime_failed; inspect with dure runs show spawn-1"],
+    ["sign_in", "codex_app_server_credential_unavailable", "Start blocked: the provider is not signed in on the backend host; sign in there with the provider's CLI (see dure accounts --help), then run again"],
+    ["folder_trust", "agent_spawn_folder_not_trusted", "Not started: the person didn't trust its folder in Dure"],
+    ["folder_trust", "schedule_skipped_folder_question", "Skipped: an earlier run was waiting for the person's answer about its folder"],
+  ])("keeps the recovery advice for %s (%s)", (blockedReason, errorCode, words) => {
+    const occurrence = { idempotencyKey: "run", launchState: "failed", operationId: "spawn-1", blockedReason, errorCode };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence })).toBe(`run — Blocked: ${words}`);
+  });
+
+  it("keeps the question on a blocked run", () => {
+    const occurrence = { idempotencyKey: "run", launchState: "started", blockedReason: "question",
+      runtime: { state: "observed", attention: "approval_required" } };
+    expect(formatScheduleCommand({ kind: "dure.schedules.inspect", occurrence }))
+      .toBe("run — Blocked: Waiting for approval; awaiting report");
+  });
+
+  it.each(["help", "README.md", "skills/dure/GUIDE.md"])("explains automatic pauses in %s", (source) => {
+    const text = (source === "help"
+      ? spawnSync(process.execPath, [cliPath, "schedule", "--help"], { encoding: "utf8" }).stdout
+      : readFileSync(new URL(`../cli/${source}`, import.meta.url), "utf8")).replace(/\s+/gu, " ");
+    expect(text).toContain("three timed runs in a row");
+    expect(text).toContain("10 minutes");
+    expect(text).toContain("the waiting run starts");
+    expect(text).toContain("the schedule stays off");
+    expect(text).toContain("dure schedule set ID --enabled --expected-revision N");
   });
 
   it.each([
@@ -218,7 +246,7 @@ describe("dure schedule", () => {
       expect(text.split("\n")).toContain("morning-triage paused itself after 3 runs made no progress (sign-in required). Off since 2023-11-14T22:24:00.000Z. Resume with dure schedule set morning-triage --expected-revision 1 --enabled --backend remote");
       expect(item).toMatchObject({ enabled: false, autoPause: { reason: "sign_in", atMs: 1700000640000 } });
     } else {
-      expect(text).toContain("Blocked (sign-in required)");
+      expect(text).toContain("Blocked: sign-in required");
       expect(item).toMatchObject({ launchState: "started", blockedReason: "sign_in" });
     }
   });

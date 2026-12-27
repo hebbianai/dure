@@ -78,6 +78,14 @@ export const SCHEDULE_COMMANDS = Object.freeze({
   ],
   notes: [
     {
+      about: ["list", "show", "set", "runs", "inspect"],
+      text: `A schedule that starts agents pauses itself after three timed runs in a row without progress.
+A run counts if it fails to start, reports no turn within 10 minutes, or is still waiting
+for an answer, sign-in, folder trust or a usage limit to reset at that point.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run dure schedule set ID --enabled --expected-revision N with the revision from show.`,
+    },
+    {
       text: `All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
 The local or SSH control plane must be running; the IDE can be closed.`,
     },

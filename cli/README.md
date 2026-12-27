@@ -261,6 +261,12 @@ and resume it with `--enabled`. The same command can change `--cron`, `--timezon
 `--name`, `--prompt`, `--model` or `--effort`. It keeps the schedule's other fields,
 its ID and its revision history, and the backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+A run counts if it fails to start, reports no turn within 10 minutes, or is still waiting
+for an answer, sign-in, folder trust or a usage limit to reset at that point.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 A scheduled run whose provider doesn't trust its folder waits for the person's
 answer in Dure while the app is open on the backend's computer. `dure schedule
 runs` names the folder, and only the person can answer. Runs of the schedule that

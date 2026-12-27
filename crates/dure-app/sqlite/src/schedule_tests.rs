@@ -39,6 +39,40 @@ fn put_request() -> SchedulePutRequestV1 {
 }
 
 #[tokio::test]
+async fn schedule_progress_only_reviews_the_last_three_mature_runs_and_every_newer_one() {
+    let root = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("store.sqlite"))
+        .await
+        .unwrap();
+    let schedule = store.put_schedule(&put_request(), 0).await.unwrap();
+    for minute in 1..=14 {
+        let at = minute * 60_000;
+        let key = format!("run-{minute}");
+        store
+            .claim_schedule_occurrence(&schedule.schedule_id, 1, at, &key, at)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .finish_schedule_launch(&key, Some(&key), None, at)
+            .await
+            .unwrap();
+    }
+    let window = store
+        .schedule_progress_window(&schedule.schedule_id, 240_000, 0)
+        .await
+        .unwrap();
+    let keys: std::collections::BTreeSet<_> = window
+        .iter()
+        .map(|(run, _)| run.idempotency_key.clone())
+        .collect();
+    assert_eq!(
+        keys,
+        (2..=14).map(|minute| format!("run-{minute}")).collect()
+    );
+}
+
+#[tokio::test]
 async fn schedule_progress_checks_new_launches_without_starving_older_blocked_runs() {
     use dure_app::{ScheduleBlockReasonV1, ScheduleProgressV1};
     let root = TempDir::new().unwrap();
@@ -71,14 +105,19 @@ async fn schedule_progress_checks_new_launches_without_starving_older_blocked_ru
                 .unwrap();
         }
     }
-    let mut seen = std::collections::BTreeSet::new();
-    for pass in 0..4 {
-        let due = store.schedule_progress_due(180_000, 2, pass).await.unwrap();
-        assert!(due.len() <= 2);
-        assert!(due.iter().any(|(run, _)| run.idempotency_key == "launch-3"));
-        seen.extend(due.into_iter().map(|(run, _)| run.idempotency_key));
-    }
-    assert_eq!(seen.len(), 3);
+    let due = store
+        .schedule_progress_window(&schedule.schedule_id, 180_000, 0)
+        .await
+        .unwrap();
+    let keys: Vec<_> = due
+        .iter()
+        .map(|(run, _)| run.idempotency_key.as_str())
+        .collect();
+    assert_eq!(keys, ["launch-3", "launch-2", "launch-1"]);
+    assert!(matches!(
+        due[2].0.progress,
+        Some(ScheduleProgressV1::Blocked { .. })
+    ));
 }
 
 /// The target as its column holds it.

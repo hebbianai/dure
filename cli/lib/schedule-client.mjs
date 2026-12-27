@@ -634,7 +634,16 @@ function promptStatus(occurrence) {
 export function occurrenceStatus(occurrence) {
   if (occurrence.agentId !== undefined) return promptStatus(occurrence);
   if (occurrence.run?.completed) return "Report received";
-  if (occurrence.blockedReason) return `Blocked (${BLOCK_REASONS[occurrence.blockedReason]})`;
+  const status = scheduleRuntimeStatus(occurrence.runtime);
+  if (occurrence.blockedReason) {
+    const detail = occurrence.launchState === "failed" || occurrence.run?.blockedBy ||
+      ["signedOut", "folderWaits", "inputRequired", "approvalRequired"].includes(status);
+    return `Blocked: ${detail ? runStatus(occurrence, status) : BLOCK_REASONS[occurrence.blockedReason]}`;
+  }
+  return runStatus(occurrence, status);
+}
+
+function runStatus(occurrence, runtimeStatus) {
   if (occurrence.run?.blockedBy) return "Awaiting decision";
   if (occurrence.launchState === "failed") {
     if (occurrence.errorCode === "schedule_claude_project_trust_required") return "Not started: Claude doesn't trust its folder. Run it again while Dure is open there, and Dure asks the person";
@@ -646,7 +655,6 @@ export function occurrenceStatus(occurrence) {
     // A launch that got past preview has a Run record naming the failed stage.
     return `Start failed: ${occurrence.errorCode}${occurrence.operationId ? `; inspect with dure runs show ${occurrence.operationId}` : ""}`;
   }
-  const runtimeStatus = scheduleRuntimeStatus(occurrence.runtime);
   if (occurrence.launchState === "pending") {
     if (runtimeStatus !== "folderWaits") return "Queued";
     const { folder } = occurrence.runtime;

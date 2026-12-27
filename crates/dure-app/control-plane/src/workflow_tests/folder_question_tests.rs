@@ -893,6 +893,45 @@ async fn ran(state: &ServiceState, at_ms: i64) -> Vec<dure_app::ScheduleOccurren
 }
 
 #[tokio::test]
+async fn trusting_a_folder_after_an_automatic_pause_starts_only_the_waiting_run() {
+    let on = untrusting().await;
+    let state = &on.state;
+    let _app = state.folder_questions.changes().feed();
+    let run = scheduled(&on).await;
+    let asked = questions(state).await;
+    ran(state, 180_000).await;
+    ran(state, 240_000).await;
+    // Skips use the launcher clock. Put them on the fixture clock.
+    let db = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE schedule_occurrences SET updated_at_ms = created_at_ms")
+        .execute(&db)
+        .await
+        .unwrap();
+    let due = 240_000 + 600_000;
+    ran(state, due).await;
+    let schedule = || async {
+        state
+            .store
+            .schedule(&run.schedule_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let paused = schedule().await;
+    assert!(!paused.enabled);
+    assert!(paused.auto_pause.is_some());
+    on.given.store(true, Ordering::SeqCst);
+    settle(state, &asked[0], "go_on").await.unwrap();
+    ran(state, due + 60_000).await;
+    assert_eq!(on.launcher.requests().len(), 1);
+    assert_eq!(schedule().await, paused);
+}
+
+#[tokio::test]
 async fn a_scheduled_run_waiting_ten_minutes_names_folder_trust() {
     let on = untrusting().await;
     let state = &on.state;

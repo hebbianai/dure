@@ -66,20 +66,7 @@ impl ScheduleForm {
         records: &[ScheduleOccurrenceRecordV2],
         include_runtime: bool,
     ) -> Value {
-        let mut values = if include_runtime {
-            observation::occurrences(state, records).await
-        } else {
-            json!(records)
-        };
-        if self.progress {
-            for (index, record) in records.iter().enumerate() {
-                if let Some(dure_app::ScheduleProgressV1::Blocked { reason, .. }) = record.progress
-                {
-                    values[index]["blockedReason"] = json!(reason);
-                }
-            }
-        }
-        values
+        observation::occurrences(state, records, include_runtime, self.progress).await
     }
 
     /// Whether this client reads the occurrence: one of a schedule it reads.

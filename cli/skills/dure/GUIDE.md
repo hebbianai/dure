@@ -984,6 +984,12 @@ To pause a schedule, use `schedule set --disabled`, and resume it with
 is kept, and the schedule keeps its ID and revision history. Read the revision
 from `schedule show`. The backend refuses a stale revision.
 
+A schedule that starts agents pauses itself after three timed runs in a row without progress.
+A run counts if it fails to start, reports no turn within 10 minutes, or is still waiting
+for an answer, sign-in, folder trust or a usage limit to reset at that point.
+If you trust the folder after the pause, the waiting run starts, but the schedule stays off
+until you run `dure schedule set ID --enabled --expected-revision N` with the revision from `show`.
+
 With no `--project` or `--path`, the backend resolves the current directory.
 Schedules use an isolated Git worktree by default. For operational tasks, pass
 `--no-worktree` to run in the registered project root, including a non-Git folder:
