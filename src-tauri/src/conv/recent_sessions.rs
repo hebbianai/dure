@@ -321,7 +321,7 @@ fn referenced_directory(marker: &Path, prefix: &str) -> Option<PathBuf> {
     } else {
         marker.parent()?.join(value)
     };
-    fs::canonicalize(resolved).ok().filter(|path| path.is_dir())
+    dunce::canonicalize(resolved).ok().filter(|path| path.is_dir())
 }
 
 fn normalized_remote_path(host: &str, port: Option<u16>, path: &str) -> Option<String> {
@@ -401,7 +401,7 @@ fn origin_remote_identity(config: &str) -> Option<String> {
 fn repository_metadata(root: &Path) -> Option<(PathBuf, Option<String>)> {
     let marker = root.join(".git");
     let git_dir = if marker.is_dir() {
-        fs::canonicalize(marker).ok()?
+        dunce::canonicalize(marker).ok()?
     } else if marker.is_file() {
         referenced_directory(&marker, "gitdir:")?
     } else {
@@ -430,10 +430,10 @@ fn local_location(cwd: &str) -> LocalLocation {
         }
     }
     if nearest_existing.is_dir() {
-        let mut ancestor = fs::canonicalize(&nearest_existing).unwrap_or(nearest_existing);
+        let mut ancestor = dunce::canonicalize(&nearest_existing).unwrap_or(nearest_existing);
         loop {
             if let Some((common_dir, remote_identity)) = repository_metadata(&ancestor) {
-                let canonical_cwd = fs::canonicalize(original)
+                let canonical_cwd = dunce::canonicalize(original)
                     .unwrap_or_else(|_| original.to_path_buf())
                     .to_string_lossy()
                     .into_owned();
@@ -451,7 +451,7 @@ fn local_location(cwd: &str) -> LocalLocation {
         }
     }
 
-    let cwd = fs::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
+    let cwd = dunce::canonicalize(original).unwrap_or_else(|_| original.to_path_buf());
     (
         cwd.to_string_lossy().into_owned(),
         None,
@@ -2822,7 +2822,7 @@ mod tests {
     #[test]
     fn remote_location_script_mirrors_the_local_repository_reader() {
         let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temporary.path()).unwrap();
         let repo = root.join("repo");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::write(
@@ -3046,7 +3046,7 @@ mod tests {
 
         assert_eq!(
             codex_state_database_path(&account_root, None),
-            fs::canonicalize(canonical_root)
+            dunce::canonicalize(canonical_root)
                 .unwrap()
                 .join("state_5.sqlite")
         );
@@ -3992,6 +3992,7 @@ mod tests {
 
     /// A rollout Codex compressed is listed with what its plain file showed:
     /// its latest turns and the settings its last turn ran with.
+    #[cfg(unix)]
     #[test]
     fn a_compressed_codex_rollout_is_listed_with_its_latest_turns() {
         let temporary = tempfile::tempdir().unwrap();
@@ -4131,6 +4132,7 @@ mod tests {
         assert!(record.recent_turns.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_working_directory_many_conversations_share_is_looked_up_once() {
         let mut records = ["/work/a", "/work/b", "/work/a", "/work/a"]
@@ -4446,14 +4448,14 @@ mod tests {
             working_directory_available,
         ) = local_location(&nested_child.to_string_lossy());
         assert!(working_directory_available);
-        assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
+        assert_eq!(cwd, dunce::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
             repository_root,
-            Some(fs::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
+            Some(dunce::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_common_dir,
-            Some(fs::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
+            Some(dunce::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_remote_identity.as_deref(),
@@ -4471,14 +4473,14 @@ mod tests {
             working_directory_available,
         ) = local_location(&alias_child.to_string_lossy());
         assert!(working_directory_available);
-        assert_eq!(cwd, fs::canonicalize(&nested_child).unwrap().to_string_lossy());
+        assert_eq!(cwd, dunce::canonicalize(&nested_child).unwrap().to_string_lossy());
         assert_eq!(
             repository_root,
-            Some(fs::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
+            Some(dunce::canonicalize(&nested).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_common_dir,
-            Some(fs::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
+            Some(dunce::canonicalize(&common_dir).unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
             repository_remote_identity.as_deref(),
@@ -4507,7 +4509,7 @@ mod tests {
             working_directory_available,
         ) = local_location(&standalone.to_string_lossy());
         assert!(working_directory_available);
-        assert_eq!(cwd, fs::canonicalize(&standalone).unwrap().to_string_lossy());
+        assert_eq!(cwd, dunce::canonicalize(&standalone).unwrap().to_string_lossy());
         assert_eq!(repository_root, None);
         assert_eq!(repository_common_dir, None);
         assert_eq!(repository_remote_identity, None);

@@ -44,7 +44,8 @@ use crate::backend_log::{
 use crate::child_result_delivery::ChildParent;
 use crate::first_prompt::{FirstPrompt, HeldFor};
 use crate::hmux_session_inspection::HmuxSessionInspection;
-use crate::phone_hub::personal_route::{Typing, TypingAttempt};
+use crate::phone_hub::personal_route::{Typing as WorkTyping, TypingAttempt};
+use crate::pull_requests::follow::Failure;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
@@ -384,7 +385,7 @@ impl AgentInbox {
         }
     }
 
-    /// A Work delivery carries its receipt through a possible wake. Only
+    /// A delivery carries its receipt through a possible wake. Only
     /// the terminal fallback needs it: the other inboxes persist the IDs.
     pub(crate) async fn deliver_with(
         self,
@@ -503,13 +504,23 @@ fn wake_and_deliver<'a>(
 
 /// Takes back a Message its sender has given up, where it still waits in the
 /// queue of the agent's conversation, so that no later turn starts with it.
-/// Answers `None` once nothing of it is left to start, or how it stands
-/// where a turn took it meanwhile. A Message a Session's inbox holds, or
-/// that was typed, is past taking back.
+/// Answers `None` if we withdrew it or nothing was queued. An input
+/// already cancelled or taken returns that outcome instead. A Message
+/// already typed or in a Session's inbox is past taking back.
 pub(crate) async fn withdraw(
     state: &ServiceState,
     agent_id: &dure_app::AgentIdV1,
     ids: &InboxMessageIds,
+) -> Result<Option<Handed>, BackendDispatchError> {
+    queued_input(state, agent_id, ids, true).await
+}
+
+/// Inspect a queued input even if its sender is still waiting for fresh evidence.
+pub(crate) async fn queued_input(
+    state: &ServiceState,
+    agent_id: &dure_app::AgentIdV1,
+    ids: &InboxMessageIds,
+    cancel: bool,
 ) -> Result<Option<Handed>, BackendDispatchError> {
     let conversations = &state.agent_conversations;
     let binding = conversations.service().binding_for_agent(agent_id).await;
@@ -523,10 +534,9 @@ pub(crate) async fn withdraw(
     let Some(kept) = kept_input(state, &session, &input).await? else {
         return Ok(None);
     };
-    match Handed::kept(state, agent_id, &kept).await? {
-        Handed::Withdrawn => return Ok(None),
-        Handed::Taken => return Ok(Some(Handed::Taken)),
-        Handed::Waits => {}
+    let handed = Handed::kept(state, agent_id, &kept).await?;
+    if handed != Handed::Waits || !cancel {
+        return Ok(Some(handed));
     }
     let withdrawal = dure_app::AgentCancelQueuedTurnV1 {
         schema_version: 1,
@@ -687,6 +697,25 @@ async fn open_message(
     }
 }
 
+/// A sender that must remember the final Host call across restarts.
+pub(crate) enum Typing<'a> {
+    Work(WorkTyping<'a>),
+    Checks(&'a Failure),
+}
+
+impl Typing<'_> {
+    async fn record(
+        &self,
+        state: &ServiceState,
+        sending: bool,
+    ) -> Result<(), BackendDispatchError> {
+        match self {
+            Self::Work(work) => work.record(sending).await,
+            Self::Checks(f) => f.typing(state, sending).await,
+        }
+    }
+}
+
 /// Types one Message into a terminal that has no inbox: its title, then its
 /// body, which says how to answer. It goes as an inbox wake does
 /// ([`interaction_wake::prepare_wake_request`]): the Host types it at the
@@ -728,7 +757,7 @@ async fn type_message(
             .map_err(BackendDispatchError::from)?
     };
     if let Some(typing) = &typing {
-        typing.record(true).await?;
+        typing.record(state, true).await?;
     }
     let outcome = match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(_) => TypingOutcome::Accepted,
@@ -745,7 +774,10 @@ async fn type_message(
                     let sender = match typing {
                         Some(typing) => HeldFor::Note(HeldNote {
                             key,
-                            attempt: typing.attempt(),
+                            attempt: match typing {
+                                Typing::Work(work) => HeldAttempt::Work(work.attempt()),
+                                Typing::Checks(f) => HeldAttempt::Checks(f.clone()),
+                            },
                         }),
                         None => HeldFor::Message(Box::new(HeldMessage(message))),
                     };
@@ -756,7 +788,7 @@ async fn type_message(
         }
         Err(failure) if !failure.may_have_written => {
             if let Some(typing) = typing {
-                typing.record(false).await?;
+                typing.record(state, false).await?;
             }
             return Err(failure.code.into());
         }
@@ -764,7 +796,7 @@ async fn type_message(
         Err(_) => TypingOutcome::Uncertain,
     };
     if matches!(outcome, TypingOutcome::Accepted)
-        && let Some(typing) = typing
+        && let Some(Typing::Work(typing)) = typing
     {
         typing.confirmed();
     }
@@ -785,11 +817,16 @@ async fn held_prompt(state: &ServiceState, session: &WorkflowSessionGenerationV1
     }
 }
 
-/// A Work message its agent's Host holds as the agent's first prompt.
+enum HeldAttempt {
+    Work(TypingAttempt),
+    Checks(Failure),
+}
+
+/// A tracked message the Host holds as the agent's first prompt.
 pub(crate) struct HeldNote {
     /// Its key in [`TypedMessages`], which its line in Work reads.
     key: String,
-    attempt: TypingAttempt,
+    attempt: HeldAttempt,
 }
 
 impl HeldNote {
@@ -813,7 +850,12 @@ impl HeldNote {
         let arrived = outcome == TypingOutcome::Accepted;
         state.typed_messages.settle(&self.key, outcome);
         if arrived {
-            self.attempt.arrived(state).await;
+            match self.attempt {
+                HeldAttempt::Work(work) => work.arrived(state).await,
+                HeldAttempt::Checks(f) => {
+                    let _ = f.record(state, "told").await;
+                }
+            }
         }
     }
 }

@@ -57,6 +57,47 @@ describe("deriveAttentionResolution", () => {
     expect(r.bumps).toEqual([{ agentId: "a", kind: "approval" }]);
   });
 
+  it("resolves a usage-limit stop to limit with failure episode kind and does not re-bump when limitReached arrives (#4724)", () => {
+    const error = {
+      terminalEpoch: "epoch-1",
+      lifecycle: "running",
+      activity: "waiting",
+      attention: "error",
+      attentionId: "err-1",
+    } as const;
+    const direct = deriveAttentionResolution(
+      prev({ a: "working" }),
+      [src("a", { hmux: { ...error, turnFailure: "usage_limit" } })],
+      {},
+    );
+    expect(direct.displayStates.a).toBe("limit");
+    expect(direct.bumps).toEqual([
+      { agentId: "a", kind: "failure", eventId: "hmux:sess-a:epoch-1:attention:err-1" },
+    ]);
+    // An unnamed error followed by a matching backend limitReached upgrades
+    // the display state to limit without raising a second episode.
+    const first = deriveAttentionResolution(
+      prev({ b: "working" }),
+      [src("b", { hmux: error })],
+      {},
+    );
+    expect(first.displayStates.b).toBe("error");
+    expect(first.bumps).toHaveLength(1);
+    const upgraded = deriveAttentionResolution(
+      prev({ b: first.displayStates.b }),
+      [
+        src("b", {
+          hmux: error,
+          limitReached: { terminalEpoch: "epoch-1", attentionId: "err-1" },
+        }),
+      ],
+      {},
+      { approvalSignatures: first.approvalSignatures },
+    );
+    expect(upgraded.displayStates.b).toBe("limit");
+    expect(upgraded.bumps).toEqual([]);
+  });
+
   /** #3928: the lists show the failure again once the backend says that the
    * agent rests; the session itself ended. */
   it("tells of nothing when a failed agent's session ends, and keeps since when it waits", () => {
@@ -412,7 +453,7 @@ describe("deriveAttentionResolution", () => {
       expect(look(failed({ faultOver: { ...over, outcome: "went_on" } }), 137_000, silent).bumps).toEqual([]);
       // Another error of that turn is its own.
       const other = failed({ faultOver: { ...over, attentionId: "cut-0", outcome: "went_on" } }, "usage_limit");
-      expect(look(other, 62_000, told).displayStates.a).toBe("error");
+      expect(look(other, 62_000, told).displayStates.a).toBe("limit");
     });
 
     it("holds an error whose backend has not answered for the agent yet", () => {
@@ -426,7 +467,7 @@ describe("deriveAttentionResolution", () => {
     });
 
     it("holds back no other error, nor one of a backend that repairs none", () => {
-      expect(look(failed({}, "usage_limit")).displayStates.a).toBe("error");
+      expect(look(failed({}, "usage_limit")).displayStates.a).toBe("limit");
       expect(look(failed({ faultOver: undefined })).bumps).toHaveLength(1);
     });
   });

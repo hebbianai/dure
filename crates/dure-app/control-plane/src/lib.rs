@@ -4742,7 +4742,17 @@ async fn dispatch_authorized(
                 serde_json::from_value(request.body.clone())
                     .map_err(|_| "agent_spawn_list_request_invalid".to_string())?;
             boxed_operation(|| {
-                agent_spawn_api::list(&state.store, state.pull_requests.observations(), body)
+                let follows = request
+                    .expected
+                    .required_capabilities
+                    .iter()
+                    .any(|name| name == pull_requests::follow::CAPABILITY);
+                agent_spawn_api::list(
+                    &state.store,
+                    state.pull_requests.observations(),
+                    follows,
+                    body,
+                )
             })
             .await
             .map_err(Into::into)
@@ -4866,6 +4876,8 @@ async fn dispatch_authorized(
         | agent_runtime_resting::OPERATION
         | agent_compaction::OPERATION
         | agent_turn_model::OPERATION
+        | pull_requests::follow::GET
+        | pull_requests::follow::SET
         | agent_keep_awake::GET_OPERATION
         | agent_keep_awake::SET_OPERATION
         | "agent_runtime.idle.configure"

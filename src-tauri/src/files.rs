@@ -62,7 +62,7 @@ pub fn inspect_local_directory(path: String) -> Result<String, String> {
     if !metadata.is_dir() {
         return Err(format!("{path}: not a directory"));
     }
-    std::fs::canonicalize(directory)
+    dunce::canonicalize(directory)
         .map_err(|error| format!("{path}: {error}"))?
         .into_os_string()
         .into_string()
@@ -537,7 +537,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(
             inspect_local_directory(root.path().to_string_lossy().into_owned()),
-            Ok(root.path().canonicalize().unwrap().to_str().unwrap().to_owned())
+            Ok(dunce::canonicalize(root.path()).unwrap().to_str().unwrap().to_owned())
         );
         let missing = root.path().join("missing");
         assert!(inspect_local_directory(missing.to_string_lossy().into_owned()).is_err());
@@ -561,7 +561,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &alias).unwrap();
         assert_eq!(
             inspect_local_directory(alias.to_str().unwrap().to_owned()).unwrap(),
-            target.canonicalize().unwrap().to_str().unwrap(),
+            dunce::canonicalize(target).unwrap().to_str().unwrap(),
         );
         assert!(std::fs::symlink_metadata(alias).unwrap().file_type().is_symlink());
     }
