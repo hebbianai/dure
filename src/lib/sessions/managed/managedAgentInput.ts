@@ -38,7 +38,11 @@ import {
 	sameHmuxManagedLaunchBinding,
 	sameRemoteManagedBinding,
 } from "@/lib/terminal/managedBindingEquality";
-import { isRemoteHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
+import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
+import {
+	type HmuxPaneBindingV1,
+	isRemoteHmuxPaneBinding,
+} from "@/lib/terminal/terminalBinding";
 import {
 	type AgentPaneSelection,
 	resolveNamedAgentPaneSelection,
@@ -317,8 +321,11 @@ function commandDeliveryState(value: unknown): ManagedAgentInputDeliveryState {
 		: "unknown";
 }
 
+/** Any session an input can go to: an agent's, or a free terminal's. */
+type HmuxInputRecipient = Pick<HmuxAgentTarget, "binding">;
+
 async function sendLocalCommandInput(
-	target: HmuxAgentTarget | HmuxExactInputTarget,
+	target: HmuxInputRecipient,
 	text: string,
 	submit: boolean,
 	draftGuardWaitMs?: number,
@@ -358,7 +365,7 @@ async function sendLocalCommandInput(
  * written. `resolve` returns the current target or throws when it no longer
  * is the caller's.
  */
-async function sendCommandInput<Target extends HmuxAgentTarget>(
+async function sendCommandInput<Target extends HmuxInputRecipient>(
 	resolve: () => Target,
 	input: { text: string; submit: boolean; draftGuardWaitMs?: number },
 ): Promise<{ target: Target; receipt: HmuxCommandInputReceipt }> {
@@ -399,6 +406,34 @@ async function sendCommandInput<Target extends HmuxAgentTarget>(
 			: { draftGuardWaitMs: input.draftGuardWaitMs }),
 	}).catch(rethrowCommandInputFailure);
 	return { target: current, receipt };
+}
+
+/** Command input for the session a pane shows now. `binding` reads it: a pane
+ * that turned to another session meanwhile is refused. */
+export async function sendHmuxPaneCommandInput(
+	binding: () => HmuxPaneBindingV1 | undefined,
+	text: string,
+	submit: boolean,
+): Promise<void> {
+	const first = binding();
+	const observed = first && structuredTerminalAttachmentKey(first);
+	await sendCommandInput(
+		() => {
+			const current = binding();
+			if (
+				!current ||
+				current.runtime === "hmux_session_v1" ||
+				structuredTerminalAttachmentKey(current) !== observed
+			) {
+				throw new PaneCommandError(
+					"pane_changed",
+					"The pane's session changed before the input was sent",
+				);
+			}
+			return { binding: current };
+		},
+		{ text, submit },
+	);
 }
 
 /** Whether a failed command input certainly wrote nothing: its recipient

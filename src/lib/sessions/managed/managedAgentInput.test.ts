@@ -44,7 +44,9 @@ import {
 	prepareManagedAgentInput,
 	sendHmuxAgentCommandInput,
 	sendHmuxInitialAgentPrompt,
+	sendHmuxPaneCommandInput,
 } from "@/lib/sessions/managed/managedAgentInput";
+import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -910,6 +912,22 @@ describe("managed agent external input", () => {
 		await expect(executeExactHmuxInput(prepared)).rejects.toMatchObject({
 			code: "pane_changed",
 		});
+		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
+	});
+
+	it("refuses a pane's input when the pane turned to another session on the way", async () => {
+		const shell = (sessionId: string) =>
+			remoteHmuxStandaloneBinding(sessionId, "workspace-shell", "host-remote", "nonce-1");
+		let shown = shell("shell-a");
+		mocks.resolveRemoteHmuxStandaloneController.mockImplementationOnce(
+			async () => {
+				shown = shell("shell-b");
+				return { target: remoteTarget, session: remoteCatalogSession() };
+			},
+		);
+		await expect(
+			sendHmuxPaneCommandInput(() => shown, "must-not-land", true),
+		).rejects.toMatchObject({ code: "pane_changed" });
 		expect(mocks.remoteHmuxCommandInput).not.toHaveBeenCalled();
 	});
 });

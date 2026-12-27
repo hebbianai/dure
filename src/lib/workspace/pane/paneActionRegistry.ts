@@ -148,9 +148,14 @@ function selectedEntry(paneId: string): PaneStatusEntry | undefined {
 function orderedEntries(paneId: string): readonly OwnedPaneActionEntry[] {
 	const list = entries.get(paneId) ?? [];
 	const selected = selectedEntry(paneId);
-	return selected
+	const ordered = selected
 		? [selected, ...list.filter((entry) => entry !== selected)]
 		: list;
+	// What answers without a terminal gives way to the terminal's own handler.
+	return [
+		...ordered.filter((entry) => entry.status !== "detached"),
+		...ordered.filter((entry) => entry.status === "detached"),
+	];
 }
 
 function actionNames(list: readonly PaneActionEntry[]): string[] {

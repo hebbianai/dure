@@ -153,7 +153,7 @@ export function NativeAgentPanel({
     sessionId: agent.sessionId,
     conversationId: recoveryConversationId,
   });
-  useDetachedTerminalPane(paneId, isHmux ? paneContext : undefined);
+  useDetachedTerminalPane(paneId, paneContext, isHmux ? binding : undefined);
   // TerminalView does the same for the pane while it presents the terminal.
   useHmuxPaneHealthLifetime(
     statusCard ? hmuxPaneHealthId(paneDesktopId, paneId) : undefined,
