@@ -262,7 +262,7 @@ it("says why recovery kept the conversation on its account instead of no account
 
 it("says nothing of accounts once Dure gave up on a passing fault, or the person left it stopped (#4529)", async () => {
 	const props = { ...input(), failure: { itemId: "failed-row", createdAtMs: Date.now(), reason: "provider_error" } satisfies LatestTurnFailure };
-	for (const stopped of [{ kind: "exhausted" }, { kind: "failed", code: "left_stopped" }] as const) {
+	for (const stopped of [{ kind: "exhausted" }, { kind: "failed", code: "agent_recovery_left_stopped" }] as const) {
 		const view = renderHook(() =>
 			useUsageLimitHandoff({ ...props, recovery: { ...recovery(null), target: null, stopped } }),
 		);
