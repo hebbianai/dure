@@ -2715,6 +2715,23 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_ssh_session_resumes_on_the_selection_it_is_given() {
+        let recipe = || {
+            remote_managed_rehost_recipe("claude", PermissionMode::Default, None, None, None)
+                .unwrap()
+        };
+        let model = dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-6").unwrap();
+        let effort = dure_app::AgentSpawnEffortSelectionV1::parse("max").unwrap();
+        let selected =
+            remote_recipe_with_selection(recipe(), "claude", Some(&model), Some(&effort)).unwrap();
+        let line = selected.command_template().last().unwrap();
+        let options = line.find("--model claude-sonnet-5-6 --effort max");
+        assert!(options.is_some_and(|at| at < line.find("--resume").unwrap()), "{line}");
+        let plain = remote_recipe_with_selection(recipe(), "claude", None, None).unwrap();
+        assert_eq!(plain.command_template(), recipe().command_template());
+    }
+
+    #[test]
     fn legacy_remote_command_is_ignored_in_favor_of_the_provider_adapter() {
         let mut value = managed_create_json();
         value["command"] = serde_json::json!("codex --unreviewed-legacy-option");
