@@ -183,6 +183,8 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_backend_pin_again",
     "dure_backend_repin_if_updated",
     "dure_backend_profile_remove",
+    "dure_backend_removal_plan",
+    "dure_backend_remove",
     "dure_backend_start_current",
     "dure_previous_backend",
     "dure_previous_backend_check",
@@ -212,6 +214,7 @@ pub(crate) const PANE_WINDOW_COMMANDS: &[&str] = &[
     "ssh_credential_claim_reconcile",
     // Accounts, here and on an SSH Host.
     "create_account_dir",
+    "codex_sign_in_warning",
     "account_usage_profiles_sync",
     "ssh_copy_account",
     "ssh_prepare_account_overlay",

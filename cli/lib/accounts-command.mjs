@@ -114,7 +114,7 @@ account ID; dure accounts list shows that ID.
 
 Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
-its account settings, new-agent dialog or an agent's account menu opens.`;
+you open Settings → Agents → AI provider accounts, the new-agent dialog or an agent's account menu.`;
 
 function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
   const backendId = profile?.id;
@@ -317,7 +317,7 @@ export async function runAccountsCommand(args, {
     backend = await resolveBackend({ backend: command.backend,
       backendSpecified: command.backend !== undefined });
     if (backend.error) throw backend.error;
-    return await action.run(command, { backend, requestBackend, output, refuse, environment,
+    return await action.run(command, { backend, requestBackend, output, errorOutput, refuse, environment,
       homeDirectory, now, codeReader, onInterrupt, sleep });
   } catch (error) {
     return refuse(backendRequestFailure(error, backend?.profile));

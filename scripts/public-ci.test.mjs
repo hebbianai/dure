@@ -1423,16 +1423,17 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs.windows;
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
-    expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
+    expect(job.strategy.matrix).toEqual({ os: ["windows-2025"], part: ["app", "private"] });
     expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default. Only the download of Node runs in
     // Git Bash.
     expect(job.defaults).toBeUndefined();
     expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
-    expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
-    // It makes a local account and a drive, so never on a machine that stays.
-    const privateFiles = job.steps.find((step) => step.run === "pnpm private-files:windows");
-    expect(privateFiles.if).toBe("runner.environment == 'github-hosted'");
+    // Each part runs its own command, and the other's never.
+    const partOf = (run) => job.steps.find((step) => step.run === run).if;
+    expect(partOf("pnpm app:windows:check")).toBe("matrix.part == 'app'");
+    // It makes local accounts and a drive, so never on a machine that stays.
+    expect(partOf("pnpm private:windows")).toBe("matrix.part == 'private' && runner.environment == 'github-hosted'");
     // The program the installer builds; the app's tests don't build on Windows.
     expect(packageScripts["app:windows:check"]).toBe(
       "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
@@ -1676,11 +1677,11 @@ describe("public CI workflow wiring", () => {
   it("checks the desktop app in CI with the local gate's commands that need its Mac, and names where the others run", () => {
     const local = packageScripts["verify:push:desktop"].split(" && ");
     // CI builds these tests without debug info. On the 3-core macOS runner that
-    // took the dure crate's unit-test build from 251 s to 147 s (#1598). Panic
+    // took the dure crate's unit-test build from 251 s to 147 s (#1598), before
+    // the local build stopped at line tables of the app's own crate. Panic
     // messages keep their file and line; only backtraces lose line numbers
-    // (docs/maintainers/ci.md says how to get them back). The local gate keeps
-    // full debug info for a person's debugger. The presence crate's tests run
-    // here because the app's build compiles it anyway.
+    // (docs/maintainers/ci.md says how to get them back). The presence crate's
+    // tests run here because the app's build compiles it anyway.
     const desktopTests =
       "cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime --package dure-presence";
     // CI builds only the unit tests. For the program and the examples Cargo
@@ -2313,6 +2314,7 @@ describe("public CI change planning", () => {
       ["src-tauri/src/forge.rs", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["src-tauri/tauri.conf.json", ["runDesktopChecks"], ["runDesktopChecks"]],
       ["crates/dure-app/presence/src/macos.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
+      ["crates/dure-app/dictation/src/whisper.rs", ["runAppTests", "runDesktopChecks"], ["runAppTests", "runDesktopChecks"]],
       // Hmux and the app core link it, too.
       ["crates/hebbian-process-sampler/src/os.rs", ["runDesktopChecks"], all],
       ["hmux/crates/hmux-client/src/lib.rs", ["runHmuxChecks"], all],
@@ -3019,7 +3021,7 @@ describe("Rust job inputs", () => {
   // The features a build turns on in each crate of `folders`, as Cargo unifies
   // what their path dependencies ask for. `roots` are built with their default
   // features and their dev-dependencies. An optional dependency counts once a
-  // feature turns it on.
+  // feature turns it on; a crate nothing takes in is left out of the answer.
   function enabledFeatures(read, folders, roots) {
     const manifests = new Map(folders.map((folder) => [folder, parseToml(read(`${folder}/Cargo.toml`))]));
     const enabled = new Map(folders.map((folder) => [folder, new Set()]));
@@ -3068,7 +3070,7 @@ describe("Rust job inputs", () => {
       enable(root, "default");
       build(root);
     }
-    return enabled;
+    return new Map([...enabled].filter(([folder]) => built.has(folder)));
   }
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
@@ -3121,7 +3123,7 @@ describe("Rust job inputs", () => {
           expect(crateFolders.get(name), `the folder of crate ${name}`).toHaveLength(1);
           return crateFolders.get(name)[0];
         })
-      : pathClosure(workspace);
+      : [...enabledFeatures(read, pathClosure(workspace), [workspace]).keys()];
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
     const roots = folders.filter((folder) => folder === workspace || folder.startsWith(`${workspace}/`));
     const features = enabledFeatures(read, folders, roots);

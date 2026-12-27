@@ -560,6 +560,28 @@ async fn a_folder_with_no_login_is_signed_out_and_gets_no_links() {
 }
 
 #[tokio::test]
+async fn a_missing_file_for_a_keyring_login_never_reports_signed_out_or_starts_codex() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let folder = home.join(".codex");
+    let system = folder.join("etc/codex");
+    std::fs::create_dir_all(&system).unwrap();
+    let command = system_skills_codex(directory.path());
+    for store in ["keyring", "auto", "other"] {
+        std::fs::write(
+            system.join("config.toml"),
+            format!("cli_auth_credentials_store = '{store}'"),
+        )
+        .unwrap();
+        let result = read_profile(&command, "1.2.3", &home, directory.path(), false, &folder).await;
+        assert_eq!(result.unwrap_err(), UNAVAILABLE);
+        let result = probe_profile(&command, "1.2.3", &home, directory.path(), &folder).await;
+        assert_eq!(result.unwrap_err(), UNAVAILABLE);
+        assert!(!command.executable.with_extension("started").exists());
+    }
+}
+
+#[tokio::test]
 async fn only_a_folder_in_an_account_root_gets_links() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");

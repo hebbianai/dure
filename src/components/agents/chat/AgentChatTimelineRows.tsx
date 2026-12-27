@@ -10,7 +10,11 @@ import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
 import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine";
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
-import { ChatCloudPushRequest, ChatCloudResult } from "@/components/agents/chat/ChatCloudBranch";
+import {
+	ChatCloudChanges,
+	ChatCloudPushRequest,
+	ChatCloudResult,
+} from "@/components/agents/chat/ChatCloudBranch";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
 import { ChatSystemRow } from "@/components/agents/chat/ChatSystemRow";
 import { viewedPicture } from "@/components/agents/chat/ChatMessageImages";
@@ -64,7 +68,11 @@ import {
 	sessionExitDetail,
 	sessionHeldUntil,
 } from "@/lib/agents/chat/lifecycleRowPresentation";
-import { readCloudPushRequest, readCloudResult } from "@/lib/agents/chat/cloudResult";
+import {
+	readCloudChangesWaiting,
+	readCloudPushRequest,
+	readCloudResult,
+} from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
@@ -339,6 +347,15 @@ function TimelineRow({
 		case "provider_evidence": {
 			const result = readCloudResult(body);
 			if (result) return <ChatCloudResult result={result} rowKey={projected.key} />;
+			const waiting = readCloudChangesWaiting(body);
+			if (waiting)
+				return (
+					<ChatCloudChanges
+						waiting={waiting}
+						itemId={projected.timeline.item.itemId}
+						rowKey={projected.key}
+					/>
+				);
 			const request = readCloudPushRequest(body);
 			if (request) return <ChatCloudPushRequest request={request} />;
 			const skipped = readSkippedHooks(body);

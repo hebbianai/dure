@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "@/lib/platform/base64";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { TeamMessage, TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
 import { turnClock } from "./computerClock";
@@ -392,6 +392,18 @@ describe("talkView", () => {
 		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
 	});
 
+	it("puts a file between the text and the question, right above its choices", async () => {
+		const attachments = [{ id: "a.md", name: "a.md", mediaType: "text/plain", bytes: 2, sha256: "00" }];
+		const ask: TeamMessage["ask"] = { response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "1", label: "The chart" }, { id: "2", label: "A table" }] }, state: "open" };
+		query.mockResolvedValue(page([message(2, "It is ready.\n\nWhich one?", { attachments, ask })]));
+		open();
+		await settle();
+		const row = host.querySelector(".chat__messages .chat__row")!;
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file)")].map((each) => each.textContent)).toEqual([
+			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
+		]);
+	});
+
 	it("gives each file a row of its own, however short its name is", async () => {
 		const styles = document.head.appendChild(document.createElement("style"));
 		styles.textContent = ["chatView.css", "talkView.css"]
@@ -655,6 +667,22 @@ describe("talkView", () => {
 		await settle();
 		expect(note().textContent).toBe(t("talk.refused.unsent"));
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+	});
+
+	it.each([
+		["delivery.person_prompt", "team.notDelivered.personPrompt"],
+		["delivery.agent_exited", "team.notDelivered.agentExited"],
+		["delivery.write_failed", "team.notDelivered.writeFailed"],
+		// What this app doesn't know reads as it always did.
+		["delivery.moon_phase", "talk.delivery.other"],
+	])("says why the agent never got a message: %s", async (limit, key) => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", { notDelivered: [{ agent: AGENT, limit }] })]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t(key, { agent: "login-fix" }));
+		// A receipt under "didn't get this" would say the opposite.
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
+		expect(sent("post")).toEqual([]);
 	});
 
 	it("leaves an unconfirmed message for the person to send again by hand", async () => {

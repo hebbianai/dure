@@ -43,8 +43,8 @@ pub fn transcript_answer(
     // moves on every progress event and does not decide it (`same_turns_as`).
     let same_turns =
         after.filter(|after| observed.runtime.is_some() && after.same_turns_as(&cursor));
+    let working = observed.runtime.is_some_and(|runtime| runtime.working);
     if let Some(after) = same_turns {
-        let working = observed.runtime.is_some_and(|runtime| runtime.working);
         let Some(position) = after.transcript.as_ref().filter(|_| working) else {
             return HubConversationTranscriptResult::unchanged(
                 conversation.provider_id.clone(),
@@ -73,7 +73,11 @@ pub fn transcript_answer(
     match read(
         &conversation.provider_id,
         &conversation.conversation_id,
-        ActivityPage::Newest,
+        if working {
+            ActivityPage::Live
+        } else {
+            ActivityPage::Newest
+        },
     ) {
         Ok(page) => HubConversationTranscriptResult::transcript_within(
             transcript_parts(conversation, &cursor, page, limit, reads),

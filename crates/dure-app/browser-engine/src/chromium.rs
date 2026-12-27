@@ -2,8 +2,6 @@
 //! reconnect can only address this exact browser; it cannot launch a replacement.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
@@ -101,47 +99,40 @@ impl OwnedChromium {
         selected: Option<&dure_app::BrowserProfileIdV1>,
         instance: BrowserInstanceId,
     ) -> Result<Self, BrowserEngineError> {
+        let mut command = Command::new(executable);
+        profile::session::isolate(&mut command)?;
         let mut claim = selected
             .map(|id| profile::ProfileClaim::acquire(directory, id, &instance))
             .transpose()?;
-        let directory = tempfile::Builder::new()
-            .prefix("browser-profile-")
-            .tempdir_in(directory)
-            .map_err(|_| BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
-            .map_err(|_| BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
-        let root = directory.keep();
+        let root = crate::scratch(
+            directory,
+            "browser-profile-",
+            "browser_chromium_profile_unavailable",
+        )?
+        .keep();
         let profile = claim
             .as_ref()
             .map(|claim| claim.profile.clone())
             .unwrap_or_else(|| root.join("profile"));
         let downloads = root.join("downloads");
-        fs::create_dir(&downloads)
-            .and_then(|_| fs::set_permissions(&downloads, fs::Permissions::from_mode(0o700)))
+        dure_private_files::create_private_directory(&downloads)
+            .map_err(|_| BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
+        #[cfg(unix)]
+        crate::set_directory_mode(&downloads)
             .map_err(|_| BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
         if claim.is_none() {
             // Temporary profiles retain their ordinary private download path.
             // Persistent profiles initialize a stable private fallback once;
             // managed downloads always use this launch's separate scratch path.
             let preferences = profile.join("Default/Preferences");
+            let contents =
+                json!({"download":{"default_directory":downloads,"prompt_for_download":false}});
             fs::create_dir_all(preferences.parent().expect("profile parent"))
-                .and_then(|_|fs::write(&preferences, json!({"download":{"default_directory":downloads,"prompt_for_download":false}}).to_string()))
-                .and_then(|_|fs::set_permissions(&preferences, fs::Permissions::from_mode(0o600)))
-                .map_err(|_|BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
+                .and_then(|_| crate::write_private(&preferences, contents.to_string().as_bytes()))
+                .map_err(|_| BrowserEngineError::before("browser_chromium_profile_unavailable"))?;
         }
         if let Some(claim) = &mut claim {
             claim.prepare_launch()?;
-        }
-        let mut command = Command::new(executable);
-        // SAFETY: setsid is async-signal-safe. Every ordinary Chromium writer
-        // inherits this separate session, which the native adapter reconciles.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
         }
         let child = command
             .current_dir(&root)

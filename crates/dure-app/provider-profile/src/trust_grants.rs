@@ -13,7 +13,7 @@ use crate::trust_ledger::TrustLedger;
 use crate::trust_made::MadeFolder;
 use crate::{
     WORKSPACE_TRUST_RECORDS, WorkspaceTrustRecord, account_folders, claude_shared_state,
-    prepare_provider_default_profile_state, prune_worktree_trust,
+    prepare_provider_default_profile_state, prune_worktree_trust, takes_folder_trust,
 };
 
 /// Where the person answered. Versions up to 0.3.31 read nothing but `window`
@@ -91,6 +91,87 @@ pub fn grant_folder_trust(
     write_entry(record, &settings, &grant.folder, || {
         ledger.remove_grant(grant)
     })
+}
+
+/// The homes that hold a provider's answer about a project: the person's own
+/// login, from which their accounts take theirs, or each account where that
+/// login has no record.
+fn project_homes(
+    dure_home: &Path,
+    platform_home: &Path,
+    record: &WorkspaceTrustRecord,
+) -> Result<Vec<Option<String>>, String> {
+    if takes_folder_trust(record.provider, platform_home) {
+        return Ok(vec![None]);
+    }
+    let prefix = format!("{}-", record.provider);
+    let accounts = account_folders(&dure_home.join("accounts"))?;
+    Ok(accounts
+        .iter()
+        .filter(|account| takes_folder_trust(record.provider, account))
+        .filter_map(|account| account.file_name()?.to_str())
+        .filter(|name| name.starts_with(&prefix))
+        .map(|name| Some(name.to_string()))
+        .collect())
+}
+
+/// Whether a provider would still ask about `folder`, a canonical path the
+/// person may trust as a project.
+pub fn project_asks(dure_home: &Path, platform_home: &Path, folder: &Path) -> Result<bool, String> {
+    for record in WORKSPACE_TRUST_RECORDS {
+        for account in project_homes(dure_home, platform_home, record)? {
+            let (record, settings) = target(
+                dure_home,
+                platform_home,
+                record.provider,
+                account.as_deref(),
+            )?;
+            // One the person refused, or that can't be read, is not asked about.
+            if (record.read)(&settings, folder) == Ok(false) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Records that the person trusts `folder`, a canonical path, as a project:
+/// with every provider that has a record here ([`project_homes`]), each as an
+/// answer of its own that can be taken back. One that can't be written is named
+/// in the error; the others are still written. `may_answer` is asked for each,
+/// as [`grant_folder_trust`] does.
+pub fn grant_project_trust(
+    dure_home: &Path,
+    platform_home: &Path,
+    folder: &str,
+    at_ms: u64,
+    may_answer: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut refused = Vec::new();
+    for record in WORKSPACE_TRUST_RECORDS {
+        let homes = project_homes(dure_home, platform_home, record).unwrap_or_else(|why| {
+            refused.push(format!("{}: {why}", record.provider));
+            Vec::new()
+        });
+        for account in homes {
+            let grant = FolderTrustGrant {
+                provider: record.provider.into(),
+                account,
+                folder: folder.into(),
+                answered_on: TrustAnsweredOn::Window,
+                phone: None,
+                at_ms,
+            };
+            if let Err(why) = grant_folder_trust(dure_home, platform_home, &grant, &may_answer) {
+                refused.push(format!("{}: {why}", record.provider));
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("; "))
+    }
 }
 
 /// Writes one entry the ledger just recorded; `forget` drops that record again

@@ -55,6 +55,43 @@ fn app_caps() -> AppCapabilities {
     }
 }
 
+// The provider-profile crate's account preparation is Unix-only. Share
+// its settings decision with the Windows shell, which runs the CLI locally.
+#[path = "../../crates/dure-app/provider-profile/src/sign_in/store.rs"]
+mod codex_store;
+
+#[tauri::command(async)]
+fn codex_sign_in_warning(dir: Option<String>) -> Option<&'static str> {
+    use std::path::PathBuf;
+    let account = match dir {
+        Some(dir) => {
+            let root = crate::app_home::app_root_resolution()
+                .ok()?
+                .0
+                .join("accounts");
+            let path = PathBuf::from(dir).canonicalize().ok()?;
+            if path.parent()? != root.canonicalize().ok()?
+                || !path.file_name()?.to_str()?.starts_with("codex-")
+            {
+                return None;
+            }
+            path
+        }
+        None => dure_app::effective_codex_config_root_v1(
+            None,
+            false,
+            std::env::var_os("CODEX_HOME").map(PathBuf::from),
+            dirs::home_dir(),
+        )
+        .ok()?,
+    };
+    let system = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("OpenAI/Codex");
+    codex_store::sign_in_warning(&account, &system)
+}
+
 #[tauri::command]
 fn home_dir() -> String {
     dirs::home_dir()
@@ -321,6 +358,7 @@ pub fn run() {
     // As on the other desktops: main is a full window, and the quick message
     // box is the app's own.
     let builder = crate::full_window::configure(tauri::Builder::default());
+    let builder = crate::dictation::configure(builder);
     // And a window whose web process ended loads its page again.
     let builder = crate::webview_recovery::configure(builder);
     let app = crate::quick_message::configure(builder)
@@ -349,6 +387,7 @@ pub fn run() {
             crate::file_drafts::file_draft_remove,
             crate::file_drafts::file_drafts_remove_under,
             home_dir,
+            codex_sign_in_warning,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,
             crate::durable_writes::durable_write_unseen,
@@ -453,6 +492,11 @@ pub fn run() {
             crate::quick_message::capture::quick_message_capture_ask,
             crate::quick_message::capture::quick_message_capture_settings,
             crate::quick_message::capture::quick_message_capture_target,
+            crate::dictation::dictation_status,
+            crate::dictation::dictation_model_download,
+            crate::dictation::dictation_start,
+            crate::dictation::dictation_cancel,
+            crate::dictation::dictation_finish,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_file_as,
             crate::dropped_files::copy_file_as,
@@ -472,7 +516,12 @@ pub fn run() {
     crate::ssh::accepted::tell_windows_of_changes(app.handle());
     crate::ssh::route::tell_windows_of_learned_routes(app.handle());
     let mut durable_exit = crate::durable_window_exit::DurableWindowExitCoordinator::default();
-    app.run(move |app, event| durable_exit.handle(app, event));
+    app.run(move |app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            crate::dictation::end(app);
+        }
+        durable_exit.handle(app, event);
+    });
 }
 
 #[cfg(test)]

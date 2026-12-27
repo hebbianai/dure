@@ -6,6 +6,7 @@ import {
 	mentionedHandles,
 	messagePreview,
 	parseMessageContent,
+	questionApart,
 } from "@/lib/team/messageContent";
 
 // Count the input once, then the spans searched for delimiters, matched by
@@ -158,6 +159,21 @@ describe("parseMessageContent", () => {
 			// copies up to a handle's length, about twelve times prose.
 			expect.soft(long, unit).toBeLessThan(16 * prose);
 		}
+	});
+});
+
+describe("questionApart", () => {
+	it("takes the last paragraph from what a message says before it", () => {
+		expect(questionApart("It is ready.\n\n- one\n- two\n\nWhich one?\n")).toEqual({
+			words: "It is ready.\n\n- one\n- two",
+			question: "Which one?",
+		});
+		expect(questionApart("Which one?")).toEqual({ words: "", question: "Which one?" });
+	});
+
+	it("leaves a message whole that ends with anything else", () => {
+		for (const body of ["", "Which?\n\n1. A\n\n2. B", "Run:\n\n```sh\na\n\nb\n```", "A:\n\n| a |\n|---|\n| b |"])
+			expect(questionApart(body)).toEqual({ words: body, question: "" });
 	});
 });
 

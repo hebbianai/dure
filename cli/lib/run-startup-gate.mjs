@@ -117,7 +117,12 @@ export function gateGuidance({ gate, ...agent }, presentation = null) {
   return `${GATE_QUESTIONS[gate]} ${where}`;
 }
 
-const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === "agent_spawn_waiting_for_folder_trust";
+const WAITING_FOR_FOLDER_TRUST = "agent_spawn_waiting_for_folder_trust";
+
+const waitsForFolderTrust = (receipt) => receipt?.recovery?.error_code === WAITING_FOR_FOLDER_TRUST;
+
+/** Whether a stage's failure code says that the start waits for an answer only a person gives. */
+export const waitsForPerson = (code) => code === WAITING_FOR_FOLDER_TRUST || gateNamedBy(code) !== null;
 
 /** Where a Run stands whose folder the person hasn't trusted, whoever started
  * it: Dure asks them in its own window and starts the agent on their answer,

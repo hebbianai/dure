@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { STRUCTURED_AGENT_PANE_UNAVAILABLE } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { t } from "@/lib/i18n";
+import * as bridge from "@/lib/platform/tauriBridge";
 import {
 	type AgentSessionWindowCommandBackend,
 	AgentSessionWindowClosedError,
@@ -12,8 +14,13 @@ import {
 } from "./agentSessionWindowCommand";
 import {
 	agentSessionWindowChatPane,
+	agentSessionWindowRehost,
 	agentSessionWindowLaunchSelection,
 } from "./agentSessionWindowPaneMirrors";
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+	getCurrentWebviewWindow: () => ({ label: "win-large-view" }),
+}));
 
 /** The app's windows as the asking window sees them, closed by hand. */
 function appWindows(open = ["win-large-view", "win-workspace-2", "main"]) {
@@ -91,7 +98,102 @@ function movePlan(operationId = "operation-1") {
 	};
 }
 
+function paneEvents() {
+	const listeners = new Map<string, (payload: unknown) => void>();
+	const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(async (event, handle) => {
+		listeners.set(event, (payload) => handle({ event, id: 1, payload }));
+		return () => { listeners.delete(event); };
+	});
+	return { listeners, listen };
+}
+
 describe("large-view source command routing", () => {
+	it("announces the source only after its commands can be watched", async () => {
+		let installed!: () => void;
+		const listen = vi.spyOn(bridge, "listenWhenReady").mockImplementation(
+			() => new Promise((resolve) => { installed = () => resolve(() => {}); }),
+		);
+		const emit = vi.spyOn(bridge, "emitWhenReady").mockResolvedValue();
+		const stop = subscribeAgentSessionWindowCommands(vi.fn());
+		try {
+			expect(emit).not.toHaveBeenCalled();
+			installed();
+			await vi.waitFor(() => expect(emit).toHaveBeenCalledExactlyOnceWith(
+				"dure://agent-session/source-ready", "win-large-view",
+			));
+		} finally {
+			stop();
+			listen.mockRestore();
+			emit.mockRestore();
+		}
+	});
+
+	it("keeps Chat unlocked through an empty first watch after reload until a real withdrawal", async () => {
+		const backend = transport();
+		const chat = { ...STRUCTURED_AGENT_PANE_UNAVAILABLE, inputLocked: false };
+		const execute = vi.fn()
+			.mockResolvedValueOnce({ kind: "chat_pane_watched", sequence: 1, presentation: chat })
+			.mockResolvedValueOnce({ kind: "chat_pane_watched", sequence: 0, presentation: null });
+		const unsubscribe = subscribeAgentSessionWindowCommands(execute, backend);
+		const { listeners, listen } = paneEvents();
+		const seen = vi.fn();
+		const stop = agentSessionWindowChatPane(sourceRoute, backend)?.watch(seen);
+		try {
+			await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith(chat));
+			listeners.get("dure://agent-session/source-ready")?.(sourceRoute.sourceWindowLabel);
+			await vi.waitFor(() => expect(backend.emitResult).toHaveBeenCalledTimes(2));
+			expect(seen).toHaveBeenCalledExactlyOnceWith(chat);
+			const deliver = listeners.get("dure://agent-session/chat-pane");
+			const source = { sourceWindowLabel: sourceRoute.sourceWindowLabel, paneId: "agent:agent-1" };
+			const next = { ...chat, newConversation: true };
+			deliver?.({ ...source, sequence: 2, presentation: next });
+			deliver?.({ ...source, sequence: 3, presentation: null });
+			expect(seen.mock.calls).toEqual([[chat], [next], [null]]);
+		} finally {
+			stop?.();
+			unsubscribe();
+			listen.mockRestore();
+		}
+	});
+
+	it("follows agent-keyed progress and drops the old row while a reloaded source answers", async () => {
+		const backend = transport();
+		const offer = { version: "0.3.81", refreshing: false, refused: false, rowText: null };
+		const row = { ...offer, version: null, rowText: "Updating" };
+		const answer = { kind: "agent_rehost_watched" as const, sequence: 3, presentation: offer };
+		const execute = vi.fn(async () => answer);
+		const unsubscribe = subscribeAgentSessionWindowCommands(execute, backend);
+		const { listeners, listen } = paneEvents();
+		const seen = vi.fn();
+		const mirror = agentSessionWindowRehost(sourceRoute, backend);
+		const stop = mirror?.watch(seen);
+		try {
+			await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith(offer));
+			const deliver = listeners.get("dure://agent-session/agent-rehost");
+			const progress = { sourceWindowLabel: sourceRoute.sourceWindowLabel, sequence: 4, presentation: row };
+			deliver?.({ ...progress, paneId: "agent:agent-1" });
+			expect(seen).toHaveBeenCalledOnce();
+			deliver?.({ ...progress, paneId: sourceRoute.agentId });
+			expect(seen).toHaveBeenLastCalledWith(row);
+			execute.mockResolvedValueOnce({ ...answer, sequence: 5 });
+			listeners.get("dure://agent-session/source-ready")?.(sourceRoute.sourceWindowLabel);
+			expect(seen).toHaveBeenLastCalledWith(null);
+			await vi.waitFor(() => expect(seen).toHaveBeenLastCalledWith(offer));
+			expect(execute).toHaveBeenCalledTimes(2);
+			// After a failed press the source can confirm the very same offer.
+			execute.mockResolvedValueOnce({ ...answer, sequence: 5 });
+			mirror?.rewatch();
+			await vi.waitFor(() => expect(seen.mock.calls).toEqual([
+				[offer], [row], [null], [offer], [offer],
+			]));
+			expect(execute).toHaveBeenLastCalledWith(expect.objectContaining({ step: "watch" }));
+		} finally {
+			stop?.();
+			unsubscribe();
+			listen.mockRestore();
+		}
+	});
+
 	it("executes an account switch in the exact source pane", async () => {
 		const backend = transport();
 		const execute = vi.fn(async () => ({
@@ -444,6 +546,47 @@ describe("large-view source command routing", () => {
 			),
 		).toBeUndefined();
 		stop();
+	});
+
+	it("only forwards the update command, never a restart or a supplied update candidate", () => {
+		const backend = transport();
+		const execute = vi.fn(async () => ({ kind: "agent_rehost_ran" as const }));
+		const stop = subscribeAgentSessionWindowCommands(execute, backend, () => 10);
+		const receive = vi.mocked(backend.listenCommand).mock.calls[0][0];
+		for (const command of ["restart", null, { agentId: "other" }, "update"]) {
+			receive({
+				...sourceRoute,
+				action: "agent_rehost", step: "run", command,
+				generation: "g", expiresAtMs: 30, replyWindowLabel: "win-large-view",
+				panelId: "other", candidate: { agentId: "other" },
+			});
+		}
+		expect(execute).toHaveBeenCalledExactlyOnceWith({
+			action: "agent_rehost", step: "run", command: "update",
+			agentId: "agent-1", desktopId: "desktop-2", panelId: "agent:agent-1",
+			replyWindowLabel: "win-large-view",
+		});
+		stop();
+	});
+
+	it("validates the update receipt and routes the press through the source pane", async () => {
+		const backend = transport();
+		const execute = vi.fn(async () => ({ kind: "agent_rehost_ran" as const }));
+		const stop = subscribeAgentSessionWindowCommands(execute, backend);
+		try {
+			const mirror = agentSessionWindowRehost(sourceRoute, backend);
+			await expect(mirror?.run("update")).resolves.toBeUndefined();
+			expect(execute).toHaveBeenCalledExactlyOnceWith({
+				action: "agent_rehost", step: "run", command: "update",
+				agentId: "agent-1", desktopId: "desktop-2", panelId: "agent:agent-1",
+				replyWindowLabel: "win-large-view",
+			});
+			const malformed = { kind: "agent_rehost_ran" as const, outcome: "restart" };
+			execute.mockResolvedValueOnce(malformed);
+			await expect(mirror?.run("update")).rejects.toThrow(/receipt/);
+		} finally {
+			stop();
+		}
 	});
 
 	it("drops malformed Chat pane steps before they reach the source pane", async () => {
@@ -824,6 +967,27 @@ describe("a command to a window that is not open", () => {
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(outcome.error).toBeInstanceOf(AgentSessionWindowClosedError);
 		expect(windows.listening()).toBe(0);
+	});
+
+	it.each(["closed", "refused", "older"])("handles the initial update watch when the source is %s", async (source) => {
+		const windows = appWindows();
+		const backend = transport(windows);
+		if (source === "closed") windows.close(sourceRoute.sourceWindowLabel);
+		const unsubscribe = source === "refused"
+			? subscribeAgentSessionWindowCommands(async () => { throw new Error("source Agent mismatch"); }, backend)
+			: undefined;
+		const listener = vi.spyOn(bridge, "listenWhenReady").mockResolvedValue(() => {});
+		const seen = vi.fn();
+		const stop = agentSessionWindowRehost(sourceRoute, backend)?.watch(seen);
+		try {
+			await vi.advanceTimersByTimeAsync(121_000);
+			if (source === "older") expect(seen).not.toHaveBeenCalled();
+			else expect(seen).toHaveBeenCalledExactlyOnceWith(null);
+		} finally {
+			stop?.();
+			unsubscribe?.();
+			listener.mockRestore();
+		}
 	});
 
 	it("ends as the window closes before it answered, and not when another one does", async () => {

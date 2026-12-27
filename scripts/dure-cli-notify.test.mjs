@@ -176,9 +176,8 @@ describe("dure notify", () => {
     const skill = (file) => readFileSync(new URL(`../cli/skills/dure/${file}.md`, import.meta.url), "utf8");
     for (const text of [help.stdout, skill("SKILL"), skill("GUIDE")]) {
       const words = text.replace(/\s+/g, " ");
-      expect(words.match(/fenced code block/g)).toHaveLength(1);
-      expect(words).toContain("Give a command the person should run in a fenced code block of its own: "
-        + "the exact text to paste, without `$`. Say why first.");
+      expect(words.split("Give a command the person should run in a fenced code block of its own: "
+        + "the exact text to paste, without `$`. Say why first.")).toHaveLength(2);
       expect(words).toContain("copy button");
     }
   });

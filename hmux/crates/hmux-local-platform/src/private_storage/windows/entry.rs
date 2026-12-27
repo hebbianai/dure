@@ -13,15 +13,17 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
     OWNER_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
-    READ_CONTROL, VOLUME_NAME_NT,
+    BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, READ_CONTROL, VOLUME_NAME_NT, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, FILE_PERSISTENT_ACLS,
@@ -47,10 +49,16 @@ pub struct EntryFacts {
     /// Its volume and its number there: the same for two names of one file.
     pub volume: u64,
     pub file: u128,
+    /// The 64-bit number that older programs know it by. NTFS has the same in
+    /// `file`, and other drives may give one number to two files.
+    pub index: u64,
     /// How many names it has.
     pub links: u32,
     pub owner: PathOwner,
     pub access: EntryAccess,
+    /// When anything about it last changed, its name or its access list too, in
+    /// steps of 100 nanoseconds from the year 1601 on.
+    pub changed: i64,
 }
 
 /// Opens the entry at `path`, a file, a folder or a link itself, only to read
@@ -64,6 +72,44 @@ pub fn open_entry(path: &Path) -> Result<File, StorageError> {
     )?;
     // SAFETY: ownership of this valid handle moves from OwnedHandle to File.
     Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
+}
+
+/// [`open_entry`], also with the right to change its owner through
+/// [`own_entry`]. An access list that gives this account full access has it.
+pub fn open_entry_to_own(path: &Path) -> Result<File, StorageError> {
+    let handle = super::open_path_handle(
+        path,
+        FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_OWNER,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        "open an entry to own it",
+    )?;
+    // SAFETY: ownership of this valid handle moves from OwnedHandle to File.
+    Ok(unsafe { File::from_raw_handle(handle.into_raw()) })
+}
+
+/// Makes this account the owner of what `file`, from [`open_entry_to_own`], has
+/// open. Nothing else about it changes, and it takes no administrator's rights.
+/// `path` is only named in an error.
+pub fn own_entry(path: &Path, file: &File) -> Result<(), StorageError> {
+    let (current, _) = current_sids(path)?;
+    // SAFETY: the handle is live and was opened to change its owner, and the
+    // SID outlives the call.
+    let result = unsafe {
+        SetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            current.as_ptr(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        )
+    };
+    if result == ERROR_SUCCESS {
+        return Ok(());
+    }
+    let source = io::Error::from_raw_os_error(i32::try_from(result).unwrap_or(i32::MAX));
+    Err(StorageError::io("own an entry", path, source))
 }
 
 /// The path the system has for an open file or folder, with every link on the
@@ -120,6 +166,7 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
     Ok(EntryFacts {
         volume,
         file: number,
+        index: super::file_index(&information),
         links: information.nNumberOfLinks,
         owner: owner_of(path, security.owner)?,
         access: if !access_lists {
@@ -129,7 +176,25 @@ pub fn entry_facts(path: &Path, file: &File) -> Result<EntryFacts, StorageError>
         } else {
             EntryAccess::Others
         },
+        changed: changed(path, handle)?,
     })
+}
+
+fn changed(path: &Path, handle: *mut c_void) -> Result<i64, StorageError> {
+    let mut times = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is live and `times` is writable for the size given.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut times).cast::<c_void>(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(last_error("read when an entry changed", path));
+    }
+    Ok(times.ChangeTime)
 }
 
 fn last_error(operation: &'static str, path: &Path) -> StorageError {

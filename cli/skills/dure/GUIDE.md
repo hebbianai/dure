@@ -336,11 +336,13 @@ open question or approval, or without a confirmed report of that turn
 still reaches the parent under the Run's notification policy.
 
 Links in an answer are what the child says. What GitHub says comes from the
-backend: it watches the branch of each Run started with its own worktree for 30
-days, with the `gh` sign-in on the backend's host, and records when a pull
-request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
-column and `dure runs show` with its link (`pullRequests` in `--json`). A
-repository the backend can't ask about gets one line saying why.
+backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
+30 days and records when a pull request opened, closed, reopened or merged.
+After all pull requests close without merging, it checks every ten minutes
+for up to seven days after the last close. `dure runs list` shows the latest
+state in the `PULL REQUEST` column. `dure runs show` gives the link and times
+(`pullRequests` in `--json`). A repository the backend can't ask about gets
+one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
 limit resets if that is known. The parent hears nothing while account recovery
@@ -415,7 +417,7 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
 `folder_question` (`input_required` on a backend reached over SSH). Only
 the person answers it, in the agent's pane in the app; once the folder is trusted
-Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
+Dure types the held brief, so don't send it again unless `dure runs show` says that the agent never got it. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
 already trusts that folder. On Windows a number key as the person's answer still drops
 the held brief when Dure can't see the question in the terminal, or when the program
@@ -558,7 +560,8 @@ agent started it, and the message arrives as untrusted text. If you run
 there, `dure send --to-client --parent TEXT` reaches the agent that started
 you. When others wait there too, the receipt says how many messages wait for
 that agent, as you named it, and how old the oldest is; `dure send --to-client --status ENTRY_ID` says whether yours is
-waiting, was delivered or was not. Put what it needs in your answer too: a child result quotes its first
+waiting, was delivered or was not. One that was not isn't tried again: the answer
+lists the sends to try instead, but not the reason. Put what it needs in your answer too: a child result quotes its first
 paragraph, and `dure runs response` prints the rest.
 `dure send --to-client --via PROFILE AGENT_ID TEXT` asks that computer to
 relay the message to the agent with that Agent ID on another of its backends,
@@ -687,7 +690,7 @@ if its provider stopped, `dure runs resume NAME --confirm-restart` relaunches it
 name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
-An unregistered account needs preparation through Dure's account settings first.
+In the desktop app, first add an unregistered account under **Settings → Agents → AI provider accounts**.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
 one in on that host and registers it as `codex-work`. It prints a page for the
 person to open and waits; stopping it cancels the sign-in. A backend too old for
@@ -1914,7 +1917,15 @@ you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
 
-When the person has to choose, ask with the choices on a card: give
+When work on the person's message takes more than a minute, first say what you
+are doing with `dure notify --progress -- "Running the full check, about four
+minutes"`. It changes one quiet line in the conversation, with no
+notification. It is not your answer: that still has to reach the person. Any
+other message by `dure notify` that was kept is your answer to them, and your
+final response is then not sent, so put the whole answer in that message.
+
+When the person has to choose, ask with the choices on a card, not as a
+numbered list: give
 `--option` 2 to 6 times (`--many` lets them pick more than one), or `--field`
 1 to 4 times for short answers they fill in. Your message's words are the
 question. Their answer comes to you as their message, in the words of what
@@ -1922,6 +1933,14 @@ they chose; they may answer in their own words instead. The receipt names the
 question's message: once it needs no answer any more, withdraw it with
 `dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
 message or a field: a command that needs one gets it with `dure secret run`.
+
+When their message says that your final response returns by itself, the
+response can ask too: end it with one fenced code block marked `dure`, with a
+line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
+more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A block with anything else in it, or with text after it, stays in your answer as
+you wrote it. A question that asks leave, or one with `--otherwise`, goes with
+`dure notify`.
 
 When you can go on without an answer, say with what: `--otherwise TEXT` with
 `--by TIME` (`18:00`, or a date and time with its zone) or `--in DURATION`
@@ -1968,8 +1987,9 @@ Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
 waiting on. Do not notify:
 
-- for progress, a finished turn, or an approval or input prompt: Dure already
-  notifies those;
+- for progress, except the quiet line of `--progress`;
+- for a finished turn, or an approval or input prompt: Dure already notifies
+  those;
 - to reach another agent: use `dure send` or the orchestration channel;
 - twice for the same outcome, or to repeat a message that was rate limited.
 
