@@ -469,7 +469,9 @@ If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
-start it again. Exit 2 is reserved for a backend failure before any receipt
+start it again. Exit 4 means the start was made but waits, mostly for a person at
+a first-run question: don't start another agent for the task, and read
+`summary.error` and `startWait`. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. `presentation.error.message` gives the `dure runs open` command
 that opens its pane.
 
