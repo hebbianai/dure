@@ -95,7 +95,7 @@ export function decideUsageLimitHandoff(
 		return refused(
 			"no_other_account",
 			false,
-			"add another account for this provider in Settings › Accounts",
+			"add another account for this provider in Settings › Agents › AI provider accounts",
 		);
 	}
 	const byId = new Map(

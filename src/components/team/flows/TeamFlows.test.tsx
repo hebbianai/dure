@@ -243,6 +243,20 @@ function closeButton() {
 }
 
 describe("starting out", () => {
+	it("opens the Workspaces page named in the workspace menu", () => {
+		show();
+		fireEvent.pointerDown(screen.getByRole("button", { name: /Studio/ }), { button: 0, ctrlKey: false });
+		const page = t("team.flows.settings.title");
+		const label = t("team.flows.menu.settings", { page });
+		expect(label).toBe(`${t("settings.dialog.title")} → ${page}…`);
+		const item = screen.getByRole("menuitem", { name: label });
+		const opened: (string | undefined)[] = [];
+		const stop = onOpenSettings((route) => opened.push(route));
+		fireEvent.click(item);
+		stop();
+		expect(opened).toEqual(["workspaces"]);
+	});
+
 	it("offers to create or join a workspace before there is one", () => {
 		show({ workspace: false });
 		expect(screen.getByText(t("team.flows.start.title"))).toBeTruthy();
@@ -322,7 +336,7 @@ describe("creating a workspace", () => {
 		).toBe(true);
 	});
 
-	it("names Settings → Mobile as a link that opens it, where phones can't reach this computer yet", () => {
+	it("names Settings → Phone as a link that opens it, where phones can't reach this computer yet", () => {
 		show({
 			workspace: false,
 			initial: flows({
@@ -336,7 +350,7 @@ describe("creating a workspace", () => {
 		);
 		fireEvent.click(
 			within(dialog()).getByRole("button", {
-				name: t("team.notice.hostingRouteSettings"),
+				name: t("team.notice.hostingRouteSettings", { page: t("settings.nav.phone") }),
 			}),
 		);
 		stop();
@@ -344,7 +358,7 @@ describe("creating a workspace", () => {
 		expect(useTeamFlowsView.getState().dialog).toBeNull();
 	});
 
-	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Mobile", () => {
+	it("lists the phones that would reach it as the owner, and sends their removal to Settings → Phone", () => {
 		show({
 			workspace: false,
 			initial: flows({

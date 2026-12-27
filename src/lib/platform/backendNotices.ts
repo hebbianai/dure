@@ -19,6 +19,13 @@ export interface BackendNotice {
 	readonly action?: { readonly settingsPage: string; readonly hint: string };
 }
 
+function serversAction() {
+	return {
+		settingsPage: "backends",
+		hint: t("workspace.backendRelease.action", { page: t("settings.nav.servers") }),
+	};
+}
+
 /** This app's frontend against its own native backend: a restart realigns
  * them. */
 function appBackendNotice(
@@ -85,10 +92,7 @@ function backendReleaseNotice(
 			),
 		],
 		tone: "warning",
-		action: {
-			settingsPage: "backends",
-			hint: t("workspace.backendRelease.action"),
-		},
+		action: serversAction(),
 	};
 }
 
@@ -103,10 +107,7 @@ function previousBackendNotice(
 		label: t("workspace.previousBackend.label"),
 		detail: [t("workspace.previousBackend.detail")],
 		tone: "warning",
-		action: {
-			settingsPage: "backends",
-			hint: t("workspace.backendRelease.action"),
-		},
+		action: serversAction(),
 	};
 }
 

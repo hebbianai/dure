@@ -264,6 +264,8 @@ export const en: Record<string, string> = {
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
   "pairing.notice.paired": "{computer} is paired.",
+  "pairing.createQr": "Create a pairing QR code in Settings › Phone.",
+  "pairing.scanQr": "Point your camera at the QR code in Dure on your computer under Settings › Phone.",
   "sshKey.storage.iphone":
     "The private key stays on this device, in the Keychain. It's a software key, not one held in the Secure Enclave.",
   "sshKey.storage.android":
@@ -465,8 +467,6 @@ export const en: Record<string, string> = {
   "코드 붙여넣기로 연결": "Connect by pasting a code",
   "연결 방법": "How to connect",
   "데스크톱 Dure에서 QR 표시": "Show the QR in desktop Dure",
-  "설정 › 모바일 연결에서 페어링 QR을 만듭니다.":
-    "Settings › Mobile connection creates the pairing QR.",
   "이 폰으로 스캔": "Scan it with this phone",
   "위 버튼으로 스캐너를 열고 화면의 QR을 비춥니다.":
     "Open the scanner with the button above and point it at the QR on screen.",
@@ -474,8 +474,6 @@ export const en: Record<string, string> = {
   "세션 목록이 여기 나타납니다. 종단간 암호화.":
     "The session list appears here. End-to-end encrypted.",
   "스캔 그만두기": "Stop scanning",
-  "데스크톱 Dure의 설정 › 모바일 연결에 표시된 QR 코드를 비추세요":
-    "Point it at the QR code shown in desktop Dure under Settings › Mobile connection",
   "코드로 연결": "Connect with a code",
   "데스크톱이 authorized_keys 주석에 적는 이름입니다.":
     "The desktop writes this into the authorized_keys comment.",

@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -9,12 +9,13 @@ import { teamPictures } from "@/components/team/TeamAttachments";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
+import { useWorkspaceSettings } from "@/components/team/useWorkspaceSettings";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
 import { askedMessagePlace } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import type { ConversationKey } from "@/lib/team/teamModel";
-import { noticeKey } from "@/lib/team/teamNotices";
+import type { ConversationKey, TeamNotice } from "@/lib/team/teamModel";
+import { noticeText } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 import { showToast } from "@/lib/toast";
@@ -87,6 +88,8 @@ export function TeamTimeline({
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
 	const { snapshot, actions } = useTeamChannels();
+	const { personalPage } = useWorkspaceSettings();
+	const failureText = useEffectEvent((notice: TeamNotice) => noticeText(notice, personalPage));
 	// The message the person asked to see (`goToMessage`). The timeline that
 	// can bring it takes the request and sees it through: a thread once the
 	// message is among its rows, a conversation once it holds messages. A
@@ -140,7 +143,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!current) return;
 			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
-			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			else end(outcome.taken ? t("team.message.notHere") : failureText(outcome.notice));
 		});
 		return () => {
 			current = false;
@@ -161,7 +164,7 @@ export function TeamTimeline({
 		void actions.showEarlier(conversation).then((outcome) => {
 			clearTimeout(slow);
 			setReadingEarlier(false);
-			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason, outcome.notice.profile)));
+			if (!outcome.taken) showToast(failureText(outcome.notice));
 		});
 		// Away from the start before then: nothing is said of it.
 		return () => clearTimeout(slow);

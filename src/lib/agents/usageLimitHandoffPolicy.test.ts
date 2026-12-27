@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { en } from "@/locales/en";
 import {
 	type AccountUsageObservation,
 	decideUsageLimitHandoff,
@@ -79,6 +80,8 @@ describe("decideUsageLimitHandoff", () => {
 		expect(decide({ pool: [pool[0]!] })).toMatchObject({
 			kind: "refused",
 			code: "no_other_account",
+			nextAction: "add another account for this provider in " +
+				[en["settings.dialog.title"], en["common.agent"], en["settings.accounts.title"]].join(" › "),
 			retryable: false,
 		});
 	});

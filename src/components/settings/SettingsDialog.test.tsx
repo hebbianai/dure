@@ -5,7 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { TeamFlowsProvider } from "@/components/team/flows/TeamFlowsContext";
 import type { TeamFlowsActions, TeamFlowsSnapshot } from "@/lib/team/flows/flowsModel";
-import { t } from "@/lib/i18n";
+import { currentLang, ensureLangLoaded, setLang, t } from "@/lib/i18n";
+import { LANGUAGES } from "@/locales/languages";
+import { TeamNoticeText } from "@/components/team/TeamNotice";
+import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
+import { ServerPhones } from "./ServerPhones";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
+import type { PageId } from "./settingsNav";
 import { useStore } from "@/store";
 
 vi.mock("@/components/settings/AccountsPage", () => ({
@@ -32,7 +38,24 @@ vi.mock("@/components/settings/GeneralPage", async (load) => ({
 }));
 
 vi.mock("@/components/settings/MobileConnectivityPage", () => ({
-  MobileConnectivityPage: () => <div>Mobile page body</div>,
+  MobileConnectivityPage: ({ onShowBackend }: { onShowBackend: (id: string) => void }) => (
+    <>
+      <div>Mobile page body</div>
+      <ServerPhones onShowBackend={onShowBackend} onPair={undefined} servers={{
+        rows: [{
+          server: { profileId: "box", name: "Build" },
+          read: { kind: "read", phones: { state: "needs_update" } },
+          removing: undefined, unconfirmed: undefined,
+        }],
+        loaded: true, devices: vi.fn(), read: vi.fn(), expectChange: vi.fn(), retry: vi.fn(), remove: vi.fn(),
+      }} />
+    </>
+  ),
+}));
+
+vi.mock("./useBackendsPageState", () => ({ useBackendsPageShown: () => true }));
+vi.mock("./BackendsPage", () => ({
+  BackendsPage: ({ shown }: { shown?: string }) => <div data-testid="shown-server">{shown}</div>,
 }));
 
 const space = vi.hoisted(() => ({
@@ -53,6 +76,54 @@ afterEach(() => {
   cleanup();
   space.says = undefined;
   space.personal = undefined;
+});
+
+describe("Settings destinations", () => {
+  const previous = currentLang();
+  afterEach(() => setLang(previous));
+
+  it.each(LANGUAGES)("opens Servers from its phone card in $id", async ({ id }) => {
+    await ensureLangLoaded(id);
+    setLang(id);
+    const page = t("settings.nav.servers");
+    render(<SettingsDialog onClose={vi.fn()} initialPage="mobile" />);
+    const label = t("settings.mobile.servers.showInBackends", { page });
+    expect(label).toContain(page);
+    fireEvent.click(screen.getByRole("button", { name: `${label}: Build` }));
+    expect(screen.getByRole("tab", { name: page, selected: true })).toBeTruthy();
+    expect(screen.getByTestId("shown-server").textContent).toBe("box");
+  });
+
+  it.each(LANGUAGES)("opens Servers for a blocked backend in $id", async ({ id }) => {
+    await ensureLangLoaded(id);
+    setLang(id);
+    const page = t("settings.nav.servers");
+    render(<StartCurrentBackend app="1" starting={false} inTheWay onStart={vi.fn()} />);
+    const button = screen.getByRole("button");
+    expect(button.textContent).toContain(page.toLocaleLowerCase(id));
+    const opened = vi.fn();
+    const stop = onOpenSettings(opened);
+    fireEvent.click(button);
+    stop();
+    expect(opened).toHaveBeenCalledOnce();
+    render(<SettingsDialog onClose={vi.fn()} initialPage={opened.mock.calls[0][0] as PageId} />);
+    expect(screen.getByRole("tab", { name: page, selected: true })).toBeTruthy();
+  });
+
+  it.each(LANGUAGES)("names the page with the personal switch as team availability changes in $id", async ({ id }) => {
+    await ensureLangLoaded(id);
+    setLang(id);
+    space.personal = { offered: true, on: false };
+    const notice = () => <TeamNoticeText notice={{ reason: "hosting.personal_off" }} />;
+    const view = render(notice());
+    expect.soft(view.container.textContent).toContain(t("settings.nav.appearance"));
+    space.says = { offered: true, link: false, hosted: 0 };
+    view.rerender(notice());
+    expect.soft(view.container.textContent).toContain(t("team.flows.settings.title"));
+    space.personal = { offered: false, on: false };
+    view.rerender(notice());
+    expect(view.container.textContent).not.toContain(t("settings.dialog.title"));
+  });
 });
 
 describe("SettingsDialog", () => {
@@ -149,6 +220,7 @@ describe("SettingsDialog", () => {
     expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     cleanup();
 
+    space.personal = { offered: true, on: false };
     const snapshot: TeamFlowsSnapshot = {
       hosting: { available: true, phones: [] },
       invites: new Map(),
@@ -161,10 +233,13 @@ describe("SettingsDialog", () => {
       <TeamFlowsProvider
         source={{ snapshot, actions: { readHosting: async () => {} } as TeamFlowsActions }}
       >
+        <div data-testid="notice"><TeamNoticeText notice={{ reason: "hosting.personal_off" }} /></div>
         <SettingsDialog onClose={vi.fn()} initialPage="workspaces" />
       </TeamFlowsProvider>,
     );
     expect(screen.getByRole("heading", { name: workspaces })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
+    expect(screen.getByTestId("notice").textContent).toContain(workspaces);
     expect(screen.getByText(t("team.flows.settings.empty"))).toBeTruthy();
   });
 

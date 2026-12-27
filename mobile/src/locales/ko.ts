@@ -98,6 +98,8 @@ export const ko: Record<string, string> = {
   "workspace.selectSession": "세션을 선택하세요",
   "workspace.selectSessionHint": "목록에서 세션을 선택하면 터미널이 열립니다.",
   "spaces.pane.pinned": "고정됨",
+  "pairing.createQr": "설정 › 휴대폰에서 페어링 QR 코드를 만드세요.",
+  "pairing.scanQr": "컴퓨터의 Dure에서 설정 › 휴대폰에 표시된 QR 코드를 비추세요.",
   "pairing.scanner.failed": "카메라 스캐너를 시작할 수 없습니다. 다시 시도하거나 페어링 코드를 붙여넣으세요.",
   "pairing.confirm.account": "{host}의 {user}",
   "computers.forgetHost.title": "이 서버를 잊을까요?",

@@ -3,12 +3,14 @@
 // what a draft's mentions will not reach. Each is one row of a table keyed
 // by the core's open names, so a new reason is a row, and a reason this
 // build does not know still says something true.
+import { t } from "@/lib/i18n";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { DELIVERY_UNCONFIRMED, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type {
 	PrincipalId,
 	TeamAgentLiveState,
 	TeamChannelsSnapshot,
+	TeamNotice,
 	TeamOutcome,
 } from "@/lib/team/teamModel";
 
@@ -175,6 +177,26 @@ export const NOTICE_LINKS: ReadonlyMap<
 export function noticeKey(reason: string, profile?: string): string {
 	if (reason === UNAVAILABLE && profile === LOCAL_BACKEND_PROFILE) return "team.notice.localUnavailable";
 	return NOTICE.get(reason) ?? "team.notice.notDone";
+}
+
+/** Inline notices and timeline toasts give the same directions. */
+export function noticeText(notice: TeamNotice, personalPage: "workspaces" | "appearance" | undefined): string {
+	const key = noticeKey(notice.reason, notice.profile);
+	switch (key) {
+		case "team.notice.personalOff":
+			if (!personalPage) return t("team.notice.personalOffNoSwitch");
+			return t(key, {
+				page: t(personalPage === "workspaces" ? "team.flows.settings.title" : "settings.nav.appearance"),
+			});
+		case "team.notice.foundingUnsettled":
+		case "team.notice.hostingOff":
+			return t(key, { page: t("team.flows.settings.title") });
+		case "team.notice.hostingRoute":
+		case "team.notice.hostingHub":
+			return t(key, { page: t("settings.nav.phone") });
+		default:
+			return t(key, { count: notice.count ?? 0 });
+	}
 }
 
 /** Reasons that say what was asked is already so: told as done, not as a
