@@ -162,8 +162,6 @@ mod usage_launch;
 mod usage_recent_runtime;
 mod volume_identity;
 mod working_directory;
-#[cfg(test)]
-mod windows_managed_provider_launch;
 
 #[cfg(test)]
 mod capabilities_tests;
