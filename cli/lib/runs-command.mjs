@@ -64,8 +64,8 @@ export const RUNS_HELP = `Usage:
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
   dure runs follow-checks <agent> [on|off] [--backend ID] [--json]
-  dure runs handover <agent> [--json]   Start fresh from the agent's written handover
-  dure runs compact <agent> [--json]    Compact with a short summary
+  dure runs handover <agent> [--backend ID] [--json]   Start fresh from the agent's written handover
+  dure runs compact <agent> [--backend ID] [--json]    Compact with a short summary
   Both take a local Claude agent name or ID and wait for its current turn to end.
   dure runs keep-awake <agent> [on|off] [--backend ID] [--json]
   dure runs lifecycle <agent> [ephemeral|persistent] [--backend ID] [--json]
@@ -543,7 +543,7 @@ export async function collectRunsCommand({
         body: { schemaVersion: 1, agentId, action },
       }, backend.transportOptions);
       if (result?.schemaVersion !== 1 || result.agentId !== agentId || result.action !== action ||
-          !["waiting", "writing", "compacting"].includes(result.state)) {
+          !(action === "handover" ? ["waiting", "writing", "uncertain"] : ["waiting", "compacting"]).includes(result.state)) {
         return failure({ code: "runs_response_invalid", message: "The backend did not confirm the request." }, owner());
       }
       return { ...base, ...owner(), ok: true, state: result.state };
@@ -819,6 +819,8 @@ function runsReportText(report, nowMs) {
   if (report.action === "notify") return formatChildResultPolicy(report.policy, reference.name);
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
+  if (report.action === "handover" && report.state === "uncertain")
+    return "The new conversation started, but its handover may not have arrived.";
   if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
     ? "Starts when the agent finishes its current turn."
     : report.action === "handover" ? "Writing a handover…" : "Compacting";

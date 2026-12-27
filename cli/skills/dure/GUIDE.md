@@ -646,6 +646,13 @@ commands with a local Claude agent's ID or name, in Chat or a terminal.
 
 The command is consent. Both wait for the current turn to end. If you ask
 for yourself, finish your turn so the request can start.
+Input sent straight to the terminal by a person, `dure send` or a phone goes
+to the old conversation, and if it mixes with the handover turn, Dure stops
+the handover and leaves that conversation unchanged.
+
+If the command reports `uncertain`, the new conversation started but the
+handover may not have arrived. Check the conversation before choosing
+**Send it again** in Dure. The × discards the saved copy.
 
 ### How to hand work over
 

@@ -6931,3 +6931,18 @@ describe("dure runs follow-checks", () => {
     if (state === "queued") expect(formatRunsCommand(shown).split("\n")).toContain("Follow checks on, #12 on aaaaaaa, waiting for the agent");
   });
 });
+
+it("reports a retained handover without requesting another restart", async () => {
+  const f = fixture();
+  const operation = "agent_runtime.reduce_context.v1";
+  f.backend.profile.expected = { capabilities: [operation] };
+  const result = { schemaVersion: 1, agentId: f.entry.agentId, action: "handover", state: "uncertain" };
+  const requestBackend = (profile, request) => request.operation === operation
+    ? { result } : f.requestBackend(profile, request);
+  const opts = parseRunsOptions(["handover", f.entry.name, "--backend", "local", "--json"]);
+  const report = await collectRunsCommand({ ...f, opts, requestBackend });
+  expect(report).toMatchObject({ ok: true, action: "handover", state: "uncertain" });
+  expect(formatRunsCommand(report)).toBe("The new conversation started, but its handover may not have arrived.");
+  for (const action of ["handover", "compact"])
+    expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
+});
