@@ -447,15 +447,18 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
-    // A broken event could be PreCompact too. Never block compaction or
-    // supply summary text when the event cannot be identified.
-    let Ok(event) = serde_json::from_slice::<Value>(&raw) else {
-        return Ok(());
-    };
-    if !event["hook_event_name"].is_string() || raw.len() > MAX_INPUT_BYTES {
-        return Ok(());
-    }
-    if event["hook_event_name"] == "PreCompact" {
+    let event = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
+    if raw.len() > MAX_INPUT_BYTES || !event["hook_event_name"].is_string() {
+        // A cut-off PreCompact must never block Claude. Other failures
+        // still belong to the normal report path and its diagnostics.
+        const PRE_COMPACT: &[u8] = br#""PreCompact""#;
+        if raw
+            .windows(PRE_COMPACT.len())
+            .any(|word| word == PRE_COMPACT)
+        {
+            return Ok(());
+        }
+    } else if event["hook_event_name"] == "PreCompact" {
         if short_summary::needed(event).await {
             let _ = writeln!(
                 std::io::stdout().lock(),

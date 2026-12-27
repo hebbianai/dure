@@ -34,6 +34,8 @@ import threading
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
 SHORT_SUMMARY = "__DURE_CLAUDE_COMPACT_INSTRUCTION__"
 SUMMARY_SEARCH_MS = "__DURE_CLAUDE_COMPACT_SEARCH_MS__"
+SUMMARY_PART_BYTES = 1024 * 1024
+MAX_SUMMARY_LINE_BYTES = 8 * 1024 * 1024
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
 HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
@@ -527,7 +529,7 @@ def announced_conversation(native, fence, root):
 def last_summary_is_long(record, session, expired):
     """Search raw bytes, overlapping parts by just enough for a split key."""
     def find_before(end, needle):
-        part = bytearray(1024 * 1024)
+        part = bytearray(SUMMARY_PART_BYTES)
         while end:
             if expired():
                 return None
@@ -553,23 +555,42 @@ def last_summary_is_long(record, session, expired):
             return False
         end = newline + 1
         record.seek(end)
+        line = bytearray()
+        while len(line) <= MAX_SUMMARY_LINE_BYTES:
+            if expired():
+                return False
+            chunk = record.readline(min(SUMMARY_PART_BYTES, MAX_SUMMARY_LINE_BYTES + 1 - len(line)))
+            if not chunk or chunk.endswith(b"\n"):
+                line.extend(chunk.rstrip(b"\n"))
+                break
+            line.extend(chunk)
+        if len(line) > MAX_SUMMARY_LINE_BYTES:
+            return False
         try:
-            row = json.loads(record.readline().decode("utf-8"))
+            row = json.loads(line.decode("utf-8", errors="surrogateescape"))
         except (ValueError, RecursionError):
-            continue  # A damaged or half-written record.
-        if not isinstance(row, dict) or row.get("isCompactSummary") is not True:
+            continue
+        if (
+            not isinstance(row, dict)
+            or row.get("isCompactSummary") is not True
+            or row.get("isSidechain") is True
+        ):
             continue
         if row.get("type") != "user" or row.get("sessionId", session) != session:
             return False
         content = row["message"]["content"]
         if isinstance(content, str):
-            return len(content) > 100_000
-        if isinstance(content, list) and all(
+            texts = [content]
+        elif isinstance(content, list) and all(
             block["type"] == "text" and isinstance(block["text"], str)
             for block in content
         ):
-            return sum(len(block["text"]) for block in content) > 100_000
-        return False
+            texts = [block["text"] for block in content]
+        else:
+            return False
+        if any(re.search(r"[\ud800-\udfff]", text) for text in texts):
+            return False
+        return sum(map(len, texts)) > 100_000
     return False
 
 

@@ -20,6 +20,24 @@ import unittest
 HOOK = Path(__file__).resolve().parents[2] / "src-tauri/resources/managed-claude-hook.py"
 
 
+class Record(io.BytesIO):
+    def __init__(self, data):
+        super().__init__(data)
+        self.reads = []
+
+    def read(self, size=-1):
+        self.reads.append(size)
+        return super().read(size)
+
+    def readinto(self, part):
+        self.reads.append(len(part))
+        return super().readinto(part)
+
+    def readline(self, size=-1):
+        self.reads.append(size)
+        return super().readline(size)
+
+
 class ManagedHookBudgetTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="dure-hook-budget-")
@@ -63,16 +81,30 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
     def test_pre_compact_stops_between_parts_when_the_clock_expires(self):
         search = runpy.run_path(str(self.hook))["last_summary_is_long"]
 
-        class Record(io.BytesIO):
-            reads = []
-
-            def readinto(self, part):
-                self.reads.append(len(part))
-                return super().readinto(part)
-
         record = Record(b"x" * (3 * 1024 * 1024))
         self.assertFalse(search(record, "current", lambda: bool(record.reads)))
         self.assertEqual(record.reads, [1024 * 1024])
+
+    def test_pre_compact_large_records_are_read_in_parts(self):
+        search = runpy.run_path(str(self.hook))["last_summary_is_long"]
+        part = 1024 * 1024
+        prefix = b'{"type":"user","isCompactSummary":true,"message":{"content":"'
+        suffix = b'"}}'
+
+        def summary(size):
+            return prefix + b"x" * (size - len(prefix) - len(suffix)) + suffix
+
+        def check(data, expected):
+            record = Record(data)
+            self.assertEqual(search(record, "current", lambda: False), expected)
+            self.assertTrue(all(0 < n <= part for n in record.reads), record.reads)
+
+        long = summary(110_000) + b"\n"
+        row = b'{"type":"assistant","message":{"content":"no summary here"}}\n'
+        check(long + row * (30 * part // len(row) + 1), True)
+        check(long + b"y" * (32 * part), True)
+        check(summary(8 * part) + b"\n", True)
+        check(summary(8 * part + 1), False)
 
     def executable(self, name, body):
         target = self.root / name

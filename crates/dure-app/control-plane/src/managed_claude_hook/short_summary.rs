@@ -12,6 +12,7 @@ use serde_json::Value;
 pub(super) const INSTRUCTION: &str =
     include_str!("../../../resources/claude-compact-instruction.txt");
 const PART: usize = 1024 * 1024;
+const MAX_SUMMARY_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// A stalled filesystem must not hold up Claude. Only the caller can write.
 pub(super) async fn needed(event: Value) -> bool {
@@ -84,6 +85,17 @@ fn find_before(
     Ok(None)
 }
 
+// Reading just the flags skips a half-written object (invalid JSON). Once
+// a complete main summary is identified, unreadable text such as a lone
+// surrogate must stop the search rather than expose an older summary.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SummaryFlags {
+    is_compact_summary: bool,
+    #[serde(default)]
+    is_sidechain: bool,
+}
+
 fn last_summary_is_long(
     file: &mut (impl Read + Seek),
     session: &str,
@@ -103,12 +115,17 @@ fn last_summary_is_long(
         file.seek(SeekFrom::Start(end)).ok()?;
         part.clear();
         BufReader::new(&mut *file)
+            .take((MAX_SUMMARY_LINE_BYTES + 1) as u64)
             .read_until(b'\n', &mut part)
             .ok()?;
-        if let Ok(row) = serde_json::from_slice::<Value>(&part) {
-            if row["isCompactSummary"] == true {
-                return summary(&row, session);
-            }
+        let line = part.strip_suffix(b"\n").unwrap_or(&part);
+        if line.len() > MAX_SUMMARY_LINE_BYTES {
+            return None;
+        }
+        if serde_json::from_slice::<SummaryFlags>(line)
+            .is_ok_and(|flags| flags.is_compact_summary && !flags.is_sidechain)
+        {
+            return summary(&serde_json::from_slice(line).ok()?, session);
         }
         // A damaged or half-written record does not hide an earlier summary.
         part.resize(PART, 0);
@@ -155,4 +172,63 @@ fn a_deadline_stops_the_search_after_one_part() {
         last_summary_is_long(&mut record, "current", || false),
         Some(false)
     );
+}
+
+#[cfg(test)]
+mod large_records {
+    use super::*;
+    use std::io::Cursor;
+
+    struct Record(Cursor<Vec<u8>>);
+
+    impl Read for Record {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(buf.len() <= PART, "read requested {} bytes", buf.len());
+            self.0.read(buf)
+        }
+    }
+
+    impl Seek for Record {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    fn scan(data: Vec<u8>) -> Option<bool> {
+        last_summary_is_long(&mut Record(Cursor::new(data)), "current", || false)
+    }
+
+    fn summary_line(bytes: usize) -> Vec<u8> {
+        let mut line = br#"{"type":"user","isCompactSummary":true,"message":{"content":""#.to_vec();
+        let suffix = br#""}}"#;
+        line.resize(bytes - suffix.len(), b'x');
+        line.extend_from_slice(suffix);
+        line
+    }
+
+    #[test]
+    fn searches_past_many_records_or_one_giant_line_in_parts() {
+        let mut data = summary_line(110_000);
+        data.push(b'\n');
+        let first = data.len();
+        let row = br#"{"type":"assistant","message":{"content":"no summary here"}}
+"#;
+        while data.len() - first <= 30 * PART {
+            data.extend_from_slice(row);
+        }
+        assert_eq!(scan(data), Some(true));
+
+        let mut data = summary_line(110_000);
+        data.push(b'\n');
+        data.resize(data.len() + 32 * PART, b'y');
+        assert_eq!(scan(data), Some(true));
+    }
+
+    #[test]
+    fn only_the_candidate_line_is_limited_to_eight_mib() {
+        let mut exact = summary_line(8 * PART);
+        exact.push(b'\n');
+        assert_eq!(scan(exact), Some(true));
+        assert_eq!(scan(summary_line(8 * PART + 1)), None);
+    }
 }

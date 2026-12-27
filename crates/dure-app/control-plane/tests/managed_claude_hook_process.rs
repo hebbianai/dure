@@ -58,7 +58,7 @@ import json, sys, time
 assert sys.argv[1:] == ["--no-autostart", "internal-hmux-managed-agent-state-report"], sys.argv
 size = int.from_bytes(sys.stdin.buffer.read(4), "big")
 request = json.loads(sys.stdin.buffer.read(size))
-open({record}, "a").write(request["claudeHook"]["event"]["hook_event_name"] + "\n")
+open({record}, "a").write(request["claudeHook"]["event"].get("hook_event_name", "<missing>") + "\n")
 time.sleep({delay})
 body = {answer}.encode()
 sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
@@ -85,6 +85,14 @@ fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
 }
 
 fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -> Run {
+    let report = serde_json::json!({
+        "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
+        "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
+    });
+    run_raw_hook(runtime, hold_input, report.to_string().as_bytes())
+}
+
+fn run_raw_hook(runtime: Runtime, hold_input: bool, report: &[u8]) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
@@ -127,11 +135,7 @@ fn run_hook_for(event: &str, source: &str, runtime: Runtime, hold_input: bool) -
     let held = if hold_input {
         Some(input)
     } else {
-        let report = serde_json::json!({
-            "hook_event_name": event, "source": source, "session_id": "fixture-conversation",
-            "prompt_id": "fixture-prompt-0001", "background_tasks": [], "session_crons": [],
-        });
-        input.write_all(report.to_string().as_bytes()).unwrap();
+        input.write_all(report).unwrap();
         // Closing stdin ends the event, as Claude does.
         drop(input);
         None
@@ -175,6 +179,47 @@ fn assert_failed(run: &Run, code: &str) {
         stderr(&run.output)
     );
     assert!(run.elapsed < CLAUDE_HOOK_TIMEOUT, "{:?}", run.elapsed);
+}
+
+#[test]
+fn invalid_input_still_fails_with_the_lost_report_diagnostic() {
+    let mut oversized =
+        br#"{"hook_event_name":"PermissionRequest","tool_name":"Write","tool_input":{"content":""#
+            .to_vec();
+    let suffix = br#""}}"#;
+    oversized.resize(8 * 1024 * 1024 + 1 - suffix.len(), b'x');
+    oversized.extend_from_slice(suffix);
+    for (name, raw) in [
+        ("empty", b"".as_slice()),
+        ("invalid", b"{"),
+        ("cut off", br#"{"hook_event_name":"PermissionRequest","#),
+        ("unquoted", b"PreCompact"),
+        ("oversized", oversized.as_slice()),
+    ] {
+        let run = run_raw_hook(ANSWERING, false, raw);
+        assert_eq!(run.output.status.code(), Some(1), "{name}");
+        assert_eq!(
+            stderr(&run.output),
+            "dure-control-plane: managed_hook_input_invalid\n",
+            "{name}"
+        );
+        assert!(
+            run.output.stdout.is_empty() && run.reported.is_empty(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_nameless_object_still_reaches_the_broker() {
+    let run = run_raw_hook(
+        ANSWERING,
+        false,
+        br#"{"session_id":"fixture-conversation"}"#,
+    );
+    assert_eq!(run.reported, ["<missing>"]);
+    assert_eq!(run.output.status.code(), Some(0));
+    assert!(run.output.stdout.is_empty() && run.output.stderr.is_empty());
 }
 
 #[test]
@@ -428,14 +473,15 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
     let old = format!("{long}\n{exact}\n");
     let broken =
         format!("{long}\n{{\"isCompactSummary\":true,}}\nordinary\n{{\"isCompactSummary\":");
-    let far = format!(
-        "{long}\n{}\n",
-        r#"{"type":"assistant","message":{"content":"no summary here"}}
-"#
-        .repeat(530_000)
+    let sidechain = format!(
+        "{long}\n{}",
+        r#"{"type":"user","isCompactSummary":true,"isSidechain":true,"message":{"content":"short"}}"#
     );
-    assert!(far.len() - long.len() > 30 * 1024 * 1024);
-    let giant_line = format!("{long}\n{}", "y".repeat(32 * 1024 * 1024));
+    let invalid_text = format!(
+        "{long}\n{}",
+        r#"{"type":"user","isCompactSummary":true,"message":{"content":"\ud83d"}}"#
+    );
+    let invalid_long = long.replace("가\"", r#"\ud83d""#);
     // Put the middle of the key exactly one part from EOF.
     let split = format!(
         "{long}\n{}",
@@ -486,8 +532,9 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
         ("missing instructions", &long, json!({}), false),
         ("broken input", &long, json!({}), false),
         ("unknown trigger", &long, json!({"trigger":"other"}), false),
-        ("30 MiB back", &far, json!({}), true),
-        ("one giant line", &giant_line, json!({}), true),
+        ("unreadable newest summary", &invalid_text, json!({}), false),
+        ("unreadable long summary", &invalid_long, json!({}), false),
+        ("child summary", &sidechain, json!({}), true),
         (
             "unreadable",
             "",
@@ -518,7 +565,7 @@ fn all_three_pre_compact_hooks_only_ask_after_a_long_summary() {
             event.as_object_mut().unwrap().remove("custom_instructions");
         }
         let input = if case == "broken input" {
-            "{".to_owned()
+            r#"{"hook_event_name":"PreCompact","#.to_owned()
         } else {
             event.to_string()
         };
