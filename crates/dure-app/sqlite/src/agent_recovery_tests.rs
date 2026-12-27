@@ -4314,10 +4314,10 @@ async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches(
         binding: dure_app::SessionBindingRecordV1 {
             agent_id: interaction_binding().agent_id,
             runtime_kind_id: dure_app::RuntimeKindIdV1::new("runtime.hmux").unwrap(),
-            session_id: "session-1".into(),
+            session_id: "hmux-session-1".into(),
             provider_conversation_id: Some("conversation-1".into()),
             credential_reference_id: Some(reference_id.into()),
-            binding_generation: 1,
+            binding_generation: 2,
             bound_at_ms: 4,
         },
         runtime_workspace_id: "workspace-1".into(),
