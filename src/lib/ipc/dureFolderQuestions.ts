@@ -204,6 +204,34 @@ export const trustServerProjects = (
 	replace = false,
 ) => invoke<void>("server_projects_trust", { profileId: server, folders, replace });
 
+/** What `server` has on record about projects there, by the folders asked about.
+ * One it can't tell, or that may never be trusted, is in neither list. */
+export interface ServerProjectTrust {
+	/** A provider there would still ask about these. */
+	readonly asked: readonly string[];
+	/** Every provider there trusts these. A server that doesn't say so yet names none. */
+	readonly trusted: readonly string[];
+}
+
+/** The most projects a server takes in one request, as many as it can list. */
+export const MAX_SERVER_PROJECTS = 128;
+
+export async function readServerProjectTrust(
+	server: string,
+	folders: readonly string[],
+): Promise<ServerProjectTrust> {
+	const { result } = await requester(server)(
+		"folder_trust.untrusted_projects",
+		{ schemaVersion: 1, folders },
+		{ kind: "complete_selected_snapshot" },
+	);
+	if (result.schemaVersion !== 1 || !Array.isArray(result.projects)) throw invalidResponse();
+	const asked = result.projects.map((entry) => asRecord(entry)?.project);
+	const trusted = Array.isArray(result.trusted) ? result.trusted : [];
+	if (!asked.every(text) || !trusted.every(text)) throw invalidResponse();
+	return { asked, trusted };
+}
+
 /** What the person calls a question's provider, account and asking Agent. */
 export interface FolderQuestionNames {
 	readonly operationId: string;

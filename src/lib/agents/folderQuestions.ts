@@ -1,6 +1,7 @@
 // The folder questions of this computer's backend and of the servers', as the
 // main window's card shows and answers them (#3460).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { create } from "zustand";
 import {
 	backendFeedRetryDelayMs,
 	installBackendProfileFeedWatch,
@@ -27,6 +28,22 @@ type Asked = ReadonlyMap<string, Questions>;
 
 const LOCAL = "local";
 const NOTHING: Asked = new Map();
+
+/** The servers this window asks the person for now, by backend profile: each
+ * takes their answers, and has said that it hears this app. */
+export const useAskingServers = create<{ servers: ReadonlySet<string> }>()(() => ({
+	servers: new Set(),
+}));
+
+function serverAsks(profileId: string, asks: boolean): void {
+	useAskingServers.setState((state) => {
+		if (profileId === LOCAL || state.servers.has(profileId) === asks) return state;
+		const servers = new Set(state.servers);
+		if (asks) servers.add(profileId);
+		else servers.delete(profileId);
+		return { servers };
+	});
+}
 
 /** The questions waiting for the person, oldest first, while `asking`: the
  * main window asks, here and on each server with a Dure backend. An app that
@@ -114,8 +131,12 @@ function follow(
 				profiles: () => profiles,
 				subscribe: subscribeFolderQuestionChanges,
 				apply: () => read(),
-				opened: () => read(),
+				opened: () => {
+					serverAsks(profileId, true);
+					read();
+				},
 				withdraw: () => {
+					serverAsks(profileId, false);
 					// No answer reaches a server that is out of reach.
 					if (here) return;
 					drop();
@@ -128,6 +149,7 @@ function follow(
 	);
 	return () => {
 		ended = true;
+		serverAsks(profileId, false);
 		stop?.();
 		drop();
 	};
@@ -218,6 +240,23 @@ export async function answerFolderQuestion(
 	for (const other of others)
 		receipts.push(await settleFolderQuestion(other, "go_on").catch(() => undefined));
 	return trustedOutcome(receipts);
+}
+
+/** Lets the starts go on that wait on `server`, once the person trusted
+ * projects there: the backend reads the provider's record for each, and one it
+ * doesn't trust keeps waiting. */
+export async function goOnWhereTrusted(server: string, waiting: Questions): Promise<
+	readonly { readonly question: FolderQuestion; readonly outcome: FolderTrustOutcome }[]
+> {
+	const settled = [];
+	for (const question of waiting) {
+		if (question.server !== server || question.accountGone) continue;
+		// One that fails keeps its card.
+		const receipt = await settleFolderQuestion(question, "go_on").catch(() => undefined);
+		if (receipt && !waitsForFolderTrust(receipt))
+			settled.push({ question, outcome: trustedOutcome([receipt]) });
+	}
+	return settled;
 }
 
 type Receipt = Record<string, unknown> | undefined;

@@ -432,17 +432,18 @@ fn a_codex_answer_is_written_in_that_home_and_taken_back() {
 fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
     let homes = Homes::new().with_codex();
     let folder = homes.folder.to_str().unwrap();
-    let asks = || crate::project_asks(&homes.dure(), &homes.home, &homes.folder).unwrap();
+    let on_record = || crate::project_trust(&homes.dure(), &homes.home, &homes.folder).unwrap();
     let trust = |may: Result<(), String>| {
         grant_project_trust(&homes.dure(), &homes.home, folder, 7, move || may.clone())
     };
-    assert!(asks());
+    assert_eq!(on_record(), ProjectTrust::Asked);
     let refused = trust(Err("changed".into())).unwrap_err();
     assert_eq!(refused.matches("changed").count(), 3, "{refused}");
-    assert!(homes.grants().is_empty() && asks());
+    assert!(homes.grants().is_empty());
+    assert_eq!(on_record(), ProjectTrust::Asked);
 
     trust(Ok(())).unwrap();
-    assert!(!asks());
+    assert_eq!(on_record(), ProjectTrust::Trusted);
     let answers = ["claude", "antigravity", "codex"].map(|provider| homes.answer(provider, None));
     assert_eq!(homes.grants(), answers);
     // Said again, it adds nothing.
@@ -451,7 +452,16 @@ fn a_projects_answers_are_recorded_for_each_provider_and_taken_back() {
     for answer in &answers {
         homes.take_back(answer).unwrap();
     }
-    assert!(homes.grants().is_empty() && asks());
+    assert!(homes.grants().is_empty());
+    assert_eq!(on_record(), ProjectTrust::Asked);
+
+    // A record that can't be read is no trust, and nor is having none.
+    trust(Ok(())).unwrap();
+    std::fs::write(homes.file("", ".claude.json"), "{").unwrap();
+    assert_eq!(on_record(), ProjectTrust::Unknown);
+    let none = tempfile::tempdir().unwrap();
+    let nowhere = crate::project_trust(none.path(), none.path(), &homes.folder);
+    assert_eq!(nowhere, Ok(ProjectTrust::Unknown));
 }
 
 /// With no record in the person's own login, their accounts have the answer.
