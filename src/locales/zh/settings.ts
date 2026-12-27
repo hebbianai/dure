@@ -12,7 +12,7 @@ export const settings: Record<string, string> = {
 	"settings.nav.serverMessages": "服务器消息权限",
 	"settings.recovery.moveUp": "上移 {account}",
 	"settings.recovery.moveDown": "下移 {account}",
-	"settings.recovery.orderHint": "Dure 会先使用额度最早失效的账号。某个模型的每周额度已用完的账号，会先给使用其他模型的代理。此处的顺序用于条件相同时，以及用量未知的账号。没有可用的允许账号时，自动恢复会停止。",
+	"settings.recovery.orderHint": "新代理和自动恢复会先使用额度最早失效的账号。某个模型的每周额度已用完的账号，会先给使用其他模型的代理。此处的顺序用于条件相同时，以及用量未知的账号。没有可用的允许账号时，自动恢复会停止。",
 	"settings.recovery.title": "自动账户恢复 · Beta",
 	"settings.recovery.description": "当对话达到使用上限时，服务器会切换到允许的账户并继续同一请求，即使关闭 Dure 也会继续。",
 	"settings.recovery.continueAfterReset": "在上限重置后继续",
