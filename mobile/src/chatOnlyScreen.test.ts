@@ -19,7 +19,7 @@ vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
 		const sent = made.sends ? new Promise<void>((resolve) => (end = resolve)) : undefined;
-		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), needsListing: () => false, listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
+		const view = { mount: vi.fn(), setVisible: vi.fn(), told: vi.fn(), listed: vi.fn(), agentWorks: vi.fn(), asked: vi.fn(), sent: () => sent, dispose: vi.fn() };
 		made.views.push({ row: row.conversation, view, end: () => end(), asks });
 		return view;
 	},
@@ -80,26 +80,25 @@ describe("the conversation on screen", () => {
 		screens.dispose();
 	});
 
-	it("follows the listing for the limit that stopped a Chat agent, and nothing else (#4588)", async () => {
+	it("follows the listing for the limit that stopped a Chat agent (#4588)", async () => {
 		const listing = workFixture(false, Date.now());
 		const [hub] = listing.hubs;
 		const resetsAtMs = Date.now() + 3_600_000;
 		const session = { ...hub!.sessions[0]!, session_id: "chat-1", session_class: "chat_owned", agent_chat: true, presentation: { displayState: "error" as const } };
 		let presentation: HubProbeSession["presentation"] = session.presentation;
-		let latest_failure: { sequence: number } | null = { sequence: 1 };
+		const latest_failure = { sequence: 1 };
 		const read = vi.spyOn(ipc, "hubAgentChatTimeline").mockImplementation(async () => ({
 			outcome: "timeline",
 			timeline: {
 				provider_id: "claude",
-				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: latest_failure ? "usage_limit" : "provider_error" }],
+				items: [{ kind: "status", sequence: 1, state: "turn_failed", reason: "usage_limit" }],
 				history_complete: true, latest: 1, latest_failure, pending: [], queued: [],
 			} as never,
 		}));
 		const source = hubSessionOrigin({ kind: "hub", hubId: hub!.hubId, hubLabel: hub!.hubLabel, reachable: true, session });
-		const followsListing = vi.fn();
 		const screens = createChatOnlyScreens({
 			copyText: async () => true, openLink: vi.fn(), holdBack: vi.fn(), agent: () => ({}),
-			talking: vi.fn(), approvalGate: vi.fn(), followsListing,
+			talking: vi.fn(), approvalGate: vi.fn(),
 			asks: {
 				listing: () => ({ ...listing, hubs: [{ ...hub!, sessions: [{ ...session, presentation }] }] }),
 				answers: () => ({}), open: vi.fn(), answer: vi.fn(),
@@ -110,8 +109,6 @@ describe("the conversation on screen", () => {
 		screens.sync({ source, session });
 		await vi.waitFor(() => expect(page.querySelector(".agent-chat__failure")).not.toBeNull());
 		const says = () => page.querySelector(".agent-chat__failure")?.textContent ?? "";
-		expect(screens.needsListing()).toBe(true);
-		expect(followsListing).toHaveBeenCalledOnce();
 		expect(says()).not.toContain("Resets");
 		// The reading came after the screen opened.
 		presentation = { displayState: "error", limitResetsAtMs: resetsAtMs };
@@ -124,13 +121,7 @@ describe("the conversation on screen", () => {
 		screens.listed();
 		expect(says()).not.toContain("Resets");
 		screens.dispose();
-		latest_failure = null;
-		screens.render({ source, session }, vi.fn());
-		screens.sync({ source, session });
-		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-		expect(screens.needsListing()).toBe(false);
-		expect(followsListing).toHaveBeenCalledOnce();
-		screens.dispose();
+		read.mockRestore();
 		page.remove();
 	});
 

@@ -17,6 +17,9 @@ export function activityColumn(session) {
   if (state.attention !== "none") {
     return state.turnFailure ? `${state.attention}:${state.turnFailure}` : state.attention;
   }
+  if (state.compactingSinceMs !== undefined) {
+    return `compacting for ${formatDuration(session.liveness.observedAtMs - state.compactingSinceMs)}`;
+  }
   return state.backgroundWork ? "waiting+background" : state.activity;
 }
 

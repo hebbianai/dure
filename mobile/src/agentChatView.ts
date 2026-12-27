@@ -69,6 +69,7 @@ import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentatio
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import { attachedFiles } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
+import { chatStatusClock, compactionCaption, type LiveTurn, workingWords } from "./workingTurn";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { noticeRow, queuedNoticeRow } from "./chatNoticeRow";
@@ -92,6 +93,8 @@ import { createRequestPresses } from "./requestPress";
 import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
+  readonly agentName?: string;
+  readonly works?: () => true | LiveTurn | undefined;
   /** Read the newest rows, or those before `before`. */
   readonly fetch: (before?: number) => Promise<AgentChatTimelineAnswer>;
   /** `undefined`: the approval sheet did not pass, so nothing was sent. */
@@ -105,8 +108,6 @@ export interface AgentChatViewOptions {
   /** When the usage limit that stopped the agent resets, as its computer's
    * listing says it now (#4588). */
   readonly limitResetsAtMs?: () => number | undefined;
-  /** The chat now follows what that listing says (`needsListing`). */
-  readonly followsListing?: () => void;
   /** Optional destructive removal action offered beside recovery actions on failed turns. */
   readonly onRemove?: () => void;
   /** What stands where the composer stands, for an agent that ended: the
@@ -130,10 +131,8 @@ export interface AgentChatController {
   mount(container: HTMLElement): void;
   /** Asks and watches only while shown. */
   setVisible(visible: boolean): void;
-  /** Whether it shows what its computer's listing says: when the limit that
-   * stopped the agent resets. */
-  needsListing(): boolean;
-  /** That listing may have changed. */
+  /** Its computer's listing may have changed: whether the agent compacts, or
+   * when the limit that stopped it resets. */
   listed(): void;
   dispose(): void;
 }
@@ -160,6 +159,7 @@ function unconfirmedText(written: string): string {
  * said why. `unconfirmed`: it is a message nobody knows reached the agent, and
  * what the computer wrote about that. */
 interface ItemRowContext {
+  readonly compacting?: string;
   readonly copyText: CopyText;
   readonly opened: Set<string>;
   readonly failure?: AgentChatTurnFailure;
@@ -180,7 +180,8 @@ function personRow(text: string, truncated: boolean, copyText: CopyText): HTMLEl
 
 function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
   const { copyText, opened, failure, resets, unconfirmed, recover, onRemove } = context;
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, resets, unconfirmed]), draw });
+  const heldCaption = item.kind === "message" && item.held ? context.compacting ?? t("agentChat.held") : undefined;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure, resets, unconfirmed, heldCaption]), draw });
   switch (item.kind) {
     case "message": {
       if (item.text.trim() === "") return undefined;
@@ -203,7 +204,7 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
           return withMeta(message, element("span", "chat__meta-text", unconfirmedText(unconfirmed)));
         }
         // The agent has it but has not taken it up: it keeps its place.
-        return item.held ? queuedLook(message, t("agentChat.held")) : message;
+        return heldCaption ? queuedLook(message, heldCaption) : message;
       });
     }
     case "status":
@@ -312,7 +313,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const openedRows = new Set<string>();
   /** Whether the agent stands on a turn a usage limit stopped. */
   const stoppedAtLimit = () => !!timeline && lastTurnFailure(timeline)?.atLimit === true;
-  const paintRows = (queuedHint: string) => {
+  const paintRows = (queuedHint: string, compacting?: string) => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
     // Only the failure the agent stands on: an earlier one's limit is not known.
@@ -324,6 +325,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       timeline?.latest_failure,
       timeline?.queued,
       queuedHint,
+      compacting,
       sending,
       retried,
       resets,
@@ -343,6 +345,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           const quiet = sending !== undefined || sequence === retried;
           const offersNothing = quiet || options.closed !== undefined;
           const row = itemRow(item, {
+            compacting,
             copyText: options.copyText,
             opened: openedRows,
             failure: failed && offersNothing ? { ...failed, recoveries: [] } : failed,
@@ -371,7 +374,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           queuedNotice
             ? queuedNoticeRow(queuedNotice, queued.preview, options.copyText, openedRows, `queued:${index}`)
             : personRow(queued.preview, false, options.copyText),
-          t(queuedHint),
+          compacting ?? t(queuedHint),
         ),
       );
     }
@@ -386,7 +389,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
-  const paintStatus = () => {
+  const followStatus = chatStatusClock(status);
+  const paintStatus = (turn: true | LiveTurn | undefined) => {
     const parts: Node[] = [];
     if (fallback) {
       parts.push(element("span", undefined, t(AGENT_CHAT_FALLBACK_TEXT[fallback])));
@@ -404,17 +408,18 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       parts.push(element("span", undefined, t(WAIT_TEXT[wait])));
     } else if (!timeline) {
       parts.push(loader(12), element("span", undefined, t("chat.loading")));
+    } else if (typeof turn === "object" && turn.compactingSinceMs !== undefined) {
+      parts.push(loader(12), workingWords(turn));
     } else if (timeline.turn) {
       // While the turn's own message is held, that message says so.
-      if (agentChatResponding(timeline)) {
-        parts.push(loader(12), element("span", undefined, t("chat.status.working")));
-      }
+      if (agentChatResponding(timeline)) parts.push(loader(12), element("span", undefined, t("chat.status.working")));
     } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
       // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);
     status.hidden = parts.length === 0;
+    followStatus(visible && !disposed);
   };
 
   const answer = async (
@@ -613,28 +618,40 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     }
   };
 
+  let drawnCaption: string | undefined;
   const paintComposer = () => {
     fitInput();
     send.disabled = !canSend(input.value);
     stop.hidden = !timeline?.turn || timeline.turn.cannot_stop === true || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
-    composerNote.textContent = notice ? noticeText(notice) : "";
+    // The send receipt can arrive before the queued row.
+    composerNote.textContent = notice?.key === "agentChat.sent.queued" && drawnCaption
+      ? drawnCaption : notice ? noticeText(notice) : "";
   };
 
-  function paint(): void {
+  function paintMessages(listingOnly = false): void {
+    const turn = options.works?.();
+    paintStatus(turn);
+    const caption = typeof turn === "object" && turn.compactingSinceMs !== undefined
+      ? compactionCaption(options.agentName) : undefined;
+    if (listingOnly && caption === drawnCaption && !stoppedAtLimit()) return;
+    drawnCaption = caption;
     const waitsForSession = queuedUntilRunning({
       runtimeRepair: false,
       providerExit: !!timeline && agentChatProviderExited(timeline),
-      queuedWithoutTurn,
+      queuedWithoutTurn: queuedWithoutTurn && caption === undefined,
     });
-    // Once the queue waits for the session, its send receipt still promises
-    // delivery at the end of the turn. Leave the updated hint on the row.
-    if (waitsForSession && timeline?.queued.length && notice?.key === "agentChat.sent.queued") {
-      notice = undefined;
+    // A receipt promising delivery at turn end would contradict the row.
+    if (notice?.key === "agentChat.sent.queued") {
+      if ((waitsForSession || caption) && timeline?.queued.length) notice = undefined;
+      if (listingOnly) paintComposer();
     }
-    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued");
-    paintStatus();
+    paintRows(waitsForSession ? "agentChat.queuedUntilRunning" : "agentChat.queued", waitsForSession ? undefined : caption);
+  }
+
+  function paint(): void {
+    paintMessages();
     paintCards();
     paintComposer();
     followEnd();
@@ -649,9 +666,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       wait = step.wait;
     } else {
       wait = undefined;
-      const followed = stoppedAtLimit();
       timeline = step.timeline;
-      if (!followed && stoppedAtLimit()) options.followsListing?.();
       updateQueueWait();
       if (timeline.turn || timeline.latest_failure?.sequence !== retried) retried = undefined;
     }
@@ -790,12 +805,17 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   paint();
 
   return {
+    listed() {
+      paintMessages(true);
+      followEnd();
+    },
     mount(container) {
       frame.mount(container);
     },
     setVisible(next) {
       if (visible === next) return;
       visible = next;
+      followStatus(visible);
       if (visible) {
         void refresh();
       } else {
@@ -806,12 +826,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       }
       holdWatch();
     },
-    needsListing: stoppedAtLimit,
-    listed() {
-      if (!disposed && stoppedAtLimit()) paint();
-    },
     dispose() {
       disposed = true;
+      followStatus(false);
       resetQueueWait();
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;

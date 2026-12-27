@@ -53,8 +53,6 @@ interface ChatOnlyController {
    * conversation what its agent asks, whether it works and what its last turn failed on,
    * a Chat agent's chat when the limit that stopped it resets. */
   listed?(): void;
-  /** Whether it follows that now. Absent: always, where it has `listed`. */
-  needsListing?(): boolean;
   giveFirst?(): void;
   mount(container: HTMLElement): void;
   setVisible(visible: boolean): void;
@@ -173,6 +171,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
           })
         : undefined;
     return createAgentChatView({
+      agentName: session.session_name?.trim(),
+      works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>
@@ -184,7 +184,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
         const now = presentationNow(screen, deps);
         return now?.displayState === "error" ? now.limitResetsAtMs : undefined;
       },
-      followsListing: deps.followsListing,
       ...(chatForReading(session)
         ? { closed: closedLine({ activityAt: offers.presentation?.activityAt }, Date.now()).line }
         : {}),
@@ -226,8 +225,6 @@ interface ChatOnlyDeps {
   /** What the card above a conversation's box reads and acts through: what
    * its agent asks the person now (`talkAsk.ts`). */
   readonly asks?: TalkAskApp;
-  /** The chat now follows what home lists (`needsListing`). */
-  readonly followsListing?: () => void;
   /** The approval sheet a chat-owned agent's permission answer passes. */
   readonly approvalGate: () => ApprovalGate;
   /** Prompt to stop and remove a removable agent from its chat failure surface. */
@@ -278,7 +275,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    needsListing: () => kept?.chat.needsListing?.() ?? kept?.chat.listed !== undefined,
+    needsListing: () => kept?.chat.listed !== undefined,
     listed: () => kept?.chat.listed?.(),
     restingWrite: (screen: SessionChat) => restingWrite(screen, deps),
     /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */

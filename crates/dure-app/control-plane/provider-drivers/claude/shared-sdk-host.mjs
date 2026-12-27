@@ -800,7 +800,8 @@ class HostConnection {
 	#eventListeners = new Set();
 	#cursors;
 
-	constructor(host, clientGeneration, cursors) {
+	constructor(host, clientGeneration, cursors, onCompaction) {
+		this.onCompaction = onCompaction;
 		this.#host = host;
 		this.clientGeneration = clientGeneration;
 		this.#cursors = { ...cursors };
@@ -1019,7 +1020,7 @@ class SharedClaudeSdkHost {
 		return count;
 	}
 
-	attach({ hostGeneration, clientGeneration, cursors = {} } = {}) {
+	attach({ hostGeneration, clientGeneration, cursors = {}, onCompaction } = {}) {
 		if (hostGeneration !== this.hostGeneration) throw hostContractError("stale_host_generation");
 		if (this.#state === "failed") throw hostContractError("failed");
 		if (this.#activeConnection) throw hostContractError("client_already_attached");
@@ -1043,6 +1044,7 @@ class SharedClaudeSdkHost {
 			this,
 			clientGeneration,
 			Object.freeze(parsedCursors),
+			onCompaction,
 		);
 		this.#activeConnection = connection;
 		return connection;
@@ -1245,6 +1247,9 @@ class SharedClaudeSdkHost {
 			const controller = await this.#createQuery({
 				binding,
 				emit,
+				onCompaction: (since) => {
+					if (record.active) this.#activeConnection?.onCompaction?.(binding.identity, since);
+				},
 				ownTurn: (turn) => this.#runOwnTurn(record, turn),
 				signal: record.abort.signal,
 				terminal,
@@ -1675,7 +1680,11 @@ class SharedClaudeSdkHost {
 			.map((record) => {
 				const afterSequence = cursors[record.binding.identity.runtimeGeneration] ?? 0;
 				const pendingInteractionCount = controllerPendingInteractionCount(record.controller);
+				const compactingSinceMs = record.state === "running" && !record.interrupting && !pendingInteractionCount
+					? record.controller.compactingSinceMs?.()
+					: undefined;
 				return Object.freeze({
+					...(compactingSinceMs !== undefined && { compactingSinceMs }),
 					backgroundTaskCount: controllerBackgroundTaskCount(record.controller),
 					identity: record.binding.identity,
 					pendingInteractionCount,

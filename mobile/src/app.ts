@@ -119,7 +119,7 @@ import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerC
 import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
-import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
+import { type ChatController, type ChatViewOptions, chatSession, createChatView } from "./chatView";
 import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
@@ -834,7 +834,7 @@ export function startApp(root: HTMLElement): () => void {
     },
     resume: { trackScreen: () => trackScreen("session"), refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
-    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }), followsListing: () => sessionCensus.sync(),
+    removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),
       open: openFromTalk, answer: answerHomeCard, answerChat: (card, id, answer) => home.answerChat(card, id, answer), retryTurn: (card) => home.retryTurn(card),
       switchAccount: ({ view: { row } }) => accountSwitch(row) } });
@@ -3889,7 +3889,7 @@ export function startApp(root: HTMLElement): () => void {
     chat?.dispose();
     const created = createChatView({
       queueKey: key,
-      terminalEpoch: screenState.session.terminal_epoch,
+      ...chatSession(screenState.session),
       ...chatChannel(screenState, key),
       copyText,
       openTerminal: () => switchSessionView("terminal"),

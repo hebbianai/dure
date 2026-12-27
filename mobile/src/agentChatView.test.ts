@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { turnClock } from "./computerClock";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type AgentChatController,
@@ -153,6 +154,38 @@ describe("the chat of an agent that ended, for reading only (#4607)", () => {
 });
 
 describe("the chat of a chat-owned agent", () => {
+  it("keeps the named compaction caption past the queue delay without a turn", async () => {
+    vi.useFakeTimers();
+    const { container } = open({
+      fetch: async () => answer(timeline({ queued: [{ preview: "Also lint" }] })),
+      agentName: "Release walkthrough",
+      works: () => ({ compactingSinceMs: Date.now() }),
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(container.querySelector(".chat__row--queued .chat__meta")?.textContent)
+      .toBe("Release walkthrough reads it once it has compacted.");
+  });
+
+  it("reads the compaction clock from the live listing without a timeline change", async () => {
+    const current = { compactingSinceMs: 60_000, turnClock: turnClock(180_000, () => 1) };
+    let works: typeof current | undefined = current;
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "turn-2" }, queued: [{ preview: "Also lint" }] })),
+      agentName: "Ada",
+      works: () => works,
+    });
+    await flush();
+    const status = () => container.querySelector(".chat__status")?.textContent;
+    expect(status()).toContain("Compacting its conversation · 2 min");
+    const caption = () => container.querySelector(".chat__row--queued .chat__meta")?.textContent;
+    expect(caption()).toBe("Ada reads it once it has compacted.");
+    works = undefined;
+    controller?.listed();
+    expect(caption()).toBe(t("agentChat.queued"));
+    expect(status()).toContain(t("chat.status.working"));
+  });
+
   it("draws messages and a tool by name and state", async () => {
     const { container } = open();
     await flush();
@@ -752,6 +785,27 @@ describe("the chat of a chat-owned agent", () => {
       `Bash${t("chat.tools.state.completed")}`,
     );
     expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
+  });
+
+  it("updates a held prompt on the live listing alone, without claiming a response", async () => {
+    let compacting = false;
+    const { container } = open({
+      fetch: async () => answer(timeline({
+        items: [{ kind: "message", sequence: 1, role: "user", text: "Run lint", held: true }],
+        turn: { turn_id: "turn-1", held: true },
+      })),
+      works: () => compacting ? { compactingSinceMs: 1 } : undefined,
+    });
+    await flush();
+    const hint = () => container.querySelector(".chat__row--queued .chat__meta")?.textContent;
+    expect(hint()).toBe(t("agentChat.held"));
+    compacting = true;
+    controller?.listed();
+    expect(hint()).toBe(t("chat.sentWhileCompacting"));
+    compacting = false;
+    controller?.listed();
+    expect(hint()).toBe(t("agentChat.held"));
+    expect(container.querySelector(".chat__status")?.textContent).toBe("");
   });
 
   it("shows a message the agent has not taken up as queued, in place, until it does", async () => {
@@ -1647,19 +1701,15 @@ describe("the chat of a chat-owned agent", () => {
     const resetsAtMs = Date.now() + 26 * 3_600_000;
     let listed: number | undefined;
     let page = limited();
-    const followsListing = vi.fn();
     const { container } = open({
       fetch: vi.fn(async () => answer(page)),
       limitResetsAtMs: () => listed,
-      followsListing,
     });
     await flush();
     const lines = () => [...container.querySelectorAll(".agent-chat__failure")].map((row) => [...row.querySelectorAll("p")].map((line) => line.textContent));
     const says = t("agents.chat.turnFailure.usageLimit");
     // An older computer, or no reading.
     expect(lines()).toEqual([[says], [says, LIMIT_WORDS]]);
-    expect(controller?.needsListing?.()).toBe(true);
-    expect(followsListing).toHaveBeenCalledOnce();
 
     listed = resetsAtMs;
     controller?.listed?.();
@@ -1678,20 +1728,15 @@ describe("the chat of a chat-owned agent", () => {
     controller?.setVisible(true);
     await flush();
     expect(lines()).toEqual([[says], [says, LIMIT_WORDS]]);
-    expect(controller?.needsListing?.()).toBe(false);
   });
 
-  it("reads no listing for a failure that is no limit", async () => {
-    const followsListing = vi.fn();
+  it("says no reset for a failure that is no limit", async () => {
     const { container } = open({
       fetch: vi.fn(async () => answer(overloaded())),
       limitResetsAtMs: () => Date.now() + 3_600_000,
-      followsListing,
     });
     await flush();
     expect(container.querySelector(".agent-chat__failure")?.textContent).not.toContain("Resets");
-    expect(controller?.needsListing?.()).toBe(false);
-    expect(followsListing).not.toHaveBeenCalled();
   });
 
   it("offers nothing on a failure the computer no longer names as the latest", async () => {
@@ -2071,6 +2116,19 @@ describe("what a queued message waits for", () => {
     expect(note()).toBe(t("agentChat.queued"));
     await vi.advanceTimersByTimeAsync(1);
     expect(note()).toBe(t("agentChat.queuedUntilRunning"));
+  });
+
+  it("does not promise the end of a turn while a compaction holds delivery", async () => {
+    const { container } = open({
+      fetch: async () => answer(timeline({ turn: { turn_id: "first" } })),
+      works: () => ({ compactingSinceMs: 1 }),
+      act: async () => ({ state: "done", delivery: "queued" }),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    send(container, "Also lint");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(container.textContent).not.toContain(t("agentChat.sent.queued"));
+    expect(container.textContent).toContain(t("chat.sentWhileCompacting"));
   });
 
   it("retires the queued send receipt when the row starts waiting for the session", async () => {
