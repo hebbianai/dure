@@ -7,6 +7,7 @@ import {
 	type BackgroundWorkList,
 	readAgentBackgroundWork,
 } from "@/lib/ipc/conversations";
+import { useStore } from "@/store";
 
 /** The background work of an agent's own managed session, as the desktop
  * decides it behind the Host's facts: read while the Host reports the agent
@@ -48,4 +49,16 @@ export function useAgentBackgroundWork(
 	}, [active, workspaceId, sessionId]);
 
 	return active ? list : null;
+}
+
+/** The same while the session runs at all: its agent's turn may have ended,
+ * and work it left running still hold a change that waits (#2961). */
+export function useSessionBackgroundWork(
+	session: BackgroundWorkSession,
+): BackgroundWorkList | null {
+	const running = useStore(
+		(s) =>
+			s.sessionAgentRuntimeState[session.sessionId]?.lifecycle === "running",
+	);
+	return useAgentBackgroundWork(session, running);
 }
