@@ -810,23 +810,6 @@ pub(super) async fn report_current_for_test(state: &ServiceState, id: &AgentIdV1
 }
 
 #[cfg(test)]
-pub(super) async fn report_for_test(state: &ServiceState, id: &AgentIdV1) {
-    let track = state.compactions.track(id);
-    let mut track = track.lock().await;
-    let now = 10 * WINDOW;
-    track.episode.observe(
-        "test",
-        &[Stop {
-            start: now - 5_400_000,
-            end: now,
-        }],
-        now,
-    );
-    drop(track);
-    report_current(state, id, &state.compactions.track(id), now, false).await;
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use dure_provider_profile::transcript::compaction::Stop;

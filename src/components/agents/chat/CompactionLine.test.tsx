@@ -60,6 +60,9 @@ it.each([true, false])(
 			"1\u00a0h\u00a030\u00a0min",
 		);
 		const action = screen.getByRole("button", { name: button });
+		const line = action.closest('[data-slot="compaction-line"]');
+		expect(line?.classList.contains("pl-2.5")).toBe(true);
+		expect(line?.classList.contains("@2xl/chat:pl-4")).toBe(true);
 		expect(action.dataset.variant).toBe("outline");
 		expect(action.dataset.size).toBe("xs");
 		expect(sentence.contains(action)).toBe(false);
@@ -88,21 +91,6 @@ it.each([true, false])(
 			).toBeTruthy();
 	},
 );
-
-it("aligns the chat pane notice with transcript text at both container widths", async () => {
-	vi.mocked(readCompaction).mockResolvedValue(facts);
-	render(
-		<ChatComposer
-			session={chatComposerSessionFixture("claude")}
-			disabled={false}
-		/>,
-	);
-	const line = (await screen.findByText(button)).closest(
-		'[data-slot="compaction-line"]',
-	);
-	expect(line?.classList.contains("pl-2.5")).toBe(true);
-	expect(line?.classList.contains("@2xl/chat:pl-4")).toBe(true);
-});
 
 it("hides for the episode and leaves the About row", async () => {
 	vi.mocked(readCompaction).mockResolvedValue(facts);
@@ -309,29 +297,29 @@ it("only claims the agent was told after acceptance, and omits zero time in Abou
 	await waitFor(() => expect(screen.queryByText(/got 52/)).toBeNull());
 });
 
-it("keeps the rolling message fact when no compaction happened today", async () => {
-	vi.mocked(readCompaction).mockResolvedValue({
-		...facts,
-		line: undefined,
-		todayCount: 0,
-		todaySeconds: 0,
-		messageCount: 2,
-		senders: [{ name: "Billing export", count: 2 }],
-	});
-	render(<CompactionFacts profile="remote" agentId="agent-1" />);
-	expect(
-		(await screen.findByText("Messages, last 3 hours")).nextElementSibling
-			?.textContent,
-	).toBe("2");
-	expect(
-		screen.getByText("Billing export").nextElementSibling?.textContent,
-	).toBe("2");
-	expect(screen.queryByText("Compacted today")).toBeNull();
-});
-
+const koreanSender = "해외 거래처 결제 내역 내보내기 및 월별 청구서 검토";
 const longSender =
 	"Billing export and reconciliation for international accounts";
 it.each([
+	{
+		kind: "one sender when no compaction happened today",
+		todayCount: 0,
+		messageCount: 2,
+		senders: [{ name: "Billing export", count: 2 }],
+		rows: [["Billing export", "2"]],
+	},
+	{
+		kind: "a long Korean name in an English window",
+		messageCount: 7,
+		senders: [{ name: koreanSender, count: 7 }],
+		rows: [[koreanSender, "7"]],
+	},
+	{
+		kind: "no senders for a known zero total",
+		messageCount: 0,
+		senders: [],
+		rows: [],
+	},
 	{
 		kind: "three senders including the person and a long name",
 		senders: [
@@ -362,10 +350,9 @@ it.each([
 		],
 	},
 	{
-		kind: "unknown and unregistered deliveries with the remaining sender",
+		kind: "unknown deliveries with the remaining sender",
 		senders: [
 			{ name: "billing", count: 24 },
-			{ name: "unregistered", count: 6 },
 			{ count: 10 },
 			{ name: "ops", count: 5 },
 			{ name: "review", count: 4 },
@@ -378,60 +365,54 @@ it.each([
 		],
 	},
 	{ kind: "only unknown senders", senders: [], rows: [["Others", "52"]] },
-])("lists $kind below the About message total", async ({ senders, rows }) => {
-	vi.mocked(readCompaction).mockResolvedValue({
-		...facts,
-		messageCount: 52,
+])(
+	"lists $kind below the About message total",
+	async ({
 		senders,
-	});
-	render(
-		<dl>
-			<CompactionFacts profile="local" agentId="agent-1" />
-		</dl>,
-	);
-	const total = (await screen.findByText("Messages, last 3 hours"))
-		.parentElement!;
-	expect(total.querySelector("dd")?.textContent).toBe("52");
-	const details = Array.from(total.parentElement!.children).slice(2);
-	expect(
-		details.map((row) => [
-			row.querySelector("dt")?.textContent,
-			row.querySelector("dd")?.textContent,
-		]),
-	).toEqual(rows);
-	for (const row of details) {
-		expect(row.classList.contains("text-meta")).toBe(true);
-		expect(row.querySelector("dt")?.classList.contains("wrap-anywhere")).toBe(
-			true,
+		rows,
+		messageCount = 52,
+		todayCount = facts.todayCount,
+	}) => {
+		vi.mocked(readCompaction).mockResolvedValue({
+			...facts,
+			line: undefined,
+			todayCount,
+			todaySeconds: todayCount ? facts.todaySeconds : 0,
+			messageCount,
+			senders,
+		});
+		render(
+			<dl>
+				<CompactionFacts profile="remote" agentId="agent-1" />
+			</dl>,
 		);
-		expect(row.querySelector("dd")?.classList.contains("shrink-0")).toBe(true);
-	}
-});
-
-it("wraps a Korean sender by words even in an English window", async () => {
-	const name = "해외 거래처 결제 내역 내보내기 및 월별 청구서 검토";
-	vi.mocked(readCompaction).mockResolvedValue({
-		...facts,
-		messageCount: 7,
-		senders: [{ name, count: 7 }],
-	});
-	render(<CompactionFacts profile="local" agentId="agent-1" />);
-	const sender = await screen.findByText(name);
-	expect(sender.lang).toBe("ko");
-	expect(sender.nextElementSibling?.textContent).toBe("7");
-});
-
-it("shows a known zero message count without sender details", async () => {
-	vi.mocked(readCompaction).mockResolvedValue({
-		...facts,
-		messageCount: 0,
-		senders: [],
-	});
-	render(<CompactionFacts profile="remote" agentId="agent-1" />);
-	const row = (await screen.findByText("Messages, last 3 hours")).parentElement;
-	expect(row?.querySelector("dd")?.textContent).toBe("0");
-	expect(row?.querySelectorAll("dd")).toHaveLength(1);
-});
+		const total = (await screen.findByText("Messages, last 3 hours"))
+			.parentElement!;
+		expect(total.querySelectorAll("dd")).toHaveLength(1);
+		expect(total.querySelector("dd")?.textContent).toBe(String(messageCount));
+		expect(total.previousElementSibling?.querySelector("dt")?.textContent).toBe(
+			todayCount ? "Compacted today" : undefined,
+		);
+		const details = Array.from(total.parentElement!.children).slice(
+			todayCount ? 2 : 1,
+		);
+		expect(
+			details.map((row) => [
+				row.querySelector("dt")?.textContent,
+				row.querySelector("dd")?.textContent,
+			]),
+		).toEqual(rows);
+		for (const row of details) {
+			const name = row.querySelector("dt");
+			if (name?.textContent === koreanSender) expect(name.lang).toBe("ko");
+			expect(row.classList.contains("text-meta")).toBe(true);
+			expect(name?.classList.contains("wrap-anywhere")).toBe(true);
+			expect(row.querySelector("dd")?.classList.contains("shrink-0")).toBe(
+				true,
+			);
+		}
+	},
+);
 
 it("refreshes the message count at the next window boundary even when hidden", async () => {
 	vi.useFakeTimers();

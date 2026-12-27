@@ -55,10 +55,7 @@ function senderGroups(fact: CompactionV1, limit: number) {
 	// An older backend may omit the breakdown. An empty list with a
 	// positive total means none of those deliveries identified the sender.
 	if (!senders || !count) return;
-	// Older backends included unregistered senders by that literal name.
-	const known = senders
-		.filter(({ name }) => name !== "unregistered")
-		.sort((a, b) => b.count - a.count);
+	const known = [...senders].sort((a, b) => b.count - a.count);
 	const top = known.slice(0, limit);
 	const rest = known.slice(limit);
 	const remaining = count - top.reduce((sum, sender) => sum + sender.count, 0);

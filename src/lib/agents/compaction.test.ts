@@ -163,17 +163,15 @@ it.each(LANGUAGES)(
 	async ({ id }) => {
 		await ensureLangLoaded(id);
 		setLang(id);
-		for (const senders of [[], [{ name: "unregistered", count: 4 }]]) {
-			const line = loadSenders({
-				...fact,
-				line: "messages",
-				messageCount: 4,
-				senders,
-			});
-			expect(line).toContain("4");
-			expect(line).not.toMatch(/unregistered|agents\.compaction|[{}]/);
-			if (id === "en") expect(line).toBe("4 from others.");
-		}
+		const line = loadSenders({
+			...fact,
+			line: "messages",
+			messageCount: 4,
+			senders: [],
+		});
+		expect(line).toContain("4");
+		expect(line).not.toMatch(/agents\.compaction|[{}]/);
+		if (id === "en") expect(line).toBe("4 from others.");
 		if (id === "en")
 			expect(
 				loadSenders({

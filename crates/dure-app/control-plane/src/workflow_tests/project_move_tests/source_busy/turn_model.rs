@@ -168,6 +168,16 @@ async fn a_request_for_too_many_agents_is_refused() {
     );
 }
 
+fn boundary(end: i64, duration_ms: i64) -> Value {
+    let at = chrono::DateTime::from_timestamp_millis(end)
+        .unwrap()
+        .to_rfc3339();
+    json!({
+        "type":"system","subtype":"compact_boundary","timestamp":at,
+        "compactMetadata":{"durationMs":duration_ms}
+    })
+}
+
 #[tokio::test]
 async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midnight() {
     use crate::agent_compaction::{OPERATION, run_loop};
@@ -175,24 +185,12 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
     make_fixture_mutation_authority(&mut state);
     let state = std::sync::Arc::new(state);
     let now = crate::now_ms().unwrap();
-    let append = |end, ms: i64| {
-        let at = chrono::DateTime::from_timestamp_millis(end)
-            .unwrap()
-            .to_rfc3339();
-        append_records(
-            root.path(),
-            &[json!({
-                "type":"system","subtype":"compact_boundary","timestamp":at,
-                "compactMetadata":{"durationMs":ms}
-            })],
-        );
-    };
     let mut request = orchestration_backend_request(&state, "compaction", "", Value::Null);
     request.operation = OPERATION.into();
     request.expected.required_capabilities = vec![OPERATION.into()];
     request.body =
         json!({"schemaVersion":1, "agentId":"coordinator-1","dayStartMs":now - 25 * 60_000});
-    append(now - 26 * 60_000, 25 * 60_000);
+    append_records(root.path(), &[boundary(now - 26 * 60_000, 25 * 60_000)]);
     let first = dispatch(&state, &request).await.unwrap();
     assert_eq!(first["compaction"]["figureSeconds"], 1500);
     assert_eq!(first["compaction"]["todayCount"], 0);
@@ -200,7 +198,7 @@ async fn compaction_follows_the_bound_file_and_keeps_the_window_over_local_midni
 
     let mut feed = state.agent_runtime_changes.feed();
     let worker = tokio::spawn(run_loop(state.clone()));
-    append(now, 24 * 60_000);
+    append_records(root.path(), &[boundary(now, 24 * 60_000)]);
     tokio::time::timeout(std::time::Duration::from_secs(5), feed.next())
         .await
         .unwrap()
@@ -254,12 +252,7 @@ async fn compaction_start_pass_follows_unmanaged_terminals_without_a_view() {
     let (root, _destination, mut state) = claude_agent(None).await;
     make_fixture_mutation_authority(&mut state);
     let now = crate::now_ms().unwrap();
-    append_records(
-        root.path(),
-        &[json!({"type":"system","subtype":"compact_boundary",
-        "timestamp":chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc3339(),
-        "compactMetadata":{"durationMs":20}})],
-    );
+    append_records(root.path(), &[boundary(now, 20)]);
     let state = std::sync::Arc::new(state);
     let mut feed = state.agent_runtime_changes.feed();
     let worker = tokio::spawn(crate::agent_compaction::run_loop(state.clone()));
@@ -284,11 +277,7 @@ async fn compaction_chat_recovers_a_receipt_from_its_former_terminal() {
 #[tokio::test]
 async fn compaction_startup_limits_cold_reads_as_well_as_binding() {
     let (root, _destination, state) = claude_agent(None).await;
-    append_records(
-        root.path(),
-        &[json!({"type":"system","subtype":"compact_boundary",
-        "timestamp":chrono::DateTime::from_timestamp_millis(crate::now_ms().unwrap()).unwrap().to_rfc3339(),"compactMetadata":{"durationMs":20}})],
-    );
+    append_records(root.path(), &[boundary(crate::now_ms().unwrap(), 20)]);
     crate::agent_compaction::checks::check_cold_permit(
         &state,
         AgentIdV1::new("coordinator-1").unwrap(),
@@ -301,16 +290,13 @@ async fn terminal_restart(mode: AgentInteractionProfileV1, ages: &[i64]) {
     write_restart_inspection(&mut state, "claude", json!({}), false, None);
     let now = crate::now_ms().unwrap();
     for &hours in ages {
-        let at = chrono::DateTime::from_timestamp_millis(now - hours * 3_600_000)
-            .unwrap()
-            .to_rfc3339();
-        let boundary = json!({"type":"system","subtype":"compact_boundary","timestamp":at,"compactMetadata":{"durationMs":20}});
-        append_records(root.path(), &vec![boundary; 6]);
+        let stop = boundary(now - hours * 3_600_000, 20);
+        append_records(root.path(), &vec![stop.clone(); 6]);
         if hours == ages[0] {
             append_records(
                 root.path(),
                 &[
-                    json!({"type":"user","timestamp":at,"message":{"role":"user",
+                    json!({"type":"user","timestamp":stop["timestamp"],"message":{"role":"user",
                 "content":"Dure · coordinator-1\n\nDure: you may have too much to do. In the last 3 hours you compacted 6 times."}}),
                 ],
             );
@@ -322,9 +308,8 @@ async fn terminal_restart(mode: AgentInteractionProfileV1, ages: &[i64]) {
     assert_eq!(answer["compaction"]["toldAgent"], true);
 }
 
-#[tokio::test]
-async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view() {
-    let (root, _destination, mut state) = claude_agent(None).await;
+async fn open_question() -> (TempDir, TempDir, ServiceState) {
+    let (root, destination, mut state) = claude_agent(None).await;
     write_restart_inspection(
         &mut state,
         "claude",
@@ -332,6 +317,12 @@ async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view(
         false,
         None,
     );
+    (root, destination, state)
+}
+
+#[tokio::test]
+async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view() {
+    let (root, _destination, mut state) = open_question().await;
     let path = &state.hmux_identity.executable_path;
     let script = fs::read_to_string(path).unwrap();
     let gate = root.path().join("block");
@@ -353,7 +344,7 @@ async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view(
     .unwrap();
     make_fixture_mutation_authority(&mut state);
     let now = crate::now_ms().unwrap();
-    let boundary = json!({"type":"system","subtype":"compact_boundary","timestamp":chrono::DateTime::from_timestamp_millis(now).unwrap().to_rfc3339(),"compactMetadata":{"durationMs":20}});
+    let boundary = boundary(now, 20);
     append_records(root.path(), &vec![boundary.clone(); 5]);
     let id = AgentIdV1::new("coordinator-1").unwrap();
     let state = std::sync::Arc::new(state);
@@ -388,14 +379,7 @@ async fn compaction_open_question_blocks_neither_another_agent_nor_its_own_view(
 
 #[tokio::test]
 async fn compaction_an_open_question_starts_no_pause() {
-    let (_root, _destination, mut state) = claude_agent(None).await;
-    write_restart_inspection(
-        &mut state,
-        "claude",
-        json!({"activity":"working","attention":"input_required","attention_id":"question-1"}),
-        false,
-        None,
-    );
+    let (_root, _destination, state) = open_question().await;
     crate::agent_compaction::checks::check_no_terminal_pause(
         &state,
         &AgentIdV1::new("coordinator-1").unwrap(),
