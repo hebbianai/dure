@@ -4421,7 +4421,7 @@ async fn recovery_group_unreadable_accounts_retries_cleanly_without_poisoning_at
     assert_eq!(first_pass.stopped, None);
     assert!(first_pass.unusable_targets.is_empty());
     assert!(first_pass.other_organization_targets.is_empty());
-    let op_id = first_pass.runtime_operation_id().unwrap();
+    let (op_id, _) = agent_runtime_transition_identity(&first_pass.attempt_id).unwrap();
     assert_eq!(
         state.store.agent_runtime_transition(&op_id).await.unwrap(),
         None
