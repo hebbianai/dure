@@ -435,14 +435,35 @@ describe("what people get comes from main and contains the newest published rele
     expect(value.state().release.draft).toBe(true);
   });
 
+  test("no feed moves to a branch's draft that somebody made public by hand", () => {
+    const value = staged({ main: "diverged" });
+    const { release, previous } = value.state();
+    // On Beta for two days, so that nothing else stops stable.
+    const published_at = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const feed = JSON.parse(Buffer.from(previous.content, "base64"));
+    const offered = { ...previous, content: Buffer.from(JSON.stringify({ ...feed, version: "0.2.29" })).toString("base64") };
+    value.change({ release: { ...release, draft: false, published_at }, previous: offered });
+    const before = writes(value).length;
+    for (const command of ["metadata-only", "stable"]) {
+      const result = value.run(script, command, "v0.2.29");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("release_source_outside_main: v0.2.29 was built from ");
+    }
+    expect(writes(value)).toHaveLength(before);
+    expect(value.state().previous).toEqual(offered);
+    expect(value.state().stablePrevious).toBeUndefined();
+  });
+
   test("a release of main that contains it is verified and published, and stays verifiable", () => {
     const value = staged();
     success(value.run(script, "verify", "v0.2.29"));
     success(value.run(script, "publish", "v0.2.29"));
     expect(value.state().release.draft).toBe(false);
-    // Once public, a later release doesn't make its files unverifiable.
+    // Once public, a later release makes neither its files unverifiable nor
+    // its feed's move, if that was interrupted, impossible to resume.
     value.change({ extraReleases: [{ id: 74, tag_name: "v0.2.31", draft: false }] });
     success(value.run(script, "verify", "v0.2.29"));
+    success(value.run(script, "metadata-only", "v0.2.29"));
   });
 });
 

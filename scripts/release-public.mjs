@@ -751,7 +751,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
-  if (current.draft && ["verify", "publish"].includes(command)) requirePublishableSource(tag, proof.sourceSha);
+  if (current.draft ? command !== "recover-draft" : command !== "verify") requirePublishableSource(tag, proof.sourceSha, current);
   releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),
