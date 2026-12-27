@@ -22,6 +22,7 @@ export function InlineConfirmRow({
 	busy = false,
 	confirmVariant = "destructive",
 	wholeQuestion = false,
+	instead,
 	className,
 }: {
 	question: string;
@@ -41,6 +42,9 @@ export function InlineConfirmRow({
 	onConfirm: () => void;
 	onCancel: () => void;
 	busy?: boolean;
+	/** Another way to go on that the question offers first, on its own line
+	 * below it. */
+	instead?: { readonly label: string; readonly onClick: () => void };
 	className?: string;
 }) {
 	const confirmRef = useRef<HTMLButtonElement>(null);
@@ -75,6 +79,16 @@ export function InlineConfirmRow({
 				)}
 			>
 				{children}
+				{instead && (
+					<button
+						type="button"
+						disabled={busy}
+						onClick={instead.onClick}
+						className="mt-1.5 block text-left underline underline-offset-4 hover:no-underline"
+					>
+						{instead.label}
+					</button>
+				)}
 			</span>
 			<div
 				className={cn(

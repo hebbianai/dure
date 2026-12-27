@@ -55,6 +55,7 @@ export function SettingRow({
   desc,
   leading,
   align = "start",
+  wrapsNarrow = false,
   children,
 }: {
   title: string;
@@ -62,6 +63,10 @@ export function SettingRow({
   shownTitle?: React.ReactNode;
   /** A string, or a node when the value wants its own type (a mono path). */
   desc?: React.ReactNode;
+  /** In a narrow container, puts the control below a title that doesn't fit
+   *  beside it, and gives `desc` the row's full width below both: for a
+   *  server's name and address, which would break beside the control. */
+  wrapsNarrow?: boolean;
   /** Glyph seated on the title line, before the text (e.g. a provider logo).
    *  Size only — the glyph owns its own color. */
   leading?: React.ReactNode;
@@ -69,13 +74,42 @@ export function SettingRow({
   children?: React.ReactNode;
 }) {
   return (
-    <div data-setting={title} className={cn("flex w-full gap-3", align === "center" ? "items-center" : "items-start")}>
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <span className="flex items-center gap-1.5 text-sm leading-snug font-medium text-foreground">
+    <div
+      data-setting={title}
+      className={cn(
+        "flex w-full gap-3",
+        align === "center" ? "items-center" : "items-start",
+        wrapsNarrow && "@max-md:flex-wrap @max-md:gap-y-1.5",
+      )}
+    >
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col gap-1.5",
+          wrapsNarrow && "@max-md:contents",
+        )}
+      >
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-sm leading-snug font-medium text-foreground",
+            wrapsNarrow &&
+              "@max-md:min-w-fit @max-md:flex-auto @max-md:py-1.5",
+          )}
+        >
           {leading}
-          <span className="min-w-0 break-words">{shownTitle}</span>
+          <span className={cn("min-w-0 break-words", wrapsNarrow && "@max-md:wrap-anywhere")}>
+            {shownTitle}
+          </span>
         </span>
-        {desc && <p className="break-words text-xs text-muted-foreground">{desc}</p>}
+        {desc && (
+          <p
+            className={cn(
+              "break-words text-xs text-muted-foreground",
+              wrapsNarrow && "@max-md:order-last @max-md:basis-full",
+            )}
+          >
+            {desc}
+          </p>
+        )}
       </div>
       {children && <div className="shrink-0">{children}</div>}
     </div>

@@ -442,6 +442,26 @@ describe("dure ls canonical session projection", () => {
       .toEqual({ activity: "waiting", gate: undefined });
   });
 
+  it("says what became of the prompt a Host held, and nothing for what it doesn't know (#4363)", () => {
+    const state = { terminal_epoch: "terminal-1", revision: "2", observed_through_output_seq: "11", lifecycle: "running",
+      activity: "waiting", attention: "none", attention_id: null, source: "process_lifecycle", turn_completed_count: "0" };
+    const read = (fresh_prompt) => {
+      const root = temporaryRoot();
+      const hmux = installHmuxStub(root, [hmuxSession(1, { agentRuntimeState: { ...state, fresh_prompt } })], {
+        capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+      });
+      const { agentRuntimeState } = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout).sessions[0].runtime;
+      expect(agentRuntimeState).toMatchObject({ activity: "waiting" });
+      return agentRuntimeState.freshPrompt;
+    };
+    expect(read({ state: "held" })).toEqual({ state: "held" });
+    expect(read({ state: "let_go", reason: "agent_exited" })).toEqual({ state: "let_go", reason: "agent_exited" });
+    // An older Host, then a newer one.
+    for (const unknown of [undefined, { state: "handed_over" }, { state: "let_go", reason: "moon_phase" }, "held"]) {
+      expect(read(unknown)).toBeUndefined();
+    }
+  });
+
   it("drops a startup gate that does not ride a running input request", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, [

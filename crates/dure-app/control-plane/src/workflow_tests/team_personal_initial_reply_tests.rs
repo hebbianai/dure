@@ -884,6 +884,120 @@ async fn an_unreadable_start_receipt_does_not_lose_the_page_or_watch() {
     }
 }
 
+impl TerminalStart {
+    /// The Host of the start says `said` of the note it held.
+    fn host_says(&self, said: Value) {
+        self.report("waiting", "none", 0);
+        let shown = self
+            .state
+            .hmux_identity
+            .discovery_root
+            .join("current-session.json");
+        let mut session: Value =
+            serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+        session["agentRuntimeState"]["fresh_prompt"] = said;
+        fs::write(shown, session.to_string()).unwrap();
+    }
+
+    async fn line(&self) -> Value {
+        let line = self.page().await[0]["notDelivered"][0]["limit"].clone();
+        assert_eq!(self.posted().await["notDelivered"][0]["limit"], line);
+        line
+    }
+
+    /// What a client that asks reads of the note beside its receipt.
+    async fn first_prompt(&self) -> Value {
+        let mut wire = orchestration_backend_request(&self.state, "first-prompt", "", Value::Null);
+        wire.operation = "agent_spawn.status".into();
+        wire.expected.required_capabilities = vec![
+            "agent_spawn.status".into(),
+            "agent_spawn.first_prompt.v1".into(),
+        ];
+        wire.body = json!({
+            "schemaVersion": 1,
+            "operationId": self.sent["receipt"]["operationId"],
+            "observeFirstPrompt": true,
+        });
+        let shown = dispatch(&self.state, &wire).await.unwrap();
+        assert_eq!(shown["receipt"], self.sent["receipt"], "the receipt stays");
+        shown.get("firstPrompt").cloned().unwrap_or_default()
+    }
+}
+
+#[tokio::test]
+async fn a_held_note_says_what_its_host_says_became_of_it() {
+    let start = TerminalStart::held().await;
+    for (said, line) in [
+        (json!({"state": "held"}), json!("delivery.waiting")),
+        (
+            json!({"state": "let_go", "reason": "person_prompt"}),
+            json!("delivery.person_prompt"),
+        ),
+        (
+            json!({"state": "let_go", "reason": "agent_exited"}),
+            json!("delivery.agent_exited"),
+        ),
+        (
+            json!({"state": "let_go", "reason": "write_failed"}),
+            json!("delivery.write_failed"),
+        ),
+        (json!({"state": "written"}), Value::Null),
+    ] {
+        start.host_says(said.clone());
+        assert_eq!(start.line().await, line, "{said}");
+        assert_eq!(start.first_prompt().await, said);
+    }
+    // An older Host, and what this backend doesn't know, read as before.
+    for said in [
+        Value::Null,
+        json!({"state": "let_go", "reason": "moon_phase"}),
+        json!(7),
+    ] {
+        start.host_says(said.clone());
+        assert_eq!(start.line().await, "delivery.waiting", "{said}");
+        assert_eq!(start.first_prompt().await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn a_note_whose_host_stopped_may_not_have_been_received() {
+    use crate::first_prompt::{FirstPrompt, settle_all};
+    use hmux_session_protocol::FreshPromptLetGoReason::AgentExited;
+
+    let start = TerminalStart::held().await;
+    start.report("waiting", "none", 0);
+    let shown = start
+        .state
+        .hmux_identity
+        .discovery_root
+        .join("current-session.json");
+    let mut session: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+    session["lifecycle"] = json!("exited");
+    session["health"] = json!("exited");
+    session.as_object_mut().unwrap().remove("agentRuntimeState");
+    fs::write(shown, session.to_string()).unwrap();
+    assert_eq!(start.line().await, "delivery.unconfirmed");
+    assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+    // This backend heard the Host's last word before it stopped.
+    let gone = FirstPrompt::LetGo(AgentExited);
+    assert_eq!(settle_all(&start.state, gone).await, 1);
+    assert_eq!(start.line().await, "delivery.agent_exited");
+    assert_eq!(
+        start.first_prompt().await,
+        json!({"state": "let_go", "reason": "agent_exited"})
+    );
+}
+
+/// Nothing of the note is in the conversation of an agent that was stopped.
+#[tokio::test]
+async fn a_note_whose_agent_was_stopped_may_not_have_been_received() {
+    let start = TerminalStart::held().await;
+    let run = recorded(&start.state, "terminal-start").await;
+    crate::workflow_tests::agent_stake_tests::stop_and_keep(&start.state, &run.plan.agent_id).await;
+    assert_eq!(start.line().await, "delivery.unconfirmed");
+    assert_eq!(start.first_prompt().await, json!({"state": "unknown"}));
+}
+
 #[tokio::test]
 async fn a_held_note_waits_without_a_host() {
     let start = TerminalStart::held().await;
