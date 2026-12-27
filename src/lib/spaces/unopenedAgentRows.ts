@@ -6,6 +6,7 @@ import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
 	type AgentDisplayState,
 	presentedAgentDisplayState,
+	type RestingAfterFailure,
 	shownAgentState,
 } from "@/lib/agents/agentStateModel";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
@@ -57,8 +58,8 @@ export interface UnopenedAgentRowsInput extends AgentReadFacts {
 	readonly displayStates: Readonly<Record<string, AgentDisplayState>>;
 	/** Those whose request is still their lead's to answer read as at work. */
 	readonly waitsForLead: Readonly<Record<string, true>>;
-	/** Those that rest after a failed turn read as failed. */
-	readonly restingAfterFailure: Readonly<Record<string, true>>;
+	/** Those that rest after a failed turn read as failed (or limit). */
+	readonly restingAfterFailure: Readonly<Record<string, RestingAfterFailure>>;
 	readonly episodes: Readonly<Record<string, number>>;
 	/** Already normalized by normalizeSpacesQuery. */
 	readonly normalizedQuery: string;

@@ -72,6 +72,15 @@ export const AGENT_STATUS_MARK: Readonly<
 		onGlyph: true,
 		labelKey: "agents.status.signedOut",
 	},
+	// Stopped at its account's usage or rate limit: waits for the person's
+	// choice rather than indicating a failure.
+	limit: {
+		tone: "attention",
+		fill: "solid",
+		motion: "still",
+		onGlyph: true,
+		labelKey: "agents.status.limitReached",
+	},
 	error: {
 		tone: "danger",
 		fill: "solid",

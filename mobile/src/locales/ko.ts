@@ -158,6 +158,7 @@ export const ko: Record<string, string> = {
   "agents.status.awaitingInput": "입력 대기",
   "agents.status.awaitingResponse": "응답 대기",
   "agents.status.error": "오류",
+  "agents.status.limitReached": "한도 도달",
   "agents.status.unknown": "상태 확인 불가",
   "common.close": "닫기",
   "common.connecting": "연결 중",

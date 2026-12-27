@@ -25,6 +25,7 @@ import {
   type AgentTierInputs,
   attentionEquivalentState,
   isAttentionTransition,
+  isFailedDisplayState,
   hostActivityDisplayState,
   PERSON_WAIT_EPISODES,
   resolveAgentState,
@@ -125,6 +126,7 @@ const PERSON_WAIT_EPISODE_KIND: Readonly<
 > = {
   blocked: "approval",
   error: "failure",
+  limit: "failure",
   input: "input",
   signedOut: "signIn",
 };
@@ -274,7 +276,7 @@ export function deriveAttentionResolution(
       approvalSignatures.delete(source.agentId);
       // An Agent whose last turn failed keeps its time while it rests: its
       // person is needed since then (#3928). A wait after it begins anew.
-      const failedBefore = prev === "error" || prev === "exited";
+      const failedBefore = isFailedDisplayState(prev) || prev === "exited";
       if (episode !== "exited" || !failedBefore) waitingSince.delete(source.agentId);
     }
     const leadRequest = leadRequestSighting(
@@ -314,7 +316,7 @@ export function deriveAttentionResolution(
       heldEpisodes.push(source.agentId);
       continue;
     }
-    if (next === "error" && sighting) episodesSeen.set(source.agentId, { ...sighting, shown: true });
+    if (isFailedDisplayState(next) && sighting) episodesSeen.set(source.agentId, { ...sighting, shown: true });
     // Its lead answers first: the person is called once the lead had its
     // time, also when this window opened while the request was open. A
     // request the person was called for stays theirs.
@@ -441,7 +443,7 @@ function sameTurns(
   );
 }
 
-const EPISODE_STATES: ReadonlySet<AgentDisplayState> = new Set(["signedOut", "error"]);
+const EPISODE_STATES: ReadonlySet<AgentDisplayState> = new Set(["signedOut", "error", "limit"]);
 
 /** The sign-out or failed turn the agent's running Host reports, kept from
  *  the round this window first saw it. */
@@ -565,8 +567,14 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryFaultsOver, recoveryUnknown, recoveryWaits, restingSince } =
-    useAgentAttention.getState();
+  const {
+    signedOutSwitches,
+    recoveryFaultsOver,
+    recoveryLimits,
+    recoveryUnknown,
+    recoveryWaits,
+    restingSince,
+  } = useAgentAttention.getState();
   const reportsTo = runReportsToOf(st.agents);
   const listed = new Set(st.agents.map((agent) => agent.id));
   // The lead is the agent that is told: the one that started this agent,
@@ -585,6 +593,7 @@ function collectSources(): AgentAttentionSource[] {
   return st.agents.map((agent) => {
     const signedOutSwitch = signedOutSwitches[agent.id];
     const continuesAtMs = recoveryWaits[agent.id];
+    const limitReached = recoveryLimits[agent.id];
     const faultOver = recoveryFaultsOver[agent.id];
     const heuristic = st.agentActivity[agent.id];
     const lead = leadOf(agent);
@@ -616,6 +625,7 @@ function collectSources(): AgentAttentionSource[] {
         ...semantic,
         ...(signedOutSwitch ? { signedOutSwitch } : {}),
         ...(continuesAtMs !== undefined ? { continuesAtMs } : {}),
+        ...(limitReached ? { limitReached } : {}),
         ...(faultOver !== undefined ? { faultOver } : {}),
       },
       ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
@@ -765,6 +775,7 @@ export function installAgentAttentionWatch(): () => void {
       state.recoveryUnknown !== previous.recoveryUnknown ||
       state.restingSince !== previous.restingSince ||
       state.recoveryWaits !== previous.recoveryWaits ||
+      state.recoveryLimits !== previous.recoveryLimits ||
       state.recoveryFaultsOver !== previous.recoveryFaultsOver
     ) {
       recompute();

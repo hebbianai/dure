@@ -9,7 +9,6 @@
 use std::path::PathBuf;
 
 /// What a launch reports when it reaches the runtime in a disposable home.
-#[cfg(unix)]
 pub(crate) const NO_RUNTIME: &str = "hmux_bundled_runtime_invalid: build info is malformed";
 
 const HOME_VARIABLE: &str = "DURE_QA_DISPOSABLE_LAUNCH_HOME";
@@ -17,10 +16,7 @@ const OWNER: (&str, &[u8]) = ("disposable-launch-home", b"managed-launch-v1");
 
 /// Runs this binary's ignored test `name` there and expects it to pass.
 pub(crate) fn run(name: &str) {
-    #[cfg(unix)]
     use std::os::unix::fs::{symlink, PermissionsExt};
-    #[cfg(windows)]
-    use std::os::windows::fs::symlink_file as symlink;
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().canonicalize().unwrap();
     let install = home.join(".local/share/hebbian-ide-cli");
@@ -29,13 +25,9 @@ pub(crate) fn run(name: &str) {
     std::fs::create_dir_all(install.join("bin")).unwrap();
     let runtime = home.join("not-a-runtime");
     for program in [&launcher, &runtime] {
-        #[cfg(unix)]
         crate::fixture_executable::write_fixture_executable(program, "#!/bin/sh\nexit 0\n");
-        #[cfg(not(unix))]
-        std::fs::write(program, "#!/bin/sh\nexit 0\n").unwrap();
     }
     std::fs::create_dir(home.join(".dure")).unwrap();
-    #[cfg(unix)]
     std::fs::set_permissions(home.join(".dure"), std::fs::Permissions::from_mode(0o700)).unwrap();
     symlink("../launcher/dure.mjs", install.join("bin/dure")).unwrap();
     std::fs::write(home.join(OWNER.0), OWNER.1).unwrap();
@@ -73,7 +65,6 @@ pub(crate) fn home() -> PathBuf {
 
 /// The `env` of each Claude settings document launches composed under `home`
 /// beside the published one.
-#[cfg(unix)]
 pub(crate) fn composed_claude_environments(home: &std::path::Path) -> Vec<serde_json::Value> {
     let directory = home.join(".dure/claude-launch-settings");
     let Ok(entries) = std::fs::read_dir(directory) else {

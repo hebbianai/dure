@@ -156,6 +156,7 @@ export const en: Record<string, string> = {
   "agents.status.awaitingInput": "Awaiting input",
   "agents.status.awaitingResponse": "Waiting for response",
   "agents.status.error": "Error",
+  "agents.status.limitReached": "Limit reached",
   "agents.status.unknown": "Status unavailable",
   "common.close": "Close",
   "common.connecting": "Connecting",
