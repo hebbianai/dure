@@ -51,6 +51,8 @@ interface Agent {
 		readonly asking?: number;
 		/** The person wrote it, and the agent has not read it yet. */
 		readonly mine?: true;
+		/** Nobody knows whether the agent has it (#4301). */
+		readonly unconfirmed?: true;
 	};
 }
 
@@ -339,6 +341,7 @@ function conversation(agent: Agent, ko: boolean, now: number): TeamRecentConvers
 		unread: said.unread ?? 0,
 		asking: said.asking ?? 0,
 		lastReadSeq: 9 - (said.unread ?? 0),
+		...(said.unconfirmed ? { messagesUnconfirmed: true as const } : {}),
 	};
 }
 
@@ -394,6 +397,21 @@ export const RESTING: Readonly<Record<string, Partial<Agent>>> = {
 	},
 	"search-index": { state: "exited", ended: true, minutes: 27 * 60, restedFor: 3 * 60 },
 	"certificate-check": { state: "exited", ended: true, minutes: 24 * 60, restedFor: 0.5 },
+};
+
+/** Agents of which nobody knows whether they have the person's message
+ * (#4301): one that runs and one that isn't running. */
+export const UNCONFIRMED: Readonly<Record<string, Partial<Agent>>> = {
+	"login-fix": {
+		minutes: 1,
+		said: { en: "Please add a test for the expired token too.", ko: "만료된 토큰 테스트도 추가해 주세요.", mine: true, unconfirmed: true },
+	},
+	"release-notes": {
+		state: "exited",
+		ended: true,
+		minutes: 4,
+		said: { en: "Publish them after the part about accounts.", ko: "계정 부분 다음에 게시해 주세요.", mine: true, unconfirmed: true },
+	},
 };
 
 /** An agent that asks a question its phone answers (#2011). */

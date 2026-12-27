@@ -1,5 +1,6 @@
 import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
 import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
+import { readerMessageUnconfirmed } from "@/lib/team/recentConversations";
 import { folderDeclined, type WorkConversationRow } from "@/lib/work/conversationList";
 
 /** A row keeps its backend-qualified key even when the agent has no pane.
@@ -134,7 +135,9 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 		&& mark !== stamp(message) && hiddenMessage(mark) === stamp(message);
 	// An agent that never ran can't take unsent words, so they must not hold a declined row.
 	const unsentHolds = direct?.notSent && !markedDeclined;
-	const attention = agent?.needsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0;
+	// A message of which nobody knows whether it arrived must not stay unseen (#4301).
+	const unconfirmed = direct !== undefined && readerMessageUnconfirmed(direct);
+	const attention = agent?.needsPerson || (!declined && (row.startWaits || unsentHolds)) || (direct?.asking ?? 0) > 0 || unconfirmed;
 	// A phone's cached conversation, or the desktop's after a restart, has no failure annotation yet.
 	const cached = !agent && direct && !direct.failedStart && mark !== undefined;
 	return {

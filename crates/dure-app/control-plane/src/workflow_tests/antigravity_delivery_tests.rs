@@ -280,6 +280,11 @@ async fn two_minutes_after_rest_an_ambiguous_first_message_releases_the_next_two
     assert_eq!(all[4].handoff, first[2].handoff);
     let page = messages(&mentioned, &conversation).await;
     assert_eq!(page[0]["notDelivered"][0]["limit"], "delivery.unconfirmed");
+    // The list's row says so too, in place of a message that waits (#4301).
+    let recent = super::super::super::kept_notice_tests::recent(&mentioned.state).await;
+    let row = &recent["items"][0];
+    assert_eq!(row["messagesUnconfirmed"], true, "{row}");
+    assert!(row.get("messagesReceived").is_none(), "{row}");
 }
 
 #[tokio::test]

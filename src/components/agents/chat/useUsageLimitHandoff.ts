@@ -130,8 +130,12 @@ export function useUsageLimitHandoff({
 	readonly requestProviderMove: () => Promise<void>;
 } {
 	const [press, setPress] = useState<ProviderMovePress>();
-	// A turn that a fault cut off waits for no account (#4529).
-	const recovery = failure?.reason === "provider_error" ? undefined : observed;
+	// A turn that a fault cut off waits for no account (#4529). An attempt that
+	// answers an earlier limit does, whatever its own turn failed on.
+	const recovery =
+		failure?.reason === "provider_error" && observed?.failureItemId === failure.itemId
+			? undefined
+			: observed;
 	const switchRef = useRef(performAccountSwitch);
 	switchRef.current = performAccountSwitch;
 	const moveToRef = useRef(moveTo);

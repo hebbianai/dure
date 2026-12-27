@@ -765,6 +765,7 @@ export const en: Record<string, string> = {
   "work.row.waitsForLead": "Waiting for its lead",
   "work.row.unreachable": "Can't reach its computer",
   "work.row.unreachableMessageWaits": "Can't reach its computer · your message waits",
+  "work.conversations.deliveryUnconfirmed": "Delivery not confirmed",
   "work.search": "Search",
   "work.search.clear": "Clear search",
   "work.search.scopes": "Search in",

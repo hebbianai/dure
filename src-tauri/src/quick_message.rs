@@ -568,7 +568,12 @@ pub(crate) fn quick_message_resize<R: Runtime>(
 /// default height once, when it builds the window. So the box could never be
 /// shorter than 200, nor, once taller, shorter than its first height. The
 /// box's content asks for the size the page asks for, and the default size
-/// follows it. Main thread only.
+/// follows it.
+///
+/// The window itself asks for that size too: without its own size request, a
+/// late `ConfigureNotify` of the old height from the window manager as the box
+/// shows again (seen under KWin on X11) makes GTK write the old height back
+/// into `WM_NORMAL_HINTS` and grow the window back to it. Main thread only.
 #[cfg(all(target_os = "linux", not(test)))]
 fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> Result<(), String> {
     use gtk::prelude::{GtkWindowExt, WidgetExt};
@@ -578,6 +583,7 @@ fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> R
         .map_err(unavailable)?
         .set_size_request(width, height);
     let gtk = window.gtk_window().map_err(unavailable)?;
+    gtk.set_size_request(width, height);
     gtk.set_default_size(width, height);
     gtk.resize(width, height);
     Ok(())

@@ -31,6 +31,7 @@ const pairs = pairsAt < 0 ? undefined : args.splice(pairsAt, 3).slice(1);
 const WORK = [
 	["list", "work.html"],
 	["first", "work.html?scene=first"],
+	["unconfirmed", "work.html?scene=unconfirmed"],
 	["finished", "work.html?scene=finished"],
 	["finished-open", "work.html?scene=finished&open"],
 	["finished-light", "work.html?scene=finished&light"],
