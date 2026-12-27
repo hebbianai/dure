@@ -103,3 +103,10 @@ button.account-sheet__row:disabled {
 .account-sheet__mark--pending {
   color: var(--status-warn);
 }
+
+/* What a press on the account a switch waits for does, in the row's own type. */
+.account-sheet__cancel {
+  flex: none;
+  color: var(--foreground);
+  font: 500 calc(13 * var(--type))/1.3847 var(--font-ui);
+}
