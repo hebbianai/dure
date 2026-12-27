@@ -11,10 +11,10 @@ import { cloudProvider } from "@/lib/work/cloudPlace";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import type { Provider } from "@/types";
 
-const cloudName = (provider: string) =>
-	provider === "claude"
-		? t("settings.cloudUse.claude")
-		: (cloudProvider(provider as Provider)?.name ?? provider);
+const cloudName = (provider: string) => {
+	const cloud = cloudProvider(provider as Provider);
+	return cloud?.calledIn?.() ?? cloud?.name ?? provider;
+};
 
 /** The repositories the person set to use the cloud when possible (#4429).
  *  Nothing where there are none: New turns it on. */

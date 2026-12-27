@@ -22,6 +22,8 @@ export type { CloudChoices };
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
 	name: string;
+	/** What a sentence calls it, where that isn't its name. */
+	calledIn?(): string;
 	reviewIn: string;
 	review(): string;
 	checkoutRequired?(): string;
@@ -61,6 +63,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 	},
 	claude: {
 		name: "Claude Cloud",
+		calledIn: () => t("settings.cloudUse.claude"),
 		decidable: true,
 		externalSetup: {
 			url: "https://claude.ai/code",
