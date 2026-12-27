@@ -104,6 +104,14 @@ function observe(reports, { args = ["session-1", "--workspace", "workspace-1"], 
   };
 }
 
+test("a manual compaction between turns cannot satisfy dure wait", async () => {
+  const { result } = observe([
+    snapshot({ runtime: { activity: "waiting", compacting_since_unix_ms: 900 } }),
+    snapshot({ revision: "2", runtime: { activity: "waiting" } }),
+  ]);
+  expect(await result).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });
+});
+
 test("unchanged output and waiting activity cannot replace a completion event", async () => {
   const { result, querySession } = observe([snapshot({ runtime: { activity: "waiting" } })]);
   expect(await result).toMatchObject({ state: "unknown", exitCode: 124, error: { code: "wait_timeout" } });

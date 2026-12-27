@@ -424,7 +424,7 @@ try {
   await tab.evaluate(() => window.chatQa.failTurn());
   await settle();
   await expect.poll(distanceFromEnd).toBeLessThan(2);
-  await expect(tab.locator("[data-agent-turn-footer]").last()).toBeInViewport({ ratio: 1 });
+  await expect(tab.locator("[data-agent-failed-turn]")).toBeInViewport({ ratio: 1 });
 
   await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?hidden=1`);
   await expect.poll(() => tab.evaluate(() => window.chatQa?.retained())).toBe(1000);

@@ -6,9 +6,9 @@
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
 import { ChatTurnFailureActions, TurnFailureDetailLine } from "@/components/agents/chat/ChatTurnFailureActions";
+import { FailedTurnBox } from "@/components/agents/chat/FailedTurnBox";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { Titled } from "@/components/ui/tooltip";
 import { WaitBar } from "@/components/team/WaitBar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
@@ -35,7 +35,6 @@ import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
-import { momentLabel } from "@/lib/ui/moment";
 import { type AgentStop, unansweredSinceMs } from "@/lib/work/agentNow";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
@@ -97,38 +96,25 @@ export function FailedTurnBar({
 	// for it is there on hover.
 	const coded = detail && recoveries.includes("retry") ? detail : undefined;
 	return (
-		<WaitBar slot="team-agent-now" tone={failure?.atLimit ? "attention" : "danger"} stacked>
-			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
-				<Titled title={coded}>
-					<span
-						role="status"
-						className={cn("min-w-0 font-semibold", failure?.atLimit ? "text-status-warn" : "text-status-error")}
+		<FailedTurnBox slot="team-agent-now" text={text} title={coded} atMs={atMs} atLimit={failure?.atLimit}>
+			<Quote message={reported} emphasis />
+			{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
+			{children}
+			<ChatTurnFailureActions failure={{ recoveries }}>
+				{openWork && (
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						wrap
+						className={CHAT_QUIET_ACTION}
+						onClick={() => openWork("error")}
 					>
-						{text}
-					</span>
-				</Titled>
-				{atMs !== undefined && (
-					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(atMs, Date.now())}</span>
+						{t(terminal ? "agents.nativeChat.answer.openTerminal" : "work.conversation.showWork")}
+					</Button>
 				)}
-				<Quote message={reported} emphasis />
-				{failure && !coded && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
-				{children}
-				<ChatTurnFailureActions failure={{ recoveries }}>
-					{openWork && (
-						<Button
-							type="button"
-							size="xs"
-							variant="outline"
-							wrap
-							className={CHAT_QUIET_ACTION}
-							onClick={() => openWork("error")}
-						>
-							{t(terminal ? "agents.nativeChat.answer.openTerminal" : "work.conversation.showWork")}
-						</Button>
-					)}
-				</ChatTurnFailureActions>
-			</div>
-		</WaitBar>
+			</ChatTurnFailureActions>
+		</FailedTurnBox>
 	);
 }
 
@@ -245,14 +231,16 @@ export function TeamAgentNow({
 	const stretchSinceMs = unansweredStretchSinceMs(messages, snapshot.viewer);
 	const now = useAgentNow(partner, stretchSinceMs ?? unansweredSinceMs(messages, snapshot.viewer));
 	// A move to another account began after the message its work counts from.
-	const worked = useWorkedFor(now?.kind === "responding" && !now.switchingAccount ? now.sinceMs : undefined);
+	const worked = useWorkedFor(
+		now?.kind === "responding" && !now.switchingAccount ? now.compactingSinceMs ?? now.sinceMs : undefined,
+	);
 	const resting = useRestingText(now?.kind === "away" ? now.restingSinceMs : undefined);
 	const progress = snapshot.progress?.get(listed.key);
 	const liveActivityAtMs = useVerifiedAgentActivityAt(partner);
 	const nowMs = useQuietProgressNowMs(
 		!sideOpen && now?.kind === "responding" && stretchSinceMs !== undefined,
 	);
-	const quiet = quietProgressDetail({
+	const quiet = now?.kind === "responding" && now.compactingSinceMs !== undefined ? undefined : quietProgressDetail({
 		now,
 		sideOpen,
 		progress,
@@ -314,7 +302,9 @@ export function TeamAgentNow({
 				<TextShimmer className="shrink-0">
 					{now.switchingAccount
 						? t("agents.row.switchingAccount")
-						: t(AGENT_STATUS_MARK[now.display].labelKey)}
+						: now.compactingSinceMs !== undefined
+							? t("common.compactingConversation")
+							: t(AGENT_STATUS_MARK[now.display].labelKey)}
 				</TextShimmer>
 			)}
 			{worked && (

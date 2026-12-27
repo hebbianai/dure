@@ -68,6 +68,58 @@ fn a_digest_wake_turn_is_correlated_to_the_delivery_it_names() {
 }
 
 #[test]
+fn a_main_thread_compaction_reports_both_edges_without_completing_a_turn() {
+    let mut projection = selected();
+    projection
+        .provider(
+            1,
+            &event("turn/started", "turn-main", "inProgress"),
+            &fence(),
+        )
+        .unwrap();
+    for (method, phase) in [
+        ("item/started", hmux_client::AgentCompaction::Started),
+        ("item/completed", hmux_client::AgentCompaction::Ended),
+    ] {
+        let item = json!({"method":method,"params":{"threadId":"thread-main","turnId":"turn-main","item":{"id":"compact-1","type":"contextCompaction"}}});
+        let report = projection.provider(1, &item, &fence()).unwrap().unwrap();
+        assert_eq!(report.compaction, Some(phase));
+        assert!(!report.turn_completed);
+    }
+}
+
+#[test]
+fn a_compaction_edge_never_rides_on_a_report_the_host_would_refuse() {
+    let mut projection = selected();
+    for message in [
+        event("turn/started", "turn-main", "inProgress"),
+        json!({"method":"thread/status/changed","params":{"threadId":"thread-main","status":{"type":"active","activeFlags":["waitingOnApproval"]}}}),
+    ] {
+        projection.provider(1, &message, &fence()).unwrap();
+    }
+    let item = json!({"method":"item/started","params":{"threadId":"thread-main","turnId":"turn-main","item":{"id":"compact-1","type":"contextCompaction"}}});
+    let report = projection.provider(1, &item, &fence()).unwrap().unwrap();
+    assert_eq!(report.attention, AgentRuntimeAttention::ApprovalRequired);
+    assert_eq!(report.compaction, None);
+
+    // The edge is dropped, not kept for the next report.
+    projection.provider(1, &goal("complete"), &fence()).unwrap();
+    assert_eq!(projection.progress.compaction_edge, None);
+
+    projection.progress.compaction_edge = Some(hmux_client::AgentCompaction::Ended);
+    let report = projection
+        .provider(
+            1,
+            &event("turn/completed", "turn-main", "completed"),
+            &fence(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(report.turn_completed);
+    assert_eq!(report.compaction, None);
+}
+
+#[test]
 fn progress_delta_is_scoped_and_throttled_without_fabricating_completion() {
     let mut projection = selected();
     let first = projection

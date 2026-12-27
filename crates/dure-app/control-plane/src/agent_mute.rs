@@ -18,10 +18,10 @@ use dure_app::{
     AGENT_MUTE_SCHEMA_VERSION_V1, AgentIdV1, AgentMuteV1, AgentMuteWriteV1, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
+use dure_backend_client::local_stream::LocalStream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
-use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
@@ -125,7 +125,7 @@ impl AgentMutes {
 
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
-    reader: BufReader<UnixStream>,
+    reader: BufReader<LocalStream>,
     request: BackendRequest,
 ) -> io::Result<()> {
     agent_change_feed::handle_subscription(state, reader, request, |state| {

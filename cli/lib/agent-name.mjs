@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { AGENT_NAME_CAPABILITY } from "./listed-agent-names.mjs";
 import { localBackend } from "./run-parent.mjs";
 
 /** The refusals of a rename, worded for `name`, what the Agent is called now. */
@@ -29,7 +30,7 @@ async function agentAsks({ environment, loadRegistry, callerBackend, requestBack
  * server, which can't, is told `by: "agent"`. `called` words a refusal. */
 export async function requestAgentRename({ backend, requestBackend, agentId, name, called, initial = false,
   environment = process.env, loadRegistry, callerBackend }) {
-  const unsupported = backendCapabilityUnsupported(backend, "agent_name.v1", "keep agent names");
+  const unsupported = backendCapabilityUnsupported(backend, AGENT_NAME_CAPABILITY, "keep agent names");
   if (unsupported) return { error: unsupported };
   const local = localBackend(backend);
   const caller = local ? callerClaim(environment) : undefined;
@@ -37,7 +38,7 @@ export async function requestAgentRename({ backend, requestBackend, agentId, nam
   let response;
   try {
     response = await requestBackend(backend.profile, {
-      requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: ["agent_name.v1"],
+      requestId: randomUUID(), operation: "agent_name.set", requiredCapabilities: [AGENT_NAME_CAPABILITY],
       body: { schemaVersion: 1, agentId, name, ...(caller ? { caller } : {}), ...(byAgent ? { by: "agent" } : {}),
         ...(initial ? { initial } : {}) },
     }, backend.transportOptions);

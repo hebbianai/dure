@@ -4,6 +4,7 @@ use dure_app::{
     AgentExecutionProfileV1, AgentSpawnJournalReceiptV1, AgentSpawnPreviewIntentV1,
     AgentSpawnWorktreePolicyV1, ProviderRecoveryStore,
 };
+use dure_app_sqlite::AccountRun;
 use serde::{Deserialize, Serialize};
 
 use crate::ServiceState;
@@ -58,6 +59,20 @@ pub(crate) struct Launch<'a> {
     /// Passes over a login with less than this left, in percent, in any of its
     /// windows (`has_included_room`).
     pub(crate) included_room: Option<f64>,
+}
+
+/// Who needs an account.
+#[derive(Clone, Copy)]
+pub(crate) enum Need<'a> {
+    Start(Launch<'a>),
+    /// An Agent to be offered another account, and the limit it is stopped at.
+    /// With `offered` the choice was made: that account is the answer while it
+    /// may still be used, however another would rank by now.
+    Move {
+        agent: &'a dure_app::AgentIdV1,
+        limit: Option<crate::provider_login_observation::MoveWindow<'a>>,
+        offered: Option<&'a dure_app::ProviderCredentialProfileV1>,
+    },
 }
 
 pub(super) async fn choose(
@@ -197,9 +212,8 @@ async fn chosen(
         provider,
         source,
         model,
-        None,
         now,
-        Some(Launch {
+        Need::Start(Launch {
             request,
             root,
             may_stay,
@@ -235,9 +249,8 @@ pub(crate) async fn for_cloud(
         &request.provider_id,
         source,
         None,
-        None,
         now,
-        Some(launch),
+        Need::Start(launch),
     )
     .await
     .map(|account| account.execution_profile())
@@ -249,10 +262,17 @@ pub(crate) async fn candidate(
     provider: &dure_app::ProviderIdV1,
     source: &AgentExecutionProfileV1,
     model: Option<&str>,
-    matching: Option<crate::provider_login_observation::MoveWindow<'_>>,
     now: i64,
-    launch: Option<Launch<'_>>,
+    need: Need<'_>,
 ) -> Option<dure_app::ProviderRecoveryAccountV1> {
+    let (launch, matching, offered, run) = match need {
+        Need::Start(launch) => (Some(launch), None, None, AccountRun::Launch(launch.request)),
+        Need::Move {
+            agent,
+            limit,
+            offered,
+        } => (None, limit, offered, AccountRun::Agent(agent)),
+    };
     let cloud_root = launch.and_then(|launch| {
         matches!(
             launch.request.worktree,
@@ -261,7 +281,7 @@ pub(crate) async fn candidate(
         .then_some(launch.root)
     });
     let may_stay = launch.is_some_and(|launch| launch.may_stay);
-    let policy = state
+    let mut policy = state
         .store
         .provider_recovery_policy(provider)
         .await
@@ -269,7 +289,12 @@ pub(crate) async fn candidate(
     if !policy.enabled || !policy.shares(source) {
         return None;
     }
-    let mut pool = if matching.is_some() {
+    if let Some(offered) = offered {
+        policy
+            .accounts
+            .retain(|account| account.profile == *offered);
+    }
+    let mut pool = if launch.is_none() {
         // Offering a move must not reconcile or update the recovery journal.
         state
             .credential_profiles
@@ -307,14 +332,7 @@ pub(crate) async fn candidate(
     };
     while let Some(account) = state
         .store
-        .best_launch_account(
-            &policy,
-            leaves,
-            excluded,
-            &pool.rooms,
-            now,
-            launch.map(|launch| launch.request),
-        )
+        .best_launch_account(&policy, leaves, excluded, &pool.rooms, now, run)
         .await
         .ok()?
     {
@@ -365,7 +383,7 @@ pub(crate) async fn candidate(
             None => false,
         };
         if signed_in
-            && (matching.is_none()
+            && (launch.is_some()
                 || state
                     .credential_profiles
                     .unshared(provider, [source, &target])

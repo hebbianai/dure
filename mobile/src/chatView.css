@@ -617,6 +617,10 @@ h2.chat__heading {
   font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
 }
 
+.chat__row--user > .chat__meta {
+  text-align: right;
+}
+
 .chat__meta-text {
   display: flex;
   flex-direction: column;

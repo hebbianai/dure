@@ -8,6 +8,7 @@
  * on one of the first two is `chat.opensChatOnly`.
  */
 
+import { MESSAGES_REPLACE, messageFeatures } from "@/lib/team/client/messageFeatures";
 import { recentKey } from "@/lib/team/recentConversations";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
@@ -74,6 +75,7 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
   const agentId = talkAgent(row)?.agentId;
   const asks = deps.asks;
   const { hubId } = placeOf(source.id);
+  const listed = () => asks?.listing().hubs.find((each) => each.hubId === hubId);
   const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
   questionDrafts.set(talk.key, drafts);
   const view = createTalkView({
@@ -91,11 +93,12 @@ function talkOf(talk: PersonalTalk, deps: ChatOnlyDeps): ChatOnlyController {
     // says it takes them, and not before it listed.
     unanswered: () => {
       if (isServer(source.id)) return { why: "talk.question.server" };
-      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      const hub = listed();
       if (!hub) return {};
       return hub.personalAnswers ? undefined : { why: "talk.question.update" };
     },
     questionDrafts: drafts,
+    reads: () => messageFeatures(listed()?.messagesReplaceV1 ? [MESSAGES_REPLACE] : []).reads,
     launch: launchOf(talk.key),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
@@ -162,6 +165,8 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
           })
         : undefined;
     return createAgentChatView({
+      agentName: session.session_name?.trim(),
+      works: () => deps.agent(offers.presentation?.agentId ?? target.agentId, source.place).works,
       refusals: allowRefusals({ hubId: source.id, agentId: target.agentId, terminalEpoch }),
       fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
       act: (action) =>

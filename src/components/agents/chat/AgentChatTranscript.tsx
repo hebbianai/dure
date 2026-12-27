@@ -9,7 +9,8 @@ import {
 	useRef,
 	useSyncExternalStore,
 } from "react";
-import { ChatCloudStepOwner, TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatCloudStepOwner } from "@/components/agents/chat/ChatTurnFooter";
 import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
@@ -29,6 +30,7 @@ import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
+import { useToldToGoOn } from "@/components/work/WorkStoppedAgent";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type {
 	AgentChatLiveText,
@@ -46,6 +48,7 @@ import {
 } from "@/lib/agents/chat/providerHistoryPages";
 import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
 import {
+	canGoOnFromFailedTurn,
 	canResendFailedTurn,
 	unconfirmedToSendAgain,
 } from "@/lib/agents/chat/failedTurnResend";
@@ -68,6 +71,7 @@ export function AgentChatTranscript({
 	recovery,
 	offersModelPicker = false,
 	composerClosed = false,
+	boxesFailedTurn = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
 }: {
@@ -89,6 +93,9 @@ export function AgentChatTranscript({
 	/** Whether the surface closes the composer below, so a failed turn does
 	 * not offer to send its message again either. */
 	composerClosed?: boolean;
+	/** Whether the latest failed turn stands in a box here, with its ways on.
+	 * Work has that box over its message box instead. */
+	boxesFailedTurn?: boolean;
 	/** Where the conversation's attached files went, so a message sent to a
 	 * Host says so instead of reading them here. */
 	attachmentTarget?: ChatAttachmentTarget;
@@ -157,6 +164,22 @@ export function AgentChatTranscript({
 	const resend = useCallback(
 		() => void resendRef.current().catch(() => {}),
 		[],
+	);
+	const toldInWork = useToldToGoOn(
+		session.draftIdentity.backendProfileId,
+		session.draftIdentity.agentId,
+		storePage?.latestFailure?.itemId,
+	);
+	const canGoOn = boxesFailedTurn && !toldInWork && canGoOnFromFailedTurn(session, composerClosed);
+	const goOn = useMemo(
+		() =>
+			canGoOn
+				? {
+						run: () => void resendRef.current(t("agents.chat.recovery.goOnMessage")).catch(() => {}),
+						told: false,
+					}
+				: undefined,
+		[canGoOn],
 	);
 	const { sendUnconfirmedAgain } = session;
 	const sendAgainRef = useRef(sendUnconfirmedAgain);
@@ -270,6 +293,8 @@ export function AgentChatTranscript({
 						? resend
 						: undefined
 				}
+				goOn={goOn}
+				boxed={boxesFailedTurn}
 				sendAgainFor={
 					unconfirmedToSendAgain(session, composerClosed)?.clientMessageId
 				}

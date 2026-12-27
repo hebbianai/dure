@@ -1,7 +1,7 @@
 mod account;
 #[cfg(test)]
 pub(crate) use account::alternative;
-pub(crate) use account::{candidate, for_cloud};
+pub(crate) use account::{Need, candidate, for_cloud};
 
 use super::*;
 use crate::agent_spawn_parent_claim::{self, AgentSpawnParentClaimV1, ParentFields};
