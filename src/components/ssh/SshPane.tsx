@@ -1,7 +1,7 @@
 import { ClampedText } from "@/components/ui/clamped-text";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { message as messageDialog } from "@tauri-apps/plugin-dialog";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Button } from "@/components/ui/button";
@@ -57,17 +57,9 @@ import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import {
-  executeSshHostRemoval,
-} from "@/lib/agents/resourceLifecycle";
-import {
-  forgetSshHostBackendProfile,
-  messagesStoppedWithHost,
-  readSshHostRemovalPlan,
-  sshHostHasBackendProfile,
-  sshHostRemovalSessionCount,
-  type SshHostRemovalPlan,
-} from "@/lib/agents/sshHostRemovalPlan";
-import { SshHostUnreachedError } from "@/lib/agents/sshHostUnreached";
+  sshHostRemovalQuestion,
+  useSshHostRemoval,
+} from "@/components/ssh/useSshHostRemoval";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import {
   ContextMenu,
@@ -81,13 +73,6 @@ import {
  *  등록 목록은 설정 파일 호스트를 받는 드롭 대상이기도 하다. */
 /** 등록 목록 구획의 접힘 키 — 설정 파일 구획은 파일 경로를 키로 쓴다. */
 const REGISTERED_GROUP = "registered";
-
-/** A removal that can't be done safely: the Host stays, and why. */
-const sayHostWasKept = (error: unknown) =>
-  messageDialog(t("ssh.removeHost.cleanupFailed", { error: String(error) }), {
-    title: t("ssh.removeHost.failedTitle"),
-    kind: "error",
-  });
 
 function GroupRow({
   className,
@@ -200,62 +185,7 @@ export function SshPane() {
   const [portsHost, setPortsHost] = useState<SshHostConfig | null>(null);
   const portsSupported = useRemotePortsSupported();
   const [refreshing, setRefreshing] = useState(false);
-  /** Exact Host generation awaiting in-place removal confirmation (SOUL §6). */
-  const [confirmingRemoveHost, setConfirmingRemoveHost] =
-    useState<SshHostRemovalPlan | null>(null);
-  const [removingHost, setRemovingHost] = useState(false);
-  /** The Host asked about, once it is known to have a backend; and the other
-   * Hosts that messages from there stop for too, if they stop. */
-  const [removalBackend, setRemovalBackend] = useState<{
-    readonly hostId: string;
-    readonly messagesStopFor?: readonly string[];
-  } | null>(null);
-  const armRemoval = async (hostId: string) => {
-    try {
-      setConfirmingRemoveHost(await readSshHostRemovalPlan(hostId));
-    } catch (error) {
-      await sayHostWasKept(error);
-      return;
-    }
-    setRemovalBackend(null);
-    void sshHostHasBackendProfile(hostId).then(async (has) => {
-      if (!has) return;
-      setRemovalBackend({ hostId });
-      const messagesStopFor = await messagesStoppedWithHost(hostId);
-      setRemovalBackend((shown) =>
-        shown?.hostId === hostId ? { hostId, messagesStopFor } : shown,
-      );
-    });
-  };
-  /** The confirmed removal whose server could not be reached: only then can
-   * the Host go from this app alone. */
-  const [unreachedRemoval, setUnreachedRemoval] =
-    useState<SshHostRemovalPlan | null>(null);
-  /** Set at once, before a render can disable the buttons. */
-  const removalRuns = useRef(false);
-  const removeHost = async (plan: SshHostRemovalPlan, fromAppOnly = false) => {
-    if (removalRuns.current) return;
-    removalRuns.current = true;
-    setRemovingHost(true);
-    try {
-      await executeSshHostRemoval(plan, { fromAppOnly });
-      const left = await forgetSshHostBackendProfile(plan);
-      setUnreachedRemoval(null);
-      if (left)
-        await messageDialog(
-          t("ssh.removeHost.profileLeft", { error: left.message }),
-          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
-        );
-    } catch (error) {
-      const unreached = error instanceof SshHostUnreachedError;
-      setUnreachedRemoval(unreached ? plan : null);
-      if (!unreached) await sayHostWasKept(error);
-    } finally {
-      removalRuns.current = false;
-      setRemovingHost(false);
-      setConfirmingRemoveHost(null);
-    }
-  };
+  const removal = useSshHostRemoval();
   const [scan, setScan] = useState<SshConfigScan | null>(null);
   const aliasRoutes = useSshConfigAliasRoutes(scan);
   const [dropActive, setDropActive] = useState(false);
@@ -458,44 +388,18 @@ export function SshPane() {
           const hostProjects = projectsByHost.get(h.id) ?? [];
           const expandable = hostProjects.length > 0;
           const isOpen = expanded.has(h.id);
-          if (confirmingRemoveHost?.hostId === h.id) {
+          if (removal.confirming?.hostId === h.id) {
             // The armed host row swaps to the in-place confirm; the risk
             // summary (what gets cleaned up, what stays) joins the question.
-            const plan = confirmingRemoveHost;
-            const sessionCount = sshHostRemovalSessionCount(plan);
-            const cleansUp =
-              plan.projectIds.length + plan.agents.length + sessionCount > 0;
-            const keepsBackend = removalBackend?.hostId === plan.hostId;
-            const stopFor = keepsBackend && removalBackend.messagesStopFor;
-            const question = [
-              // A key accepted in Dure goes with its Host: the question
-              // says so in its first words.
-              acceptedKeys.has(h.id)
-                ? t("ssh.removeHost.confirmWithKey", { name: h.name })
-                : keepsBackend
-                  ? t("ssh.removeHost.confirmNamed", { name: h.name })
-                  : t("ssh.removeHost.confirm", { name: h.name }),
-              // Its backend stays, said next. This computer's profile
-              // for it goes with the Host.
-              ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
-              ...(stopFor
-                ? [
-                    stopFor.length > 0
-                      ? t("ssh.removeHost.messagesStopAlso", { hosts: stopFor.join(", ") })
-                      : t("ssh.removeHost.messagesStop"),
-                  ]
-                : []),
-              ...(cleansUp
-                ? [
-                    t("ssh.removeHost.cleanupSummary", {
-                      projects: plan.projectIds.length,
-                      agents: plan.agents.length,
-                      sessions: sessionCount,
-                    }),
-                  ]
-                : []),
-              t("ssh.removeHost.keepsRemoteData"),
-            ].join(" ");
+            const plan = removal.confirming;
+            const keepsBackend = removal.backend?.hostId === plan.hostId;
+            const question = sshHostRemovalQuestion({
+              hostName: h.name,
+              plan,
+              hasAcceptedKey: acceptedKeys.has(h.id),
+              keepsBackend,
+              messagesStopFor: removal.backend?.messagesStopFor,
+            });
             return (
               <InlineConfirmRow
                 key={h.id}
@@ -507,7 +411,7 @@ export function SshPane() {
                     ? {
                         label: t("ssh.removeHost.backendFirst"),
                         onClick: () => {
-                          setConfirmingRemoveHost(null);
+                          removal.cancel();
                           askBackendRemoval(h.id);
                           openSettingsPage("backends");
                         },
@@ -516,9 +420,9 @@ export function SshPane() {
                 }
                 question={question}
                 confirmLabel={t("ssh.removeHost.confirmLabel")}
-                busy={removingHost}
-                onConfirm={() => void removeHost(plan)}
-                onCancel={() => setConfirmingRemoveHost(null)}
+                busy={removal.removing}
+                onConfirm={() => void removal.remove(plan)}
+                onCancel={removal.cancel}
               >
                 <HostNameText text={question} />
               </InlineConfirmRow>
@@ -595,7 +499,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => void armRemoval(h.id)}
+                    onClick={() => void removal.arm(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>
@@ -757,12 +661,14 @@ export function SshPane() {
       {portsHost && (
         <RemotePortsDialog host={portsHost} onClose={() => setPortsHost(null)} />
       )}
-      {unreachedRemoval && (
+      {removal.unreached && (
         <SshHostUnreachedDialog
-          plan={unreachedRemoval}
-          busy={removingHost}
-          onKeep={() => setUnreachedRemoval(null)}
-          onRemoveFromAppOnly={() => void removeHost(unreachedRemoval, true)}
+          plan={removal.unreached}
+          busy={removal.removing}
+          onKeep={removal.keepUnreached}
+          onRemoveFromAppOnly={() => {
+            if (removal.unreached) void removal.remove(removal.unreached, true);
+          }}
         />
       )}
       {projectHost && (

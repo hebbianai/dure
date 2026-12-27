@@ -124,6 +124,14 @@ pub(crate) struct PiSessionClient {
     requires_persisted_session: bool,
 }
 
+pub(super) fn read_error(error: crate::json_rpc_socket_client::JsonRpcSocketClientError) -> Error {
+    if error.code == "request_timeout" {
+        Error::new(error.code, error.detail)
+    } else {
+        store_error(error)
+    }
+}
+
 impl PiSessionClient {
     pub(crate) async fn connect(
         endpoint: &Path,
@@ -150,7 +158,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_state", json!({}))
                 .await
-                .map_err(store_error)?,
+                .map_err(read_error)?,
         )
         .map_err(store_error)?;
         if state.session_id != self.session.as_str() || !state.session_file.is_absolute() {
@@ -193,7 +201,7 @@ impl PiSessionClient {
             self.rpc
                 .request("get_entries", params)
                 .await
-                .map_err(store_error)?,
+                .map_err(read_error)?,
         )
         .map_err(store_error)?;
         if answer.entries.len() > HistoryWindowBounds::ATTACH.entries {

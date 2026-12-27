@@ -278,6 +278,10 @@ dure wait --children any --json                 # first child settled
 dure wait --children next --after CURSOR --json # next child to settle anew
 ```
 
+Do independent work first unless it would slow the work in progress.
+Set a time to expect news. If it passes, check the cause once and clear it
+or name the decision needed and who can make it.
+
 A child settles when it finished a turn and is idle, needs input or approval,
 exited, or its launch failed or stopped short. `observation.children` lists each
 child with `state` (`turn_completed`, `attention_required`, `exited`,

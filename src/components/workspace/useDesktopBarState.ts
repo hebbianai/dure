@@ -4,6 +4,7 @@
 // selector stays its own useStore subscription so rerender semantics match
 // the previous inline wiring exactly.
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { showsSpaceTabs, shownMainView } from "@/lib/sidebar/sidebarTabs";
 import { useWindowMainView, useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -29,6 +30,7 @@ export function useDesktopBarState() {
   // 오고, 그 동안 끌어다 놓기는 다음 전환에 덮어써지므로 손잡이를 내린다.
   const tabOrder = useStore((s) => s.uiPrefs?.tabOrder ?? DEFAULT_UI_PREFS.tabOrder);
   const spaceVisits = useStore((s) => s.spaceVisits);
+  const newSpaceKeys = useShortcutKeys("new-desktop");
   return {
     spaces,
     activeSpaceId,
@@ -42,14 +44,18 @@ export function useDesktopBarState() {
     sshHosts,
     tabOrder,
     spaceVisits,
+    newSpaceKeys,
   };
 }
 
-/** Font-size wiring for the bar's terminal font control (⌘+/⌘- 와 동일 값). */
+/** Text-size wiring for the bar's workspace and terminal font control. */
 export function useFontSizeControlState() {
   const size = useStore((s) => s.terminalFontSize);
   const setSize = useStore((s) => s.setTerminalFontSize);
-  return { size, setSize };
+  const decreaseKeys = useShortcutKeys("font-dec");
+  const resetKeys = useShortcutKeys("font-reset");
+  const increaseKeys = useShortcutKeys("font-inc");
+  return { size, setSize, decreaseKeys, resetKeys, increaseKeys };
 }
 
 
