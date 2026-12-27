@@ -12,7 +12,7 @@ import {
 	stoppedAtLimit,
 	type TurnFailureReason,
 } from "@/lib/agents/chat/turnFailureReason";
-import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
+import { type AccountChoice, accountOfLoginId } from "@/lib/agents/registeredLoginAccounts";
 import {
 	DEFAULT_FRESH_WITHIN_SEC,
 	decideUsageLimitHandoff,
@@ -21,6 +21,7 @@ import {
 } from "@/lib/agents/usageLimitHandoffPolicy";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
 import { usageRecent } from "@/lib/ipc";
+import { limitMoveSuggestion } from "@/lib/ipc/limitMoveSuggestion";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import { shareQuota } from "@/lib/usage/quotaGroup";
 import type { Provider } from "@/types";
@@ -38,8 +39,10 @@ const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 const reportedLimits = new Map<string, Map<string | null, number>>();
 
 /** The login each agent's latest failure was first seen on: the limit it
- * reports is that login's, also once the agent runs on another (#2662). Its
- * `model` is the first one known since; `undefined` until then. */
+ * reports is that login's, also once the agent runs on another (#2662). Where
+ * the backend names the login that failed, that one counts (#4493): this map
+ * forgets on a reload. Its `model` is the first one known since;
+ * `undefined` until then. */
 const failureLogins = new Map<
 	string,
 	{
@@ -108,6 +111,7 @@ export function useUsageLimitEpisode(agentId: string, failedAtMs: number | undef
  * both offer this choice, so they name the same account. */
 export function useUsageLimitDecision({
 	agentId,
+	backendProfileId,
 	provider,
 	currentCredentialId,
 	model,
@@ -116,6 +120,8 @@ export function useUsageLimitDecision({
 	moveTo,
 }: {
 	readonly agentId: string;
+	/** The agent's backend, which says which account comes first. */
+	readonly backendProfileId?: string;
 	readonly provider: Provider;
 	readonly currentCredentialId: string | undefined;
 	/** The model the agent runs, none while it isn't known. */
@@ -158,6 +164,8 @@ export function useUsageLimitDecision({
 	const failureItemId = handled ? undefined : credentialFailure?.itemId;
 	const failureReason = credentialFailure?.reason;
 	const failureCreatedAtMs = credentialFailure?.createdAtMs;
+	const failedProvider = credentialFailure?.login?.provider;
+	const failedCredentialId = credentialFailure?.login?.credentialId;
 	const ofThisModel = credentialFailure !== undefined && limitedThisModelOnly(credentialFailure);
 	const poolKey = signedIn.map((account) => account.id).join(",");
 	const movePoolKey = movePool.map((account) => account.id).join(",");
@@ -168,31 +176,38 @@ export function useUsageLimitDecision({
 		setDecision(undefined);
 		setMove(undefined);
 		if (failureItemId === undefined || failureReason === undefined) return;
-		if (
-			currentCredentialId !== undefined &&
-			failureCreatedAtMs !== undefined &&
-			stoppedAtLimit(failureReason)
-		) {
+		if (failureCreatedAtMs !== undefined && stoppedAtLimit(failureReason)) {
 			// An actual limit failure outranks an older usage reading.
 			const seen = failureLogins.get(agentId);
 			const first = seen?.failureAtMs === failureCreatedAtMs ? seen : undefined;
-			const login = first?.login ?? `${provider}:${currentCredentialId}`;
-			const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
-			// The cause can be read after its failure: what then counted as the
-			// whole account's limit was this model's.
-			const at = failureCreatedAtMs / 1000;
-			if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
-				reportedLimits.get(login)?.delete(null);
-			failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
-			if (limited !== undefined) {
-				const times = reportedLimits.get(login) ?? new Map<string | null, number>();
-				reportedLimits.set(login, times.set(limited, at));
+			const login = failedProvider
+				? failedCredentialId && `${failedProvider}:${failedCredentialId}`
+				: (first?.login ??
+					(currentCredentialId && `${provider}:${currentCredentialId}`));
+			if (login) {
+				const limited = first?.model ?? (ofThisModel ? (model ?? undefined) : null);
+				// The cause can be read after its failure: what then counted as the
+				// whole account's limit was this model's.
+				const at = failureCreatedAtMs / 1000;
+				if (ofThisModel && reportedLimits.get(login)?.get(null) === at)
+					reportedLimits.get(login)?.delete(null);
+				failureLogins.set(agentId, { failureAtMs: failureCreatedAtMs, login, model: limited });
+				if (limited !== undefined) {
+					const times = reportedLimits.get(login) ?? new Map<string | null, number>();
+					reportedLimits.set(login, times.set(limited, at));
+				}
 			}
 		}
 		let current = true;
-		void usageRecent(5)
-			.catch(() => undefined)
-			.then((report) => {
+		const suggestion = backendProfileId
+			? limitMoveSuggestion(
+					backendProfileId,
+					agentId,
+					JSON.stringify([failureItemId, currentCredentialId, poolKey]),
+				)
+			: null;
+		void Promise.all([usageRecent(5).catch(() => undefined), suggestion])
+			.then(([report, suggested]) => {
 				if (!current) return;
 				const nowSec = Date.now() / 1000;
 				const currentPool = poolRef.current;
@@ -221,6 +236,10 @@ export function useUsageLimitDecision({
 					pool: currentPool,
 					observations,
 					nowSec,
+					suggestedCredentialId:
+						suggested?.providerId === provider
+							? accountOfLoginId(currentPool, suggested.referenceId)?.id
+							: undefined,
 				});
 				setDecision(next);
 				// Every account of this provider at its limit: the same choice
@@ -258,6 +277,7 @@ export function useUsageLimitDecision({
 		};
 	}, [
 		agentId,
+		backendProfileId,
 		provider,
 		currentCredentialId,
 		model,
@@ -265,6 +285,8 @@ export function useUsageLimitDecision({
 		failureItemId,
 		failureReason,
 		failureCreatedAtMs,
+		failedProvider,
+		failedCredentialId,
 		ofThisModel,
 		moveProvider,
 		movePoolKey,
