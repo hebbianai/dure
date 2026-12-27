@@ -225,7 +225,7 @@ objc2-foundation = { version = "0.3", features = [
   "NSGeometry",
   "NSData",
   "NSDictionary",
-  # Keeps the app awake while a request waits (server/awake.rs).
+  # Keeps the app from napping behind other windows (server/awake.rs).
   "NSProcessInfo",
   "NSUserDefaults",
   # The numbers in the system's list of the windows on screen

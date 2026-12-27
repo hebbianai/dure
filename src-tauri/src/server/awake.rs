@@ -1,18 +1,19 @@
-//! Keeps the app and its pages awake while a request waits for them.
+//! Keeps the app awake, and its pages while a request waits for them.
 //!
 //! macOS naps an app whose windows are all covered: the app's process and the
 //! process of each page drop to the lowest priority, and on a busy Mac an answer
-//! then takes many seconds or never comes (#2736). The two rest separately, so a
-//! request that a page answers wakes both, for as long as it waits and
-//! [`LINGER`] longer. With nothing to answer they may rest. Other systems nap
-//! neither.
+//! then takes many seconds or never comes (#2736). The two rest separately. The
+//! app's process never naps: on a busy Mac a napping one doesn't get to run, so
+//! it couldn't wake itself for a request. The pages, which do most of the work,
+//! nap until a request needs them, and stay awake for as long as it waits and
+//! [`LINGER`] longer. Other systems nap neither.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Wry};
 
-/// One command asks several things in a row, and waking takes a napping app a
+/// One command asks several things in a row, and waking takes a napping page a
 /// while: the next question finds it awake.
 const LINGER: Duration = Duration::from_secs(10);
 
@@ -26,7 +27,7 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Whether the app has to be woken for this request.
+    /// Whether the pages have to be woken for this request.
     fn arrive(&mut self) -> bool {
         self.requests += 1;
         !std::mem::replace(&mut self.awake, true)
@@ -41,7 +42,7 @@ impl Waiting {
         })
     }
 
-    /// Whether nothing was asked since `quiet`, so the app may rest.
+    /// Whether nothing was asked since `quiet`, so the pages may rest.
     fn rest(&mut self, quiet: u64) -> bool {
         let rests = self.awake && self.requests == 0 && self.quiet == quiet;
         if rests {
@@ -51,15 +52,10 @@ impl Waiting {
     }
 }
 
-#[derive(Default)]
-struct State {
-    waiting: Waiting,
-    activity: Option<system::Activity>,
-}
-
 pub(super) struct Awake {
     app: AppHandle,
-    state: Mutex<State>,
+    waiting: Mutex<Waiting>,
+    _activity: system::Activity,
 }
 
 /// One request that waits for its answer.
@@ -69,7 +65,8 @@ impl Awake {
     pub(super) fn new(app: AppHandle) -> Arc<Self> {
         let awake = Arc::new(Self {
             app,
-            state: Mutex::default(),
+            waiting: Mutex::default(),
+            _activity: system::Activity::begin(),
         });
         // A request can open the window whose page answers it.
         let opened = Arc::clone(&awake);
@@ -89,8 +86,8 @@ impl Awake {
     }
 
     fn page_opened(&self, label: &str) {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.waiting.awake {
+        let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.awake {
             if let Some(window) = self.app.get_webview_window(label) {
                 system::let_page_nap(&window, false);
             }
@@ -105,27 +102,29 @@ impl Awake {
 
     pub(super) fn for_request(self: &Arc<Self>) -> AwakeForRequest {
         // The pages are told under the lock, so they hear it in order.
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.waiting.arrive() {
-            state.activity = Some(system::Activity::begin());
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.arrive() {
             self.let_pages_nap(false);
         }
         AwakeForRequest(Arc::clone(self))
     }
 
     fn rest(&self, quiet: u64) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.waiting.rest(quiet) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.rest(quiet) {
             self.let_pages_nap(true);
-            state.activity = None;
         }
     }
 }
 
 impl Drop for AwakeForRequest {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(quiet) = state.waiting.answered() {
+        let mut waiting = self
+            .0
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(quiet) = waiting.answered() {
             let awake = Arc::clone(&self.0);
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(LINGER).await;
@@ -147,15 +146,16 @@ mod system {
     pub(super) struct Activity(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
     // SAFETY: the token is only handed back to `NSProcessInfo`, which takes it
-    // on any thread.
+    // on any thread, and nothing else reads it.
     unsafe impl Send for Activity {}
+    unsafe impl Sync for Activity {}
 
     impl Activity {
         pub(super) fn begin() -> Self {
             Self(
                 NSProcessInfo::processInfo().beginActivityWithOptions_reason(
                     NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
-                    &NSString::from_str("Answering a request"),
+                    &NSString::from_str("Answering the dure command and agents"),
                 ),
             )
         }
@@ -212,7 +212,7 @@ mod tests {
     use super::Waiting;
 
     #[test]
-    fn only_the_first_waiting_request_wakes_the_app() {
+    fn only_the_first_waiting_request_wakes_the_pages() {
         let mut waiting = Waiting::default();
         assert!(waiting.arrive());
         assert!(!waiting.arrive());
@@ -225,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_request_keeps_the_app_awake_past_an_earlier_one() {
+    fn a_later_request_keeps_the_pages_awake_past_an_earlier_one() {
         let mut waiting = Waiting::default();
         assert!(waiting.arrive());
         let first = waiting.answered().unwrap();
