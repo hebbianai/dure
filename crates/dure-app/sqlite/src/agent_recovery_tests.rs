@@ -70,6 +70,16 @@ async fn initialized_with(
     policy: ProviderRecoveryPolicyPutV1,
     failure: Vec<dure_app::AgentTimelineMutationV1>,
 ) -> SqliteDomainStore {
+    let store = started(path, policy).await;
+    store
+        .apply_agent_provider_event(&provider_event(1, failure))
+        .await
+        .unwrap();
+    store
+}
+
+/// A store whose agent runs its first turn under `policy`.
+async fn started(path: &std::path::Path, policy: ProviderRecoveryPolicyPutV1) -> SqliteDomainStore {
     let store = provision(path).await;
     let binding = interaction_binding();
     store
@@ -94,10 +104,6 @@ async fn initialized_with(
         .unwrap();
     store
         .record_agent_turn_intent(&start_turn(), None)
-        .await
-        .unwrap();
-    store
-        .apply_agent_provider_event(&provider_event(1, failure))
         .await
         .unwrap();
     store
@@ -303,6 +309,75 @@ async fn queued_human_direction_wins_after_the_account_transition() {
         .unwrap();
     assert_eq!(queued.intent.input, human.input);
     assert_eq!(queued.intent.runtime, runtime(2));
+}
+
+/// After a limit nobody presses anything: the recovery gives the agent the
+/// message its failed turn took. A follow-up that the turn's provider refused
+/// as a steer, and that the person has since taken back, is not that message
+/// (#3633).
+#[tokio::test]
+async fn a_recovery_resends_no_follow_up_the_failed_turns_provider_refused() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("refused-follow-up.sqlite"), policy()).await;
+    let follow_up = super::failure::refused_follow_up(&store, 150).await;
+    super::failure::take_back(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, start_turn().input);
+    switch(&store, &record, &record.attempt_id).await;
+    let sent = store
+        .prepare_agent_recovery_turn(&record.attempt_id, 400)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.intent.input, start_turn().input);
+}
+
+/// A follow-up still on its way to the provider when the turn failed reads
+/// as the newest message the turn was given. Where the provider then refuses
+/// it and the person takes it back, the recovery prepared in between holds a
+/// failure the store no longer reads, and stops: the follow-up is not resent.
+#[tokio::test]
+async fn a_recovery_prepared_before_a_follow_up_was_refused_stops() {
+    let root = TempDir::new().unwrap();
+    let store = started(&root.path().join("late-refusal.sqlite"), policy()).await;
+    let follow_up = super::failure::follow_up(150);
+    super::failure::steer_from_queue(&store, &follow_up).await;
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![super::failure::failure_row(1, Some("usage_limit"))],
+        ))
+        .await
+        .unwrap();
+    let record = prepare(&store).await;
+    assert_eq!(record.input, follow_up.input);
+    super::failure::refused(&store, &follow_up).await;
+    super::failure::take_back(&store, &follow_up).await;
+    switch(&store, &record, &record.attempt_id).await;
+    assert!(
+        store
+            .prepare_agent_recovery_turn(&record.attempt_id, 400)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .agent_recovery(&record.attempt_id)
+            .await
+            .unwrap()
+            .and_then(AgentRecoveryAttemptV1::into_conversation)
+            .unwrap()
+            .stopped,
+        Some(AgentRecoveryStopV1::Superseded)
+    );
 }
 
 #[tokio::test]
@@ -652,7 +727,15 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
     use dure_app::{
         AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalTurnRequestV1,
     };
-    for (pause_before_failure, has_client_id) in [(false, true), (false, false), (true, true)] {
+    // `refused`: a follow-up of the person's had joined the goal's turn, its
+    // provider refused it as a steer, and the person took it back (#3633).
+    for (pause_before_failure, has_client_id, refused) in [
+        (false, true, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
         let root = TempDir::new().unwrap();
         let store = initialized(&root.path().join("goal.sqlite")).await;
         let agent_id = interaction_binding().agent_id;
@@ -689,6 +772,10 @@ async fn recovered_goal_input_keeps_its_origin_and_the_goal_can_continue() {
             .await
             .unwrap()
             .unwrap();
+        if refused {
+            let follow_up = super::failure::refused_follow_up(&store, 222).await;
+            super::failure::take_back(&store, &follow_up).await;
+        }
         if pause_before_failure {
             let goal = store.agent_goal(&agent_id).await.unwrap().unwrap();
             store

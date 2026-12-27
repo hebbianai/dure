@@ -291,7 +291,7 @@ async function runSpawnSagaInner(
       } else {
         const intent =
           priorWorktreeIntent ??
-          resolveWorktreeIntent(project.path, agentName, request.worktreePlan);
+          resolveWorktreeIntent(agentName, request.worktreePlan);
         const interruptedCreation =
           priorWorktreeIntent !== undefined &&
           prior.steps.some(
@@ -324,7 +324,7 @@ async function runSpawnSagaInner(
             },
             value: materialized.worktree,
           };
-        }, { intent });
+        }, intent && { intent });
       }
     } else {
       await skip("worktree");
@@ -427,7 +427,7 @@ async function runSpawnSagaInner(
   }
 }
 
-function defaultAgentName(
+export function defaultAgentName(
   agents: Agent[],
   project: Project,
   provider: Provider,
