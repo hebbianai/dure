@@ -86,6 +86,7 @@ mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;
 mod provider_recovery_usage;
+pub use provider_recovery_usage::Run as AccountRun;
 mod pull_request_events;
 mod records;
 mod remote_message_notices;

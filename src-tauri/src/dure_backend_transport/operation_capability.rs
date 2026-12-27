@@ -145,6 +145,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A backend that suggests an account also has account recovery; an older
+    // one refuses the field (#4509).
+    BodyCapability {
+        operations: &["agent_recovery.read"],
+        applies: |body| body.get("suggest").is_some(),
+        capability: "account_recovery.suggestion.v1",
+    },
     // A restart of an agent whose session already ended, on the conversation
     // the app recorded or on a new one (#4047); an older backend refuses the
     // field. Before `wakeAfterStop`: the first match wins.
@@ -1223,6 +1230,23 @@ mod tests {
                 operation_body_capability(operation, &serde_json::json!({})),
                 Some("account_recovery.boundary.v1"),
                 "{operation}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_suggested_account_requires_its_capability_but_a_plain_read_stays_compatible() {
+        use super::operation_body_capability;
+        for (body, capability) in [
+            (serde_json::json!({"agentId": "a"}), "account_recovery.v1"),
+            (
+                serde_json::json!({"agentId": "a", "suggest": true}),
+                "account_recovery.suggestion.v1",
+            ),
+        ] {
+            assert_eq!(
+                operation_body_capability("agent_recovery.read", &body),
+                Some(capability)
             );
         }
     }
