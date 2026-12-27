@@ -1876,7 +1876,12 @@ impl TerminalReplay {
             // the prompt. The first report settles only the answer.
             if reports_turn
                 || self.unsubmitted_controller_draft.has_counted_text()
-                || (self.past_start_question && self.has_unsubmitted_controller_draft())
+                || matches!(
+                    self.pending_controller_input,
+                    PendingControllerInput::Draft {
+                        after_unacknowledged_submit: Some(_)
+                    }
+                )
             {
                 self.spend_fresh_prompt();
             }
