@@ -67,11 +67,11 @@ function takeStartFailure(report) {
   }
 }
 
-/** `{ running, exitStatus, startFailure }` for a spawned `child`: whether its
- * process still runs, the status it exited with (null while it runs or if it
- * never started), and why it says in its `report` (from `openStartReport`)
- * that it could not start. One whose generation another process runs has no
- * failure. */
+/** `{ processId, running, exitStatus, startFailure }` for a spawned `child`:
+ * its process, whether that still runs, the status it exited with (null while
+ * it runs or if it never started), and why it says in its `report` (from
+ * `openStartReport`) that it could not start. One whose generation another
+ * process runs has no failure. */
 export function startedProcess(child, report = null) {
   let running = true;
   let exitStatus = null;
@@ -87,6 +87,7 @@ export function startedProcess(child, report = null) {
     exitStatus = code;
   });
   return {
+    processId: child.pid,
     exitStatus: () => exitStatus,
     running: () => running,
     startFailure: () => (exitStatus === GENERATION_RUNNING_STATUS ? null : startFailure),

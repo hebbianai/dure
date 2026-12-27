@@ -3,7 +3,7 @@ import { memo, useCallback, useSyncExternalStore } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -114,7 +114,7 @@ function useAgentWords(
 }
 
 /** Today's time, else the day. */
-function rowTime(atMs: number, nowMs: number): string {
+export function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
 }
 
@@ -172,9 +172,7 @@ export const MemoWorkConversationRow = memo(function WorkConversationRowContent(
 		else onSelect?.();
 	}, [onSelectRow, onSelect, row]);
 	const opens = useOpenBesideRow(row, handleSelect);
-	const session = useAgentAttention((state) =>
-		row.agent ? state.displayStates[row.agent.id] : undefined,
-	);
+	const session = useAgentMarkedState(row.agent?.id);
 	// Its request is still its lead's to answer: the row stays where it is.
 	const waitsForLead = useAgentAttention((state) =>
 		row.agent !== undefined && state.waitsForLead[row.agent.id] === true,

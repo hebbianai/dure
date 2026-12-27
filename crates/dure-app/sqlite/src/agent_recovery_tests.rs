@@ -1938,7 +1938,12 @@ mod native {
         let retained = admit_close(&store, &source, "retained-close").await;
         assert_eq!(candidates(&store).await, Vec::new());
         // A close that could not stop the runtime leaves the Agent open.
-        settle_close(&store, retained, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+        settle_close(
+            &store,
+            retained,
+            AgentRuntimeCloseAdvanceV1::source_retained(None),
+        )
+        .await;
         assert_eq!(candidates(&store).await, vec![(agent(), false)]);
 
         let stopped = admit_close(&store, &source, "stopped-close").await;

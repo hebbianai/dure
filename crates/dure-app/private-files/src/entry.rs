@@ -1,0 +1,402 @@
+//! What stands at a path or behind an open file: which file it is, whose, and
+//! who else may open it.
+//!
+//! macOS and Linux answer from the file's status (`stat`). Windows answers
+//! from its access list, volume and file number, read through Hmux's private
+//! storage, which also sets the lists of what this crate makes.
+
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::path::Path;
+
+/// One file, whatever its names: a second name (a hard link) has the same.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FileId {
+    pub volume: u64,
+    pub file: u128,
+}
+
+/// One file, folder or link, as it was when it was read.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    metadata: Metadata,
+    #[cfg(windows)]
+    facts: hmux_local_platform::private_storage::EntryFacts,
+}
+
+impl Entry {
+    /// What stands at `path`. A link is read itself, not followed.
+    ///
+    /// # Errors
+    /// When nothing is there or it cannot be read.
+    pub fn at(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Ok(Self {
+            metadata: std::fs::symlink_metadata(path)?,
+        });
+        #[cfg(windows)]
+        {
+            refuse_a_stream(path)?;
+            Self::read(
+                path,
+                &hmux_local_platform::private_storage::open_entry(path)?,
+            )
+        }
+    }
+
+    /// [`Self::at`], for what Dure keeps for this account alone. On Windows
+    /// a program that runs with an administrator's rights can leave a file in
+    /// Dure's folder that belongs to the Administrators group. This account
+    /// becomes its owner here, where nothing but the owner is in the way: a
+    /// plain file or folder with one name, that nobody else may open, in a
+    /// folder nobody else may open. Anything else is answered as it is.
+    ///
+    /// # Errors
+    /// As [`Self::at`].
+    pub fn kept_at(path: &Path) -> io::Result<Self> {
+        let entry = Self::at(path)?;
+        #[cfg(windows)]
+        if entry.only_lacks_its_owner() && Self::holds_only_ours(path) {
+            // Where it fails, the person is told what to do, unless another
+            // of Dure's programs did the same meanwhile.
+            let _ = Self::take_from_administrators(path);
+            return Self::at(path);
+        }
+        Ok(entry)
+    }
+
+    /// Judges what it has open once more: whatever was put at `path` meanwhile,
+    /// only such a file or folder changes hands.
+    #[cfg(windows)]
+    fn take_from_administrators(path: &Path) -> io::Result<()> {
+        use hmux_local_platform::private_storage::{open_entry_to_own, own_entry};
+        let file = open_entry_to_own(path)?;
+        if Self::read(path, &file)?.only_lacks_its_owner() {
+            own_entry(path, &file)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn only_lacks_its_owner(&self) -> bool {
+        use hmux_local_platform::private_storage::PathOwner;
+        let plain = self.metadata.is_dir() || (self.metadata.is_file() && self.links() == 1);
+        plain
+            && !self.is_link()
+            && self.facts.owner == PathOwner::Administrators
+            && self.kept_from_others()
+    }
+
+    /// Whether the folder `path` is in is this account's and kept from others.
+    /// It can belong to the Administrators group itself: a program that runs
+    /// with an administrator's rights makes folders too, and the group can
+    /// change anything in any folder.
+    #[cfg(windows)]
+    fn holds_only_ours(path: &Path) -> bool {
+        path.parent().is_some_and(|folder| {
+            Self::at(folder).is_ok_and(|folder| {
+                !folder.is_link() && folder.is_this_accounts() && folder.kept_from_others()
+            })
+        })
+    }
+
+    /// What `path` leads to, through any link.
+    ///
+    /// # Errors
+    /// When a link leads nowhere or it cannot be read.
+    pub fn behind(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Ok(Self {
+            metadata: std::fs::metadata(path)?,
+        });
+        #[cfg(windows)]
+        Self::at(&std::fs::canonicalize(path)?)
+    }
+
+    /// What `file` has open, whatever its path names by now.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    pub fn of(file: &File) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Ok(Self {
+            metadata: file.metadata()?,
+        });
+        #[cfg(windows)]
+        Self::read(Path::new("an open file"), file)
+    }
+
+    #[cfg(windows)]
+    fn read(path: &Path, file: &File) -> io::Result<Self> {
+        Ok(Self {
+            metadata: file.metadata()?,
+            facts: hmux_local_platform::private_storage::entry_facts(path, file)?,
+        })
+    }
+
+    #[must_use]
+    pub fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    /// A symbolic link, and on Windows also a junction or a mount point.
+    #[must_use]
+    pub fn is_link(&self) -> bool {
+        self.metadata.file_type().is_symlink()
+    }
+
+    #[must_use]
+    pub fn id(&self) -> FileId {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            FileId {
+                volume: self.metadata.dev(),
+                file: self.metadata.ino().into(),
+            }
+        }
+        #[cfg(windows)]
+        FileId {
+            volume: self.facts.volume,
+            file: self.facts.file,
+        }
+    }
+
+    /// How many names (hard links) it has.
+    #[must_use]
+    pub fn links(&self) -> u64 {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.nlink()
+        }
+        #[cfg(windows)]
+        self.facts.links.into()
+    }
+
+    /// Whether this account owns it. On Windows the Administrators group
+    /// counts too, by the rule the Dure home is kept by: what a program that
+    /// runs as administrator makes can belong to the group.
+    #[must_use]
+    pub fn is_this_accounts(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            // SAFETY: `geteuid` reads this process's effective user id and
+            // cannot fail.
+            self.metadata.uid() == unsafe { libc::geteuid() }
+        }
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::PathOwner;
+            matches!(
+                self.facts.owner,
+                PathOwner::CurrentUser | PathOwner::Administrators
+            )
+        }
+    }
+
+    /// Whether the system owns it: root, or Windows itself.
+    #[must_use]
+    pub fn is_the_systems(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.uid() == 0
+        }
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::PathOwner;
+            self.facts.owner == PathOwner::LocalSystem
+        }
+    }
+
+    /// When it last changed in any way, its access included, in seconds from
+    /// 1970 on and nanoseconds, as the file system stamped it: that clock can
+    /// lag behind `SystemTime::now`.
+    #[must_use]
+    pub fn changed(&self) -> (i64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.ctime(), self.metadata.ctime_nsec())
+        }
+        #[cfg(windows)]
+        since_1970(self.facts.changed)
+    }
+
+    /// When its content was last written, in the same form.
+    #[must_use]
+    pub fn written(&self) -> (i64, i64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.mtime(), self.metadata.mtime_nsec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            since_1970(self.metadata.last_write_time() as i64)
+        }
+    }
+
+    /// The device and the file in the numbers Node's `stat` gives for them. On
+    /// Windows they are shorter than [`Self::id`], which tells files apart.
+    #[must_use]
+    pub fn node_id(&self) -> (u64, u64) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            (self.metadata.dev(), self.metadata.ino())
+        }
+        #[cfg(windows)]
+        (self.facts.volume & u64::from(u32::MAX), self.facts.index)
+    }
+
+    /// Whether this account itself owns it and nobody else may open it: no
+    /// access for its group or others, and on Windows an access list that
+    /// names only this account, the system and the Administrators group, which
+    /// can open any file, as root can elsewhere.
+    #[must_use]
+    pub fn owner_only(&self) -> bool {
+        #[cfg(unix)]
+        return crate::owner_only(&self.metadata);
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::PathOwner;
+            self.facts.owner == PathOwner::CurrentUser && self.kept_from_others()
+        }
+    }
+
+    /// Whether its access list lets nobody else open it, whoever owns it.
+    #[cfg(windows)]
+    pub(crate) fn kept_from_others(&self) -> bool {
+        use hmux_local_platform::private_storage::EntryAccess;
+        self.facts.access == EntryAccess::OwnerOnly
+    }
+
+    /// What a person can do about an entry that is not [`Self::owner_only`],
+    /// where the reason is one they can remove.
+    #[must_use]
+    pub fn way_out(&self) -> Option<&'static str> {
+        #[cfg(unix)]
+        return None;
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::PathOwner;
+            self.drive_way_out().or_else(|| {
+                (self.facts.owner == PathOwner::Administrators && self.kept_from_others()).then_some(
+                    "it belongs to the Administrators group, because a program running as administrator made it; make your account its owner under Properties, Security, Advanced",
+                )
+            })
+        }
+    }
+
+    /// [`Self::way_out`] where the drive is the reason. Such a drive names no
+    /// real owner either, so this comes before the owner is looked at.
+    pub(crate) fn drive_way_out(&self) -> Option<&'static str> {
+        #[cfg(unix)]
+        return None;
+        #[cfg(windows)]
+        {
+            use hmux_local_platform::private_storage::EntryAccess;
+            (self.facts.access == EntryAccess::NoAccessLists).then_some(
+                "its drive can't keep other accounts out; use a folder on a drive formatted with NTFS",
+            )
+        }
+    }
+}
+
+/// Windows counts in steps of 100 nanoseconds from the year 1601 on.
+#[cfg(windows)]
+fn since_1970(steps: i64) -> (i64, i64) {
+    const STEPS: i64 = 10_000_000;
+    const SECONDS_TO_1970: i64 = 11_644_473_600;
+    (
+        steps.div_euclid(STEPS) - SECONDS_TO_1970,
+        steps.rem_euclid(STEPS) * 100,
+    )
+}
+
+/// Makes the names in `folder` last through a power cut.
+///
+/// # Errors
+/// The system's, and on Windows `PermissionDenied` when `folder` is a link.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return File::open(folder)?.sync_all();
+    #[cfg(windows)]
+    {
+        // Windows syncs what is open for writing.
+        open_without_following(folder, OpenOptions::new().write(true))?.sync_all()
+    }
+}
+
+/// Open the file at `path` with `options`, never through a link and without
+/// waiting on a pipe. `options` must not create: see
+/// [`crate::create_private_file`].
+///
+/// # Errors
+/// `PermissionDenied` when `path` is a link, also one that leads nowhere, or
+/// on Windows names a stream of a file.
+pub fn open_without_following(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|error| match error.raw_os_error() {
+                Some(libc::ELOOP | libc::EMLINK) => refused("the file is a link"),
+                _ => error,
+            })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// Opens a link itself, which is then refused.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        /// Lets a folder be opened too, as it can be elsewhere.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        refuse_a_stream(path)?;
+        let file = options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        if file.metadata()?.file_type().is_symlink() {
+            return Err(refused("the file is a link"));
+        }
+        Ok(file)
+    }
+}
+
+/// What was just made really keeps others out, which a drive without access
+/// lists does not do.
+#[cfg(windows)]
+pub(crate) fn kept_private(made: io::Result<Entry>) -> io::Result<()> {
+    let made = made?;
+    if made.owner_only() {
+        return Ok(());
+    }
+    Err(refused(
+        made.way_out().unwrap_or("others may open what was made"),
+    ))
+}
+
+pub(crate) fn refused(why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
+}
+
+/// `file:stream` names a second content of `file`, which nothing that lists or
+/// checks the file shows.
+#[cfg(windows)]
+pub(crate) fn refuse_a_stream(path: &Path) -> io::Result<()> {
+    use std::path::Component;
+    let named = path.components().any(|part| match part {
+        Component::Normal(name) => name.as_encoded_bytes().contains(&b':'),
+        _ => false,
+    });
+    if named {
+        return Err(refused("the path names a stream of a file"));
+    }
+    Ok(())
+}

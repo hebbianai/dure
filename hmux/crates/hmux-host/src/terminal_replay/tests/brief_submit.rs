@@ -60,7 +60,7 @@ fn shows_the_brief_at_rest(replay: &mut TerminalReplay) {
 /// last one claims the brief's Enter.
 fn claims_after(replay: &mut TerminalReplay, start: Instant, duration: Duration) -> bool {
     ticks_from(replay, start, duration);
-    replay.claim_brief_resubmit(start + duration)
+    replay.claim_resubmit(start + duration)
 }
 
 #[test]
@@ -72,18 +72,18 @@ fn an_enter_that_came_before_the_prompt_is_written_again_once() {
     assert!(!claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE / 2));
     assert!(replay.has_pending_controller_input());
     assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
-    assert!(replay.brief_resubmit_admitted());
+    assert!(replay.resubmit_admitted());
     assert!(
-        !replay.claim_brief_resubmit(start + LONG),
+        !replay.claim_resubmit(start + LONG),
         "the Enter is claimed once"
     );
 
     // The Host's Enter crosses the PTY, and nothing more is ever written.
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
         .unwrap();
-    assert!(!replay.brief_resubmit_admitted());
+    assert!(!replay.resubmit_admitted());
     assert!(!claims_after(&mut replay, start, LONG));
     assert!(
         replay.has_pending_controller_input(),
@@ -111,8 +111,8 @@ fn a_senders_enter_that_came_before_the_prompt_is_written_again_once() {
     let start = Instant::now();
     assert!(!claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE / 2));
     assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
-    assert!(replay.brief_resubmit_admitted());
-    assert!(!replay.claim_brief_resubmit(start + LONG), "claimed once");
+    assert!(replay.resubmit_admitted());
+    assert!(!replay.claim_resubmit(start + LONG), "claimed once");
 }
 
 /// Text another sender typed before the prompt would join the message's line.
@@ -123,21 +123,6 @@ fn another_sender_waits_behind_a_message_typed_before_the_prompt() {
     let start = Instant::now();
     assert!(replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD / 2));
     assert!(!replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD));
-}
-
-/// Past its start, a sender's Enter is read: nothing is written again.
-#[test]
-fn a_senders_enter_after_the_start_is_never_written_again() {
-    let mut rested = resting_at_its_prompt();
-    types_a_message(&mut rested);
-    draws(&mut rested, &input_box(30, 100, &[BRIEF]));
-    assert!(!claims_after(&mut rested, Instant::now(), LONG), "at rest");
-
-    let mut worked = reported_ready();
-    draws(&mut worked, WORKING);
-    types_a_message(&mut worked);
-    shows_the_brief_at_rest(&mut worked);
-    assert!(!claims_after(&mut worked, Instant::now(), LONG), "at work");
 }
 
 /// The wait is for a rest without a break: a program that stops reporting
@@ -154,26 +139,11 @@ fn the_wait_starts_again_when_the_rest_breaks() {
     replay.ingest_output_at(IDLE, start).unwrap();
     let broken = start + BRIEF_SUBMIT_SETTLE / 2;
     replay.ingest_output_at(CLEARED, broken).unwrap();
-    assert!(!replay.claim_brief_resubmit(start + LONG));
+    assert!(!replay.claim_resubmit(start + LONG));
     let again = start + BRIEF_SUBMIT_SETTLE;
     replay.ingest_output_at(IDLE, again).unwrap();
-    assert!(!replay.claim_brief_resubmit(again + BRIEF_SUBMIT_SETTLE / 2));
-    assert!(replay.claim_brief_resubmit(again + BRIEF_SUBMIT_SETTLE));
-}
-
-/// A program already at rest when the brief arrived was reading keys, so it
-/// read the Enter, however long its report takes or whatever the Enter did.
-#[test]
-fn an_enter_that_reached_a_resting_prompt_is_never_written_again() {
-    let mut replay = resting_at_its_prompt();
-    types_the_brief(&mut replay);
-    draws(&mut replay, &input_box(30, 100, &[BRIEF]));
-    let start = Instant::now();
-    assert!(!claims_after(&mut replay, start, LONG));
-    assert!(replay.has_pending_controller_input());
-    // Nor when it reports its rest again.
-    draws(&mut replay, DONE);
-    assert!(!claims_after(&mut replay, start + LONG, LONG));
+    assert!(!replay.claim_resubmit(again + BRIEF_SUBMIT_SETTLE / 2));
+    assert!(replay.claim_resubmit(again + BRIEF_SUBMIT_SETTLE));
 }
 
 /// Claude may draw its prompt and then read the Enter it kept: the work it
@@ -211,8 +181,7 @@ fn a_brief_the_program_takes_up_after_its_prompt_came_is_left_alone() {
 
 /// An Enter the program took but reports late, from its prompt or from
 /// typeahead it read once its prompt came, never gets a second one: work
-/// reported within the wait ends it, and a prompt already at rest when the
-/// brief arrived never starts it, however late the work comes.
+/// reported within the wait ends it.
 #[test]
 fn a_slow_but_taken_enter_never_gets_a_second_one() {
     let mut replay = reported_ready();
@@ -233,20 +202,6 @@ fn a_slow_but_taken_enter_never_gets_a_second_one() {
         .unwrap();
     draws(&mut replay, DONE);
     assert!(!claims_after(&mut replay, start + LONG, LONG));
-
-    let mut replay = resting_at_its_prompt();
-    types_the_brief(&mut replay);
-    draws(&mut replay, &input_box(30, 100, &[BRIEF]));
-    let start = Instant::now();
-    assert!(!claims_after(&mut replay, start, LONG));
-    draws(&mut replay, WORKING);
-    replay
-        .observe_agent_runtime_state(AgentRuntimeObservation::working(
-            AgentRuntimeStateSource::ProviderEvent,
-        ))
-        .unwrap();
-    assert!(!claims_after(&mut replay, start + LONG, LONG));
-    assert!(!replay.brief_resubmit_admitted());
 }
 
 /// The person's key, a dialog the program reports, or a key that comes
@@ -275,7 +230,7 @@ fn a_key_or_a_dialog_after_the_brief_leaves_it_to_the_person() {
     assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
     replay.record_controller_key_input();
     assert!(
-        !replay.brief_resubmit_admitted(),
+        !replay.resubmit_admitted(),
         "a key after the claim keeps the Host's Enter out"
     );
 }
@@ -324,13 +279,13 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
     );
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
         .unwrap();
     assert!(
         replay.input_reserved_for_person_at(claimed),
         "the Host's Enter reached the program at rest, which has not taken the brief up"
     );
-    assert!(!replay.brief_resubmit_admitted());
+    assert!(!replay.resubmit_admitted());
     draws(&mut replay, WORKING);
     assert!(
         !replay.input_reserved_for_person_at(claimed),
@@ -345,7 +300,7 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
     assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
         .unwrap();
     let resubmitted = start + BRIEF_SUBMIT_SETTLE;
     assert!(replay.input_reserved_for_person_at(resubmitted));
@@ -367,7 +322,7 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
     assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::Resubmit, ProgramStatusRead::Settled)
         .unwrap();
     let resubmitted = Instant::now();
     assert!(replay.input_reserved_for_person_at(resubmitted + BRIEF_ENTER_HOLD / 2));

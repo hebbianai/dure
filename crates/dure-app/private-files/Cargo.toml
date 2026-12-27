@@ -7,7 +7,8 @@ license = "Apache-2.0"
 publish = false
 description = "Saving the files a person hands to an agent, privately, for the Dure app and its backend"
 
-# Standard library, fs2, and libc on Unix. The desktop app's commands, the
+# Standard library, fs2, libc on Unix and Hmux's private storage on Windows,
+# which has the access lists' one owner. The desktop app's commands, the
 # backend and its browser engine link this, so it decides nothing about where
 # files go or who may send them: only how one message's files are written, and
 # what counts as open to this account alone.
@@ -19,6 +20,11 @@ fs2 = "0.4"
 # The open flags, `openat` and `fchmod` the start-time pass walks by
 # (`tighten.rs`), and the walk that opens a person's file (`open_under.rs`).
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Making files with their access list, and reading whose a file is and who may
+# open it (`entry.rs`).
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -7,6 +7,7 @@ import {
 import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { DockedSessionMessage } from "@/components/terminal/SessionRegion";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { SessionRecoveryCopy } from "@/lib/terminal/sessionRecoveryCopy";
 import type { PaneActionHandler } from "@/lib/workspace/pane/paneAction";
 
@@ -19,11 +20,14 @@ export function SessionMessage({
 	placement,
 	text,
 	actions,
+	keepActionInline = false,
 	children,
 }: {
 	placement: SessionMessagePlacement;
 	text: ReactNode;
 	actions?: ReactNode;
+	/** A single short button stays beside the message, which can wrap. */
+	keepActionInline?: boolean;
 	/** More about it, on request. */
 	children?: ReactNode;
 }) {
@@ -41,7 +45,10 @@ export function SessionMessage({
 				<div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5">
 					<p
 						role="status"
-						className="min-w-0 flex-1 basis-56 text-xs leading-4 text-muted-foreground"
+						className={cn(
+							"min-w-0 flex-1 text-xs leading-4 text-muted-foreground",
+							!keepActionInline && "basis-56",
+						)}
 					>
 						{text}
 					</p>

@@ -98,7 +98,11 @@ impl Cloud {
     }
 
     fn read(&self, name: &str) -> String {
-        fs::read_to_string(self.root.path().join(format!("codex.{name}"))).unwrap()
+        let text = fs::read_to_string(self.root.path().join(format!("codex.{name}"))).unwrap();
+        if matches!(name, "attempts" | "heard") {
+            return crate::managed_structured_runtime::cloud::without_push_request(&text);
+        }
+        text
     }
 
     async fn page(&self) -> AgentTimelinePageV1 {

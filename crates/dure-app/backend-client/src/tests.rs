@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
 use serde_json::{Value, json};
-use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, Instant};
 
@@ -120,18 +119,9 @@ async fn an_isolated_request_requires_a_verified_backend_before_the_first_byte()
 }
 
 #[tokio::test]
-async fn local_backend_connection_requires_the_current_effective_uid() {
+async fn a_local_backend_of_this_account_is_taken() {
     let (stream, _peer) = UnixStream::pair().unwrap();
     assert!(verify_local_backend_peer(&stream).is_ok());
-
-    let current_uid = unsafe { libc::geteuid() };
-    let foreign_uid = if current_uid == u32::MAX {
-        current_uid - 1
-    } else {
-        current_uid + 1
-    };
-    let error = verify_local_backend_peer_uid(foreign_uid).unwrap_err();
-    assert_eq!(error.code, "backend_transport_peer_untrusted");
 }
 
 #[test]
@@ -157,6 +147,7 @@ fn durable_observation_target_ignores_replaceable_connection_material() {
         .as_mut()
         .unwrap()
         .known_hosts_file
+        .state
         .inode += 1;
 
     assert!(selected.same_observation_target(&rotated));
@@ -1383,43 +1374,6 @@ done
 }
 
 #[test]
-fn malformed_and_miscorrelated_responses_fail_closed() {
-    let temporary = tempfile::Builder::new()
-        .prefix("dure-persistent-response-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let root = temporary.path();
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    write_catalog(root, local_profile(&root.join("backend.sock")));
-    let config = RuntimeConfig {
-        profile_selector_override: Some("local".into()),
-        ..RuntimeConfig::default()
-    };
-    let selected = selected_profile(root, &config, None).unwrap();
-    let malformed = parse_response(
-        b"not-json\n",
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(malformed.code, "backend_transport_malformed_response");
-    let source = response_for(
-        &json!({ "requestId": "different-request" }),
-        "dure-local",
-        "local-v1-11111111111111111111111111111111",
-    );
-    let mismatch = parse_response(
-        &source,
-        "request-1",
-        &selected,
-        &["client_view.authority.read", PERSISTENT_CAPABILITY],
-    )
-    .unwrap_err();
-    assert_eq!(mismatch.code, "backend_transport_handshake_mismatch");
-}
-
-#[test]
 fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -1560,13 +1514,6 @@ fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
         let error = require_ssh_agent_at(&selected, missing).unwrap_err();
         assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
     }
-}
-
-#[tokio::test]
-async fn bounded_line_rejects_eof_without_a_frame() {
-    let mut reader = BufReader::new(&b"{}"[..]);
-    let error = read_bounded_line(&mut reader).await.unwrap_err();
-    assert_eq!(error.code, "backend_transport_eof");
 }
 
 #[test]

@@ -140,7 +140,6 @@ export const workspace: Record<string, string> = {
 	"workspace.statusCard.enlargeForConversation": "ペインを広げると会話を表示",
 	"workspace.desktopClose.terminatesSessions": "通常のターミナル/SSH セッション {n} 個を終了します。登録済みのエージェントセッションは維持されます。",
 	"workspace.desktopClose.terminateFailed": "一部のセッションを終了できなかったため、デスクトップを維持しました。\n{error}",
-	"workspace.rehost.failed": "再ホストに失敗しました: {error}",
 	"workspace.health.staleTransport": "トランスポート停滞",
 	"workspace.health.healthy": "正常",
 	"workspace.paneInfo.field.title": "タイトル",

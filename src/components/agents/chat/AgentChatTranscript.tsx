@@ -10,6 +10,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
@@ -24,6 +25,7 @@ import {
 	type ProviderHistoryPagesState,
 	useProviderHistoryPages,
 } from "@/components/agents/chat/useOlderProviderHistory";
+import { useCloudQuestion } from "@/components/agents/chat/useCloudQuestion";
 import { LoadingStatus, PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
@@ -44,7 +46,7 @@ import {
 } from "@/lib/agents/chat/providerHistoryPages";
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { t } from "@/lib/i18n";
-import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
+import { useBackendStart, usePreviousBackendStore, useReadAtBackendStart } from "@/lib/platform/previousBackend";
 import { backendWaitWords } from "@/lib/work/conversationWait";
 
 /** A Chat Agent's committed conversation, with the provider history older
@@ -152,18 +154,20 @@ export function AgentChatTranscript({
 		() => void resendRef.current().catch(() => {}),
 		[],
 	);
+	const cloudQuestion = useCloudQuestion(
+		session,
+		composerClosed || session.liveText.read().length > 0,
+	);
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
 	);
-	const wasUpdatingData = useRef(updatingData);
-	useEffect(() => {
-		const finishedUpgrade = wasUpdatingData.current && !updatingData;
-		wasUpdatingData.current = updatingData;
-		if (finishedUpgrade && !page && session.phase === "error") {
-			session.retryConnection();
-		}
-	}, [page, session, updatingData]);
+	const starting = useReadAtBackendStart(
+		session.draftIdentity.backendProfileId,
+		!page && session.phase === "error",
+		session.retryConnection,
+	);
+	const startFailed = useBackendStart(session.draftIdentity.backendProfileId) === "failed";
 	useEffect(() => {
 		if (session.phase !== "ready" || !page || readyReported.current) return;
 		readyReported.current = true;
@@ -181,8 +185,8 @@ export function AgentChatTranscript({
 	}
 	const wait = session.backendWait;
 	const words = wait && wait !== "waiting" ? backendWaitWords(wait, session.backendServer) : undefined;
-	if (!page && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
-	if (!page && (wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
+	if (!page && !starting && wait === "busy") return <PanelStatus role="status">{words}</PanelStatus>;
+	if (!page && (starting || wait === "waiting" || (!wait && (session.phase === "detached" || session.phase === "connecting")))) {
 		return (
 			<PanelStatus role="status">{t("agents.chat.connecting")}</PanelStatus>
 		);
@@ -191,7 +195,11 @@ export function AgentChatTranscript({
 		return (
 			<PanelStatus role="alert">
 				<div className="flex flex-col items-center gap-3">
-					<span>{words ?? session.error ?? t("agents.chat.loadFailed")}</span>
+					<span>
+						{startFailed
+							? t("agents.chat.backendNotStarted")
+							: (words ?? session.error ?? t("agents.chat.loadFailed"))}
+					</span>
 					<div className="flex flex-wrap items-center justify-center gap-2">
 						<Button
 							size="sm"
@@ -252,24 +260,26 @@ export function AgentChatTranscript({
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
-						<LiveTranscript
-							visible={visible}
-							page={page}
-							liveText={session.liveText}
-							active={Boolean(session.activeTurn)}
-							shimmerTurn={shimmerTurn}
-							loadingOlder={session.loadingOlder || (older?.loading ?? false)}
-							olderHistoryError={
-								session.olderHistoryError ??
-								(older?.failed ? t("agents.chat.historyBoundary") : undefined)
-							}
-							// The store's own older rows come first; past them, the
-							// provider transcript's.
-							onLoadOlder={
-								storePage?.hasMore ? session.loadOlder : loadOlderHistory
-							}
-							renderPending={renderPending}
-						/>
+						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
+							<LiveTranscript
+								visible={visible}
+								page={page}
+								liveText={session.liveText}
+								active={Boolean(session.activeTurn)}
+								shimmerTurn={shimmerTurn}
+								loadingOlder={session.loadingOlder || (older?.loading ?? false)}
+								olderHistoryError={
+									session.olderHistoryError ??
+									(older?.failed ? t("agents.chat.historyBoundary") : undefined)
+								}
+								// The store's own older rows come first; past them, the
+								// provider transcript's.
+								onLoadOlder={
+									storePage?.hasMore ? session.loadOlder : loadOlderHistory
+								}
+								renderPending={renderPending}
+							/>
+						</ChatCloudQuestionContext.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
 				<KeptClear className="flex flex-col">{children}</KeptClear>

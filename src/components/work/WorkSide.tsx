@@ -26,9 +26,11 @@ import {
 } from "@/components/work/WorkSideWork";
 import { useTeamUnmanagedServerAgents } from "@/components/work/useWorkSideTeam";
 import { useWorkHasPersonalTerminal } from "@/components/work/useWorkSideTerminal";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { NativeAgentViewV1 } from "@/lib/agents/chatHandover";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import { t } from "@/lib/i18n";
+import { useBackendStarting } from "@/lib/platform/previousBackend";
 import type { ConversationKey } from "@/lib/team/teamModel";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import { cn } from "@/lib/utils";
@@ -116,6 +118,7 @@ export function WorkSide({
 	const teamCount = useAgentRelations().managedBy(agent.id).length;
 	const unmanagedOnServers = useTeamUnmanagedServerAgents(agent.id).length;
 	const hasTeam = teamCount > 0 || unmanagedOnServers > 0;
+	const backendStarting = useBackendStarting(agentBackendProfileId(agent));
 	const hasPersonalTerminal = useWorkHasPersonalTerminal(rowKey);
 	const hasTerminal = Boolean(
 		rowKey && (hasPersonalTerminal || remembered === "terminal"),
@@ -319,6 +322,7 @@ export function WorkSide({
 				) : active === "files" ? (
 					<WorkSideFiles
 						conversation={conversation}
+						starting={backendStarting}
 						previewFile={previewFile}
 						onOpenFilePreview={onOpenFilePreview}
 						onClearFilePreview={onClearFilePreview}

@@ -204,6 +204,23 @@ impl From<Vec<HubCatalogEntry>> for ListedBox {
     }
 }
 
+/// A gateway's diagnostic stays on this computer. Only a classified server
+/// failure can be reported to the phone.
+#[derive(Debug)]
+pub struct GatewayError {
+    pub detail: String,
+    pub(crate) failure: Option<dure_hub_protocol::attach::Failure>,
+}
+
+impl From<String> for GatewayError {
+    fn from(detail: String) -> Self {
+        Self {
+            detail,
+            failure: None,
+        }
+    }
+}
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
@@ -218,7 +235,7 @@ pub trait RemoteBoxes: Send + Sync {
         host: &RemoteHost,
         writable: bool,
         permission: &PhonePermission,
-    ) -> Result<RemoteGateway, String>;
+    ) -> Result<RemoteGateway, crate::host::GatewayError>;
 
     /// Whether [`Self::paste`] saves a picture pasted into a session's
     /// terminal on these boxes. The hub's catalog offers it on their rows

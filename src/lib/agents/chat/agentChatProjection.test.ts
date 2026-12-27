@@ -1161,6 +1161,69 @@ describe("agent chat projection", () => {
 		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
 	});
 
+	it("shows where a cloud turn's changes are below that turn", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const result = row(4);
+		result.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_result",
+			value: { branch: "codex/dure-1", commit: "a", state: "here" },
+		};
+		const asked = row(3);
+		asked.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_push_request",
+			value: { branch: "codex/dure-1", repository: "private" },
+		};
+		// What Dure added to the message stays in the turn, right below it.
+		const [turn] = projectAgentChatTranscript([lifecycleRow(1, "turn_started", ids), row(2), asked]);
+		expect(turn?.kind === "turn" && turn.rows.map((shown) => shown.timeline)).toEqual([row(2), asked]);
+		const rows = [lifecycleRow(2, "turn_started", ids), row(3), result];
+		const kinds = (all: AgentTimelinePageV1["rows"]) =>
+			projectAgentChatTranscript(all).map((block) =>
+				block.kind === "row" ? block.row.timeline.item.body.type : block.kind,
+			);
+		const ended = lifecycleRow(5, "turn_completed", ids);
+		expect(kinds([...rows, ended])).toEqual(["turn", "provider_evidence"]);
+		// The start of the turn is on an earlier page.
+		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
+		expect(kinds(rows)).toEqual(["turn"]);
+		// So do changes that the turn left in the cloud.
+		const left = row(4);
+		left.item.body = {
+			...result.item.body,
+			kind: "cloud_changes_waiting",
+			value: { branch: "codex/dure-1", repository: "public" },
+		};
+		expect(kinds([...rows.slice(0, 2), left, ended])).toEqual(["turn", "provider_evidence"]);
+		// The agent's own line saying so is left out, and nothing else is.
+		const words = (markdown: string, waits = true) => {
+			const answer = row(3);
+			answer.item.body = { type: "message", role: "assistant", markdown };
+			const [turn] = projectAgentChatTranscript([rows[0], answer, ...(waits ? [left] : []), ended]);
+			return turn?.kind === "turn" && turn.assistantMarkdown;
+		};
+		expect(words("Fixed.\n\n**Changes not pushed.**\n")).toBe("Fixed.");
+		expect(words("Changes not pushed.")).toBe("");
+		expect(words("Changes not pushed.\n\nThey wait.")).toBe("Changes not pushed.\n\nThey wait.");
+		expect(words("Fixed.\n\nChanges not pushed.", false)).toBe("Fixed.\n\nChanges not pushed.");
+		// It stays with its own turn when another follows.
+		const next = [
+			lifecycleRow(6, "turn_started", { turnId: "turn-2", clientMessageId: "message-2" }),
+			row(7),
+			lifecycleRow(8, "turn_completed", { turnId: "turn-2", clientMessageId: "message-2" }),
+		];
+		expect(kinds([result, ended, ...next])).toEqual(["provider_evidence", "turn"]);
+		const lost = lifecycleRow(5, "session_exited", ids);
+		expect(kinds([lifecycleRow(1, "session_ready"), ...rows, lost, ...next]).filter((kind) => kind !== "lifecycle")).toEqual([
+			"turn",
+			"provider_evidence",
+			"turn",
+		]);
+	});
+
 	// Its person pressed Stop and the provider ended without acting on it:
 	// Dure ends the turn as stopped when it replaces the runtime (#3633).
 	it("shows a turn as stopped when the row that ends it after its session says so", () => {

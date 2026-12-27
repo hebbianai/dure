@@ -486,6 +486,13 @@ pub(crate) async fn annotate(
     answer: &mut Answer,
     budget: Duration,
 ) {
+    // A search shows where words were said, not how a message was delivered.
+    if let Answer::Found(found) = answer {
+        for hit in &mut found.hits {
+            hit.not_delivered.clear();
+        }
+        return;
+    }
     let deadline = Instant::now() + budget;
     let event = matches!(answer, Answer::Watched(_));
     // A watch can replay a post and edits of the same message across a

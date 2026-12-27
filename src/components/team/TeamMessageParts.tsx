@@ -394,7 +394,7 @@ export function NotDeliveredLines({ message }: { message: TeamMessage }) {
 							{t("team.notDelivered.until", { time: momentLabel(each.untilMs, Date.now()) })}
 						</span>
 					)}
-					{(each.reason === DELIVERY_WAITING || each.reason === AGENT_STEP) && openTerminal && (
+					{each.reason === DELIVERY_WAITING && openTerminal && (
 						<Button type="button" variant="link" size="xs" className="h-auto shrink-0 px-0 text-meta leading-[inherit]" onClick={openTerminal}>
 							{t("work.conversation.openTerminal")}
 						</Button>

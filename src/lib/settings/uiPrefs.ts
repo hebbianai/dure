@@ -4,6 +4,7 @@ import {
   type SessionsViewOptions,
 } from "@/lib/sessions/sessionsViewOptions";
 import type { AgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import type { AppUpdateReminder } from "@/lib/updates/appUpdateReminder";
 import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
@@ -64,6 +65,7 @@ export interface UiPrefs {
    *  first Stable version exists (#2865). Read through
    *  lib/ipc/appUpdateFeed.ts. */
   appUpdateBeta?: boolean;
+  appUpdateReminder?: AppUpdateReminder;
   /** The agents Update agents asked to end their background work and hasn't
    *  told yet that they restarted. Written by its run alone. */
   agentUpdateAsks?: AgentUpdateAsks;
@@ -184,6 +186,7 @@ export const UI_PREFS_KEYS = [
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "appUpdateBeta",
+  "appUpdateReminder",
   "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",

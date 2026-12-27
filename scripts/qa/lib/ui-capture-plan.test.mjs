@@ -19,6 +19,13 @@ describe("ui:capture arguments", () => {
     }
   });
 
+  it("shows the first screen before the backend answers, after it, and after a failed start", () => {
+    const views = uiCaptureViews(UI_CAPTURE_FIXTURES["work-backend-start"]);
+    for (const scene of ["starting", "up", "failed"]) {
+      for (const theme of ["light", "dark"]) expect(views).toContainEqual({ scene, theme });
+    }
+  });
+
   it("captures a fixture alone, or before and after a change", () => {
     expect(parseUiCaptureArguments(["app"])).toEqual({ fixture: "app", before: null });
     expect(parseUiCaptureArguments(["app", "--before"])).toEqual({
@@ -58,6 +65,17 @@ describe("ui:capture arguments", () => {
 });
 
 describe("ui:capture fixtures", () => {
+  it("shows the old Host update in the large window in both languages, widths and themes", () => {
+    for (const width of [1100, 720]) {
+      const fixture = UI_CAPTURE_FIXTURES[`agent-update-${width}`];
+      expect(fixture?.viewport.width).toBe(width);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["large-update-en", "large-update-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows command messages in both languages at the minimum and a wider window size", () => {
     for (const width of [900, 1200]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];

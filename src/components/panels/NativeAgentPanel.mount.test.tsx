@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	act,
 	cleanup,
@@ -29,6 +31,7 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import { agentSessionRehost } from "@/lib/workspace/window/agentSessionWindowRehost";
 import {
 	agentFixture,
 	managedBindingFixture,
@@ -420,6 +423,26 @@ function mountedAgent(index: number): Agent {
 }
 
 describe("NativeAgentPanel mount", () => {
+	it.each(["local", "ssh"])("leaves update publication to the window when showing a status card (%s)", async (host) => {
+		const agent = mountedAgent(host === "local" ? 0 : 1);
+		const props = panelProps(agent.id);
+		const command = {
+			action: "agent_rehost", panelId: props.api.id, replyWindowLabel: "win-large-view",
+		} as const;
+		const view = render(<NativeAgentPanel
+			agent={agent} backendManaged panelProps={props} statusCard
+			launchSelection={launchSelection()} switchCredential={vi.fn()} switchToStructuredChat={vi.fn()}
+		/>);
+		try {
+			const watch = () => agentSessionRehost.execute({ ...command, step: "watch" });
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
+			view.unmount();
+			await expect(watch()).resolves.toMatchObject({ presentation: null });
+		} finally {
+			await agentSessionRehost.execute({ ...command, step: "unwatch" });
+		}
+	});
+
 	it.each([
 		["right", 0],
 		["below", 0],
@@ -594,6 +617,43 @@ describe("NativeAgentPanel mount", () => {
 		expect(
 			screen.getByTestId("credential-switch").getAttribute("data-failure"),
 		).toBe("replacement failed");
+	});
+
+	it.each([true, false])("keeps terminal input live until exit with applying=%s", (applying) => {
+		const agent = mountedAgent(0);
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agent.id]: {
+					ownerKey: agentRuntimePresentationOwnerKey(agent),
+					routeAuthority: testDureBackendRouteAuthority("local", "gen-1"),
+					selectionRevision: 1,
+					launchSelection: { model: null, effort: null, permissionMode: "default" },
+					pendingNativeRehost: applying
+						? { state: "applying", operationId: "held" }
+						: { state: "unavailable" },
+				},
+			},
+		});
+		const props = {
+			agent,
+			backendManaged: true,
+			panelProps: panelProps(agent.id),
+			launchSelection: launchSelection(),
+			switchCredential: vi.fn(),
+			switchToStructuredChat: vi.fn(),
+		};
+		const view = render(<NativeAgentPanel {...props} />);
+		const terminal = screen.getByTestId("terminal-view");
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(false);
+		mocks.activity = "exited";
+		view.rerender(<NativeAgentPanel {...props} />);
+		expect(screen.getByTestId("terminal-view")).toBe(terminal);
+		expect(mocks.terminalInputDisabled[mocks.terminalInputDisabled.length - 1]).toBe(true);
+		expect(mocks.terminalAttachRecovery?.transitioning).toBe(applying);
+		// Ctrl+C must not swap the pane for a shell while a restart is held.
+		expect(mocks.terminalFallbackDisabled[mocks.terminalFallbackDisabled.length - 1]).toBe(applying);
+		view.unmount();
+		useStore.setState({ agentRuntimeLaunchPresentation: {} });
 	});
 
 	it("disables terminal input on exit and restores it with the live lifecycle", () => {

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentChatVirtualTimeline } from "@/components/agents/chat/AgentChatVirtualTimeline";
 import { ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
 import { CornerNotice } from "@/components/common/CornerNotice";
 import { BriefToasts } from "@/components/Toaster";
+import { t } from "@/lib/i18n";
 import { dismissToast, showErrorToast } from "@/lib/toast";
 
 describe("a notice and a composer on screen", () => {
@@ -45,6 +47,9 @@ describe("a notice and a composer on screen", () => {
 		// jsdom lays nothing out: the composer stands at the bottom of the
 		// window, and a notice as far above it as its margin says.
 		vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+			if (this.closest('[role="log"]') && this.querySelector(":scope > button")) {
+				return DOMRect.fromRect({ x: 589, y: 660, width: 32, height: 32 });
+			}
 			const composer = this.querySelector("form") || this.closest("form");
 			const lift = Number.parseFloat((this as HTMLElement).style?.marginBottom || "0");
 			return composer
@@ -104,6 +109,46 @@ describe("a notice and a composer on screen", () => {
 		expect(bottomOf(corner())).toBeLessThan(COMPOSER_TOP);
 		rerender(page(false));
 		expect(bottomOf(corner())).toBe(780);
+	});
+
+	it("keeps both kinds of notice above Jump to latest only while it shows", () => {
+		const page = () => (
+			<>
+				<AgentChatVirtualTimeline items={[]} />
+				{composer}
+				<CornerNotice><p>Corner</p></CornerNotice>
+				<BriefToasts className="absolute inset-x-0 bottom-4" />
+			</>
+		);
+		const { rerender } = render(page());
+		act(() => { toast = showErrorToast("Report"); });
+		const column = screen.getByRole("alert").parentElement;
+		const scroller = screen.getByRole("log").firstElementChild;
+		const measure = (height: number, content: number) => {
+			Object.defineProperties(scroller, {
+				offsetHeight: { configurable: true, value: height },
+				clientHeight: { configurable: true, value: height },
+				scrollHeight: { configurable: true, value: content },
+			});
+			rerender(page());
+		};
+		const jump = () => screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") });
+		const bottoms = () => [bottomOf(corner()), bottomOf(column)];
+		expect(jump()).toBeNull();
+		expect(bottoms()).toEqual([692, 692]);
+		measure(100, 200);
+		expect(jump()).toBeTruthy();
+		expect(bottoms()).toEqual([652, 652]);
+		for (const tell of [...resized]) tell();
+		expect(bottoms()).toEqual([652, 652]);
+		// A hidden timeline has no evidence that the reader reached the end.
+		measure(0, 0);
+		expect(jump()).toBeTruthy();
+		measure(100, 200);
+		expect(bottoms()).toEqual([652, 652]);
+		measure(100, 100);
+		expect(jump()).toBeNull();
+		expect(bottoms()).toEqual([692, 692]);
 	});
 
 	it("follows a composer whose tab was in the background when the notice came", () => {

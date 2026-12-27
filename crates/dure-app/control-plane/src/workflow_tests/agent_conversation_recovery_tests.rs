@@ -265,6 +265,23 @@ async fn exact_codex_recovery_rotates_one_dead_runtime_generation() {
     );
 }
 
+#[tokio::test]
+async fn a_chat_projection_needs_no_native_restart_journal() {
+    let (_root, state, binding, _) =
+        selected_codex_recovery_fixture(AgentExecutionProfileV1::ProviderDefault).await;
+    std::fs::write(
+        state.hmux_identity.discovery_root.join(".recovery"),
+        "broken",
+    )
+    .unwrap();
+    let mut inspect = recovery_request(&state, &binding);
+    inspect.operation = "agent_runtime.projection.inspect".into();
+    inspect.body = json!({ "schemaVersion": 1, "agentId": binding.agent_id });
+    let observed = dispatch(&state, &inspect).await.unwrap();
+    assert_eq!(observed["state"], "stable");
+    assert!(observed.get("pendingNativeRehost").is_none());
+}
+
 /// `dure runs resume` sends the binding the runtime projection reported as
 /// recover's exact fence, and requires the capability saying that recover
 /// relaunches a provider that ended.

@@ -8,14 +8,12 @@
 //! again for its size and time afterwards, so a file that changed while it
 //! was read is refused rather than half taken.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
-fn refused(why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
-}
+use crate::Entry;
+use crate::entry::{open_without_following, refused};
 
 fn unusable(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_string())
@@ -25,26 +23,22 @@ fn unusable(why: &str) -> io::Error {
 ///
 /// `NotFound` when nothing is there. `PermissionDenied` when `path` is a
 /// link (also one that leads nowhere), not a plain file, owned by another
-/// account, or writable by its group or by others. `InvalidData` when it is
+/// account, or writable by its group or by others (on Windows, open to them at all). `InvalidData` when it is
 /// larger than `maximum_bytes` or changed while it was read.
 pub fn read_owned_file(path: &Path, maximum_bytes: u64) -> io::Result<Vec<u8>> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|error| match error.raw_os_error() {
-            Some(libc::ELOOP | libc::EMLINK) => refused("the file is a link"),
-            _ => error,
-        })?;
-    let before = file.metadata()?;
+    let mut file = open_without_following(path, OpenOptions::new().read(true))?;
+    let entry = Entry::of(&file)?;
+    let before = entry.metadata();
     if !before.is_file() {
         return Err(refused("the path names no plain file"));
     }
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if before.uid() != unsafe { libc::geteuid() } {
+    if let Some(why) = entry.drive_way_out() {
+        return Err(refused(why));
+    }
+    if !entry.is_this_accounts() {
         return Err(refused("another account owns the file"));
     }
-    if before.mode() & 0o022 != 0 {
+    if open_to_others(&entry) {
         return Err(refused("another account may write the file"));
     }
     if before.len() > maximum_bytes {
@@ -54,21 +48,33 @@ pub fn read_owned_file(path: &Path, maximum_bytes: u64) -> io::Result<Vec<u8>> {
     (&mut file)
         .take(maximum_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
-    if !unchanged(&file, &before, bytes.len())? {
+    if !unchanged(&file, before, bytes.len())? {
         return Err(unusable("the file changed while it was read"));
     }
     Ok(bytes)
 }
 
-fn unchanged(file: &File, before: &std::fs::Metadata, read: usize) -> io::Result<bool> {
+#[cfg(unix)]
+fn open_to_others(entry: &Entry) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    entry.metadata().mode() & 0o022 != 0
+}
+
+/// On Windows a file others may open at all counts, also where they could only
+/// read it: nothing Dure reads this way is meant for them.
+#[cfg(windows)]
+fn open_to_others(entry: &Entry) -> bool {
+    !entry.kept_from_others()
+}
+
+fn unchanged(file: &File, before: &Metadata, read: usize) -> io::Result<bool> {
     let after = file.metadata()?;
     Ok(read as u64 == before.len()
         && after.len() == before.len()
-        && after.mtime() == before.mtime()
-        && after.mtime_nsec() == before.mtime_nsec())
+        && after.modified()? == before.modified()?)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

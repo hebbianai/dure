@@ -1,21 +1,5 @@
 {
   "hooks": {
-    "Interrupt": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/managed/hook.sh",
-            "args": [
-              "claude",
-              "--managed-direct",
-              "--terminal-events"
-            ],
-            "timeout": 3
-          }
-        ]
-      }
-    ],
     "Notification": [
       {
         "hooks": [
@@ -34,6 +18,7 @@
     ],
     "PermissionRequest": [
       {
+        "matcher": "AskUserQuestion",
         "hooks": [
           {
             "type": "command",
@@ -43,45 +28,12 @@
               "--managed-direct",
               "--terminal-events"
             ],
-            "timeout": 3
+            "timeout": 86400
           }
         ]
-      }
-    ],
-    "PostCompact": [
+      },
       {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/managed/hook.sh",
-            "args": [
-              "claude",
-              "--managed-direct",
-              "--terminal-events"
-            ],
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/managed/hook.sh",
-            "args": [
-              "claude",
-              "--managed-direct",
-              "--terminal-events"
-            ],
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
+        "matcher": "^(?!AskUserQuestion$)",
         "hooks": [
           {
             "type": "command",
@@ -97,22 +49,6 @@
       }
     ],
     "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/managed/hook.sh",
-            "args": [
-              "claude",
-              "--managed-direct",
-              "--terminal-events"
-            ],
-            "timeout": 3
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
       {
         "hooks": [
           {

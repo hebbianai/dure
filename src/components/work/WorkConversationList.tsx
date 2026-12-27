@@ -14,7 +14,12 @@ import { WorkFinishedBand } from "@/components/work/WorkFinishedBand";
 import { WorkListBand } from "@/components/work/WorkListBand";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkMessageMatches } from "@/components/work/WorkMessageMatches";
 import { WorkStarts } from "@/components/work/WorkStarts";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { useBackendStarting, useBackendStartTold } from "@/lib/platform/previousBackend";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { backendWaitWords } from "@/lib/work/conversationWait";
 import { currentLang, subscribeLang, t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -40,6 +45,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
+	const leaveMatch = useWorkConversationStore((state) => state.leaveMatch);
 	const toggleBandFolded = useWorkListViewStore(
 		(state) => state.toggleBandFolded,
 	);
@@ -79,9 +85,10 @@ export function WorkConversationList({ className }: { className?: string }) {
 		(row: WorkRow) => {
 			useWorkNewStore.getState().close();
 			clearWorkReminder(row);
+			leaveMatch();
 			select(row.key);
 		},
-		[select],
+		[leaveMatch, select],
 	);
 
 	const isFilteredEmpty =
@@ -89,10 +96,17 @@ export function WorkConversationList({ className }: { className?: string }) {
 		hasActiveWorkListFilter(view) &&
 		projected.visibleCount === 0 &&
 		projected.totalBeforeFilter > 0;
+	// Known to be empty only once this computer's backend was read (#4418).
+	const startTold = useBackendStartTold(LOCAL_BACKEND_PROFILE);
+	const backendStarting = useBackendStarting(LOCAL_BACKEND_PROFILE);
+	const here = startTold
+		? list.direct.sources.find(({ profile }) => profile === LOCAL_BACKEND_PROFILE)?.state
+		: undefined;
+	const unread = startTold && here !== "ready" && here !== "old";
+	const failedHere = unread && !backendStarting && (here === "unreachable" || here === "busy") && here;
 	const hasHidden = !found && projected.hidden.length > 0;
-	const isTrulyEmpty = found
-		? found.length === 0
-		: projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
+	const isTrulyEmpty =
+		!found && projected.visibleCount === 0 && !hasHidden && !isFilteredEmpty;
 
 	// A row dropped on a group: into a section, or out of one on its own
 	// project's group. Connection/Pinned/Recents groups ignore drops.
@@ -201,10 +215,27 @@ export function WorkConversationList({ className }: { className?: string }) {
 					</Button>
 				</div>
 			) : isTrulyEmpty ? (
-				starts.length === 0 || found ? (
-					<p className="px-3 py-2 text-meta text-muted-foreground">
-						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-					</p>
+				starts.length === 0 ? (
+					<div className="flex flex-col items-start gap-2 px-3 py-2 text-meta text-muted-foreground">
+						<p className="m-0">
+							{!unread
+								? t("work.list.empty")
+								: failedHere
+									? backendWaitWords(failedHere)
+									: t("work.conversation.reading")}
+						</p>
+						{failedHere && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="xs"
+								className="-ml-1.5 h-6 px-2 text-meta"
+								onClick={() => directConversations().again(LOCAL_BACKEND_PROFILE)}
+							>
+								{t("common.retry")}
+							</Button>
+						)}
+					</div>
 				) : null
 			) : (
 				<SidebarScrollArea
@@ -213,9 +244,21 @@ export function WorkConversationList({ className }: { className?: string }) {
 					viewportClassName="pt-1.5 pb-3"
 				>
 					{found ? (
-						<ul className="flex flex-col gap-px px-1.5">
-							{found.map((row) => renderRow(row))}
-						</ul>
+						<>
+							{found.length > 0 && (
+								<ul className="flex flex-col gap-px px-1.5">
+									{found.map((row) => renderRow(row))}
+								</ul>
+							)}
+							<WorkMessageMatches
+								every={list.every}
+								nameOf={nameOf}
+								projectOf={projectOf}
+								selected={newOpen ? undefined : list.selected?.key}
+								noAgents={found.length === 0}
+								onSelectRow={handleSelectRow}
+							/>
+						</>
 					) : (
 						<>
 							{projected.urgent.length > 0 && (

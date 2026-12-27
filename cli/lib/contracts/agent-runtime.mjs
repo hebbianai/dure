@@ -148,6 +148,18 @@ export function parseAgentRuntimeWaitingEnvelope(value) {
   return atRest ? { atRest, reasonCode: value.reasonCode } : undefined;
 }
 
+// A newer restart state cannot invalidate the session or block its actions.
+export function parsePendingNativeRehost(value) {
+  if (value === undefined) return undefined;
+  return value?.state === "applying" && isDureDomainIdV1(value.operationId)
+    ? {
+        state: "applying",
+        operationId: value.operationId,
+        ...(Number.isSafeInteger(value.startedAtMs) && value.startedAtMs > 0 && { startedAtMs: value.startedAtMs }),
+      }
+    : { state: "unavailable" };
+}
+
 export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
   if (!record(value) || value.schemaVersion !== 1) return undefined;
   const context = value.projectionContext;
@@ -156,11 +168,13 @@ export function parseAgentRuntimeInspectionEnvelope(value, agentId) {
     if (!validProjectionContext(context, agentId)) return undefined;
   }
   if (value.state === "stable") {
+    const pending = parsePendingNativeRehost(value.pendingNativeRehost);
+    if (pending?.state === "applying" && !agentRuntimeTerminalSession(value)) return undefined;
     return hasRequiredRuntimeFields(value, [
       "state", "schemaVersion", "receipt", "projectionContext",
     ]) && receiptEnvelope(value.receipt, agentId) &&
       context.agent.providerId === value.receipt.providerId
-      ? value
+      ? (pending ? { ...value, pendingNativeRehost: pending } : value)
       : undefined;
   }
   if (value.agentId !== agentId) return undefined;

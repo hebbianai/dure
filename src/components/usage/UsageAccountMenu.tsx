@@ -10,16 +10,16 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Titled } from "@/components/ui/tooltip";
-import {
-	AccountMenuLabel,
-	type AccountMenuLimit,
-	accountMenuLimitDescription,
-} from "@/components/usage/AccountMenuLabel";
+import { AccountMenuLabel } from "@/components/usage/AccountMenuLabel";
 import { signInTitle } from "@/lib/agents/chat/chatSignIn";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { providerSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import {
+	type AccountMenuLimit,
+	accountMenuLimitDescription,
+} from "@/lib/usage/accountMenuLimit";
 import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";

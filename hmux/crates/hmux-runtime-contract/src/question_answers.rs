@@ -1,8 +1,8 @@
 //! A person's answers to an agent's question, from the surface that sends
 //! them to the hook that waits for them (#2359).
 use crate::{
-    RuntimeContractError, TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY, read_json_frame,
-    validate_identifier, writable_surface_permits, write_json_frame,
+    ClaudeHookObservation, RuntimeContractError, TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
+    read_json_frame, validate_identifier, writable_surface_permits, write_json_frame,
 };
 use hmux_session_protocol::{AgentQuestionWaitOutcome, SessionFence};
 use serde::{Deserialize, Serialize};
@@ -39,8 +39,10 @@ impl AttentionResponseInput {
 /// that hook reported with `MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND`.
 /// It reads one [`ManagedQuestionWaitRequest`] and writes one
 /// [`ManagedQuestionWaitResponse`] once the Host has the answers or there
-/// will be none. It ends without a word when the process that started it is
-/// gone.
+/// will be none. A request with a Claude hook event is the hook itself, which
+/// goes on as this broker: it writes what that hook prints for Claude, and
+/// nothing when there are no answers. It ends without a word when the process
+/// that started it is gone.
 pub const MANAGED_QUESTION_WAIT_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-question-wait";
 const MANAGED_QUESTION_WAIT_SCHEMA: &str = "hmux-managed-question-wait-v1";
 
@@ -53,6 +55,9 @@ pub struct ManagedQuestionWaitRequest {
     expected_fence: SessionFence,
     #[serde(with = "hmux_session_protocol::json_u64")]
     source_sequence: u64,
+    /// The Claude hook event of that report, as Claude gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<serde_json::Value>,
 }
 
 impl ManagedQuestionWaitRequest {
@@ -64,9 +69,27 @@ impl ManagedQuestionWaitRequest {
             schema: MANAGED_QUESTION_WAIT_SCHEMA.into(),
             expected_fence,
             source_sequence,
+            event: None,
         };
         request.validate()?;
         Ok(request)
+    }
+
+    /// The wait of the Claude hook that reported `hook`.
+    pub fn claude_hook(
+        expected_fence: SessionFence,
+        hook: ClaudeHookObservation,
+    ) -> Result<Self, RuntimeContractError> {
+        let request = Self::new(expected_fence, hook.source_sequence)?;
+        Ok(Self {
+            event: Some(hook.event),
+            ..request
+        })
+    }
+
+    #[must_use]
+    pub fn event(&self) -> Option<&serde_json::Value> {
+        self.event.as_ref()
     }
 
     #[must_use]
@@ -200,6 +223,31 @@ mod tests {
         let mut frame = Vec::new();
         write_json_frame(&mut frame, &newer).unwrap();
         assert!(read_managed_question_wait_request(&mut frame.as_slice()).is_err());
+    }
+
+    /// The script hook writes this shape itself, from the report it sent.
+    #[test]
+    fn a_claude_hooks_wait_carries_the_event_it_reported() {
+        let hook = ClaudeHookObservation {
+            event: serde_json::json!({ "tool_name": "AskUserQuestion" }),
+            source_sequence: 7,
+        };
+        let request = ManagedQuestionWaitRequest::claude_hook(fence(), hook.clone()).unwrap();
+        let mut shape = serde_json::json!({
+            "schema": "hmux-managed-question-wait-v1",
+            "expectedFence": fence(),
+        });
+        let reported = serde_json::to_value(&hook).unwrap();
+        shape
+            .as_object_mut()
+            .unwrap()
+            .extend(reported.as_object().unwrap().clone());
+        assert_eq!(serde_json::to_value(&request).unwrap(), shape);
+        let mut frame = Vec::new();
+        write_json_frame(&mut frame, &shape).unwrap();
+        let read = read_managed_question_wait_request(&mut frame.as_slice()).unwrap();
+        assert_eq!(read.event(), Some(&hook.event));
+        assert_eq!(read, request);
     }
 
     #[test]

@@ -63,6 +63,7 @@ export const usage: Record<string, string> = {
 	"usage.collector.installFailed": "수집기 설치 실패",
 	"usage.collector.installedNotice": "수집기 설치됨 — 다음 Claude 응답부터 %가 수집됩니다",
 	"usage.collector.missingPct": "한도 %는 로컬 로그에 없습니다. 수집기를 설치하면 실측 %가 표시됩니다.",
+	"usage.limit.fullUntil": "한도 소진, {time}까지",
 	"usage.limit.fiveHour": "5시간 한도",
 	"usage.limit.another": "다른 한도",
 	"usage.limit.tipModelFiveHourPct": "{model} 5h — 한도 {pct}%",

@@ -4,7 +4,8 @@
 This script is published owner-only by Dure. It intentionally holds no Host
 token. Claude and Codex report through the exact-fenced Hmux runtime path
 embedded at publication, so app/backend restarts cannot drop turn boundaries.
-Failures are silent and never block the provider.
+Failures are silent and never block the provider. Only the hook of a question
+Claude asks stays, to hand Claude the person's answers.
 """
 
 import time
@@ -30,7 +31,6 @@ import sys
 import threading
 
 
-SHORT_SUMMARY = "__DURE_CLAUDE_COMPACT_INSTRUCTION__"
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
@@ -39,6 +39,8 @@ HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
 # provider-owned rules. It is the runtime embedded in this script, published
 # together with it.
 HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION = 4
+HMUX_QUESTION_WAIT_SUBCOMMAND = "internal-hmux-managed-question-wait"
+HMUX_QUESTION_WAIT_SCHEMA = "hmux-managed-question-wait-v1"
 AGENT_STATE_REPORT_MAX_WORKING_TTL_MS = 86_400_000
 MAX_RESPONSE_BYTES = 16 * 1024
 MAX_BODY_BYTES = 64 * 1024
@@ -520,108 +522,45 @@ def announced_conversation(native, fence, root):
     return announcement if announcement.names(conversation_id) else None
 
 
-def needs_shorter_summary(native):
-    """Use only complete recent JSONL records. A damaged tail fails closed."""
-    session = native.get("session_id")
-    path = native.get("transcript_path")
-    if (
-        "agent_id" in native
-        or native.get("trigger") not in ("manual", "auto")
-        or native.get("custom_instructions", False) not in (None, "")
-        or not isinstance(session, str) or not session
-        or not isinstance(path, str) or not os.path.isabs(path)
-        or not os.path.isfile(path)
-    ):
-        return False
-    with open(path, "rb") as record:
-        end = record.seek(0, os.SEEK_END)
-        floor = max(0, end - 4 * 1024 * 1024)
-        fragments = []
-        while end > floor:
-            start = max(floor, end - 64 * 1024)
-            record.seek(start)
-            chunk = record.read(end - start)
-            if len(chunk) != end - start:
-                return False
-            lines = chunk.split(b"\n")
-            end = start
-            if len(lines) == 1 and start:
-                fragments.append(chunk)
-                continue
-            if fragments:
-                fragments.append(lines.pop())
-                lines.append(b"".join(reversed(fragments)))
-                fragments.clear()
-            if start:
-                fragments.append(lines.pop(0))
-            for line in reversed(lines):
-                if not line.strip():
-                    continue
-                row = json.loads(line.decode("utf-8"))
-                if row.get("isCompactSummary", False) is False:
-                    continue
-                if (
-                    row["isCompactSummary"] is not True
-                    or row["type"] != "user"
-                    or row.get("sessionId", session) != session
-                ):
-                    return False
-                content = row["message"]["content"]
-                if isinstance(content, str):
-                    return len(content) > 100_000
-                if isinstance(content, list) and all(
-                    block["type"] == "text" and isinstance(block["text"], str)
-                    for block in content
-                ):
-                    return sum(len(block["text"]) for block in content) > 100_000
-                return False
-    return False
-
-
-def pre_compact_guidance(native):
-    # Do not let a stalled filesystem hold up Claude or write from a late worker.
-    result = []
-
-    def scan():
-        try:
-            result.append(needs_shorter_summary(native))
-        except Exception:
-            pass
-
-    worker = threading.Thread(target=scan, daemon=True)
-    deadline = time.monotonic() + 0.125
-    worker.start()
-    worker.join(timeout=0.125)
-    if (
-        time.monotonic() < deadline
-        and not worker.is_alive()
-        and result == [True]
-        and not SHORT_SUMMARY.startswith("__DURE_")
-    ):
-        os.write(1, (SHORT_SUMMARY + "\n").encode("utf-8"))
-
-
 def report_claude(native, fence, deadline, root=None):
     """Deliver one Claude hook event for the broker to decide. The broker
     sends an announcement on only with a report that names its conversation,
     and says so; the hook keeps it until then."""
     announcement = announced_conversation(native, fence, root)
-    payload = fitting(
-        claude_hook_requests(
-            native, fence, None if announcement is None else announcement.process
-        )
-    )
+    process = None if announcement is None else announcement.process
+    payload = fitting(claude_hook_requests(native, fence, process))
     if payload is None:
-        if native.get("hook_event_name") != "PreCompact":
-            report_dropped("the Claude hook event")
+        report_dropped("the Claude hook event")
         return
     response = deliver_to_hmux(payload, deadline)
-    if native.get("hook_event_name") == "PreCompact" and (response or {}).get("state") == "completed":
-        pre_compact_guidance(native)
     if announcement is not None and (response or {}).get(
         "reportedConversationId"
     ) == native.get("session_id"):
         announcement.forget()
+    if (
+        native.get("hook_event_name") == "PermissionRequest"
+        and native.get("tool_name") == "AskUserQuestion"
+        and (response or {}).get("state") == "completed"
+        and response.get("payload") != "dropped_exited"
+    ):
+        wait_for_answers(json.loads(payload.decode("utf-8")))
+
+
+def wait_for_answers(report):
+    """Go on as the broker that waits for the person's answers to the question
+    this report raised. It prints them for Claude, or nothing."""
+    command = [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_QUESTION_WAIT_SUBCOMMAND]
+    request = {"expectedFence": report["expectedFence"], **report["claudeHook"]}
+    body = encoded({"schema": HMUX_QUESTION_WAIT_SCHEMA, **request})
+    frame = len(body).to_bytes(4, "big") + body
+    if os.name == "nt":
+        # Windows can not replace a process: this one stays beside the broker.
+        return subprocess.run(command, input=frame, check=False)
+    reader, writer = os.pipe()
+    os.set_blocking(writer, False)
+    if os.write(writer, frame) == len(frame):
+        os.dup2(reader, 0)
+        os.execv(command[0], command)
 
 
 def report_codex(native, fence, deadline):
@@ -669,29 +608,25 @@ def report_dropped(what):
 
 def broker_refusal(response):
     """The exact Host refusal code in a broker response, or None."""
-    if not isinstance(response, dict) or response.get("state") != "refused":
+    if (response or {}).get("state") != "refused":
         return None
     failure = response.get("payload")
-    if not isinstance(failure, dict):
-        return None
-    code = failure.get("code")
+    code = failure.get("code") if isinstance(failure, dict) else None
     return code if isinstance(code, str) else None
 
 
 def deliver_to_hmux(payload, deadline):
     """Deliver one encoded request that `fitting` bounded, and return the
     broker's response, or None when it gave none."""
-    runtime = HMUX_RUNTIME_EXECUTABLE
-    if not os.path.isabs(runtime):
+    if not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
         return None
     try:
-        frame = len(payload).to_bytes(4, "big") + payload
         timeout = bounded_timeout(deadline, CLAUDE_SESSION_START_TIMEOUT_SECONDS)
         if timeout is None:
             return None
         completed = subprocess.run(
-            [runtime, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
-            input=frame,
+            [HMUX_RUNTIME_EXECUTABLE, "--no-autostart", HMUX_AGENT_STATE_REPORT_SUBCOMMAND],
+            input=len(payload).to_bytes(4, "big") + payload,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
@@ -753,8 +688,6 @@ def slim_event(native, tool_input):
     for field in (
         "hook_event_name",
         "session_id",
-        "source",
-        "trigger",
         "prompt_id",
         "notification_type",
         "error",
@@ -932,10 +865,6 @@ def main():
         and native.get("source") != "compact"
     ):
         deadline = HOOK_STARTED_AT + CLAUDE_SESSION_START_TIMEOUT_SECONDS
-    if native.get("hook_event_name") == "PreCompact":
-        # A cold Python import can spend the entire reporting budget before
-        # the event arrives. Bound the broker wait from receipt of the event.
-        deadline = min(deadline, time.monotonic() + 0.25)
     guidance = primary_checkout_guidance(native, deadline)
     if guidance is not None:
         sys.stdout.write(guidance + "\n")

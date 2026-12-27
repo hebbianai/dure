@@ -5,6 +5,8 @@
 // A healthy subscription costs no timers or reads here: the backend pushes
 // changes. Only a failed or refused subscription is retried, with backoff.
 
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -113,10 +115,23 @@ function watchProfile<Event extends { kind: string }>(
 			if (isCurrent()) fail();
 		}
 	};
+	// A feed that waits for its next try because this computer's backend was
+	// still starting opens as soon as that is up (#4418).
+	const stopUps =
+		profileId === LOCAL_BACKEND_PROFILE
+			? onLocalBackendUp(() => {
+					if (retryTimer === undefined) return;
+					clearTimeout(retryTimer);
+					retryTimer = undefined;
+					failures = 0;
+					void open();
+				})
+			: undefined;
 	void open();
 	return () => {
 		if (stopped) return;
 		stopped = true;
+		stopUps?.();
 		if (retryTimer !== undefined) clearTimeout(retryTimer);
 		retryTimer = undefined;
 		release();

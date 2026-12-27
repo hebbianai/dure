@@ -1,3 +1,5 @@
+import { fullAccountWindow } from "../../../cli/lib/contracts/account-switch-limit.mjs";
+import type { AccountLimit } from "../../../cli/lib/contracts/launch-account.mjs";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
@@ -42,6 +44,7 @@ const EMPTY_USAGE: ProviderUsage = {
  * them; `unchecked` says the account's usage is not read until it is next
  * used. */
 export interface AccountUsageMeter extends CodexMeter {
+	full?: AccountLimit;
 	separate: readonly NamedLimitMeter[];
 	resetWindows: readonly ResetWindow[];
 	unchecked: UncheckedUsage | null;
@@ -74,9 +77,10 @@ export function claudeAccountMeter(
 	report: UsageRecentReport,
 	credentialId: string | undefined | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	const usage = accountLoginUsage(report.claudeLogins, credentialId);
-	const meter = registeredLoginMeter(usage, nowSec);
+	const meter = registeredLoginMeter(usage, nowSec, model);
 	if (!usage || !meter) return null;
 	return {
 		...meter,
@@ -93,15 +97,27 @@ export function codexAccountMeter(
 	report: UsageRecentReport,
 	credentialId: string | undefined | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	const logged = codexAccountUsage(report.codexAccounts, credentialId)?.usage;
 	const login = accountLoginUsage(report.codexLogins, credentialId);
 	if (!logged && !login) return null;
 	const usage = withCodexCheck(logged ?? EMPTY_USAGE, login, nowSec);
-	return accountMeter(
+	const meter = accountMeter(
 		codexMeter(usage, nowSec),
 		codexModelMeters(usage, nowSec),
 	);
+	return withSwitchLimit(meter, login, model, nowSec);
+}
+
+function withSwitchLimit(
+	meter: AccountUsageMeter,
+	usage: RegisteredLoginUsage | null,
+	model: string | null | undefined,
+	nowSec: number,
+): AccountUsageMeter {
+	const full = model === undefined ? null : fullAccountWindow(usage, model, nowSec * 1000);
+	return full ? { ...meter, full } : meter;
 }
 
 const RESET_WINDOW: Record<
@@ -251,6 +267,7 @@ export function loginResetWindows(usage: RegisteredLoginUsage): ResetWindow[] {
 export function registeredLoginMeter(
 	usage: RegisteredLoginUsage | null,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	if (!usage) return null;
 	const meter = accountMeter(
@@ -279,7 +296,7 @@ export function registeredLoginMeter(
 				nowSec,
 			),
 		);
-	return { ...meter, separate: [...meter.separate, ...quotas] };
+	return withSwitchLimit({ ...meter, separate: [...meter.separate, ...quotas] }, usage, model, nowSec);
 }
 
 /** What sums up an account with no limit over every model, such as
@@ -299,19 +316,21 @@ type ProviderAccountMeterResolver = (
 	credentialId: string | undefined,
 	dir: string | undefined,
 	nowSec: number,
+	model?: string | null,
 ) => AccountUsageMeter | null;
 
 const ACCOUNT_METER_RESOLVERS: Partial<
 	Record<Provider, ProviderAccountMeterResolver>
 > = {
-	claude: (report, credentialId, _dir, nowSec) =>
-		claudeAccountMeter(report, credentialId, nowSec),
-	codex: (report, credentialId, _dir, nowSec) =>
-		codexAccountMeter(report, credentialId, nowSec),
-	antigravity: (report, credentialId, _dir, nowSec) =>
+	claude: (report, credentialId, _dir, nowSec, model) =>
+		claudeAccountMeter(report, credentialId, nowSec, model),
+	codex: (report, credentialId, _dir, nowSec, model) =>
+		codexAccountMeter(report, credentialId, nowSec, model),
+	antigravity: (report, credentialId, _dir, nowSec, model) =>
 		registeredLoginMeter(
 			accountLoginUsage(report.antigravityLogins, credentialId),
 			nowSec,
+			model,
 		),
 };
 
@@ -327,9 +346,10 @@ export function providerAccountMeter(
 	credentialId: string | undefined,
 	dir: string | undefined,
 	nowSec: number,
+	model?: string | null,
 ): AccountUsageMeter | null {
 	return (
-		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec) ??
+		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec, model) ??
 		null
 	);
 }

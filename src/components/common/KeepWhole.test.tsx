@@ -19,6 +19,13 @@ describe("KeepWhole", () => {
 		expect(whole(container)).toEqual(["Build box 2", "Build box 2"]);
 	});
 
+	it("keeps each unit on one line with room to wrap between units", () => {
+		const text = "Resets in 3 days 4 hr";
+		const { container } = render(<KeepWhole text={text} name={["3 days", "4 hr"]} />);
+		expect(container.textContent).toBe(text);
+		expect(whole(container)).toEqual(["3 days", "4 hr"]);
+	});
+
 	it("leaves text that doesn't name it, or names nothing, as it is", () => {
 		for (const name of [undefined, "", "gpu"]) {
 			const { container } = render(<KeepWhole text="Nothing there" name={name} />);

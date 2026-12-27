@@ -44,17 +44,18 @@ export function nativeAgentPendingRequest(
 
 /** The question as the card renders it: each question, its header and its
  * options, in the payload every question card reads (`parsePendingQuestions`).
- * One the card answers offers its options alone: the answer in the person's
- * own words is given in the terminal. */
+ * One the card answers with a key (`byKey`) offers its options alone: the
+ * answer in the person's own words is given in the terminal. */
 export function nativeAgentQuestionCardRequest(
 	question: PendingQuestion,
 	place: NativeAgentRequestPlace,
+	byKey = answerableQuestion(question.request) !== undefined,
 ): AgentPendingRequestV1 {
-	const answersHere = answerableQuestion(question.request) !== undefined;
 	const questions = question.request.questions.map(
-		({ otherAnswer, ...asked }) => ({
+		({ otherAnswer, exactQuestion: _, options, ...asked }) => ({
 			...asked,
-			...(otherAnswer && !answersHere ? { allowOther: true } : {}),
+			options: options.map(({ exactLabel: _, ...option }) => option),
+			...(otherAnswer && !byKey ? { allowOther: true } : {}),
 		}),
 	);
 	return nativeAgentPendingRequest(place, question.attentionId, "question", {
@@ -96,6 +97,20 @@ const ANSWER_ERROR_COPY: Record<string, string> = {
 	backend_request_deadline_exceeded:
 		"agents.nativeChat.answer.error.unconfirmed",
 };
+
+/** Whether answers to an ask were refused because someone answered it before:
+ * a key in the terminal, another window or a phone. Nothing failed then. The
+ * Host also says "changed" after any key in the terminal, such as an arrow, so
+ * that alone is no answer while the question is still `open`. */
+export function nativeAgentQuestionAnsweredFirst(
+	{ code }: NativeAgentInputFailure,
+	open: boolean,
+): boolean {
+	return (
+		code === "agent_runtime_native_already_answered" ||
+		(code === "agent_runtime_native_answer_changed" && !open)
+	);
+}
 
 /** Why an answer did not land, as one sentence; the card then offers the
  * terminal. The token and when it failed stay as the diagnostic detail. */

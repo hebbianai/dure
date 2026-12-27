@@ -19,7 +19,7 @@ import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest,
   runPresentationRequest } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
-import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY, runtimeStateLabel } from "../cli/lib/run-agent-selection.mjs";
 import { lookUntilIdle, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
@@ -323,6 +323,22 @@ describe("durable Run commands", () => {
     const lines = formatRunsCommand(shown, now).split("\n");
     expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
     expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
+  });
+  it.each([
+    ["closed", 2, 3, "closed 2h ago, reopened 3h ago"],
+    ["reopened", 3, 2, "reopened 2h ago, closed 3h ago"],
+  ])("shows a %s pull request and preserves the host times in --json", async (state, closed, reopened, times) => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    const pr = { number: 12, url: "https://github.com/example/app/pull/12", state,
+      openedAtMs: now - 5 * 3_600_000, closedAtMs: now - closed * 3_600_000, reopenedAtMs: now - reopened * 3_600_000 };
+    f.page.runs[0] = { ...f.entry, pullRequests: [pr] };
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    expect.soft(formatRunsCommand(list, now)).toContain(`\t#12 ${state}`);
+    expect(formatRunsCommand(show, now)).toContain(`Pull request #12: ${times}, opened 5h ago (${pr.url})`);
   });
   it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
     const f = fixture();
@@ -2625,8 +2641,9 @@ describe("Run account switching", () => {
    * Agent is `busy` with a reason, an Apply that carries `atRest` is answered
    * that it waits, and the runtime shows the change until `rests()` makes it.
    * One request replaces the change it names, and one for what the Agent runs
-   * on removes it. `asks` are the requests that carried `atRest`. */
-  function keepsForRest(f, busy = "agent_working") {
+   * on removes it. `asks` are the requests that carried `atRest`, and
+   * `backgroundWork` is what the answer names as held by its provider. */
+  function keepsForRest(f, busy = "agent_working", backgroundWork) {
     // `busy: null` is an Agent at rest.
     const request = f.requestBackend.getMockImplementation();
     const kept = { busy, asks: [], change: undefined, target: undefined, changes: 0 };
@@ -2652,7 +2669,8 @@ describe("Run account switching", () => {
       kept.change = { changeId: `change-${++kept.changes}`, askedRevision: r.body.expectedSourceRevision,
         choice: { account: { id: target.reference_id ?? null }, ...(launch ? { model: { id: launch.model ?? null } } : {}) },
         askedAtMs: 0, deadlineMs: atRest.withinMs };
-      return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy } };
+      return { result: { schemaVersion: 1, atRest: kept.change, reasonCode: kept.busy,
+        ...(backgroundWork ? { backgroundWork } : {}) } };
     });
     // The Agent rests, and its backend makes the switch.
     kept.rests = () => {
@@ -2692,6 +2710,24 @@ describe("Run account switching", () => {
     expect(said).toContain("Ctrl-C stops waiting and takes it back.");
     expect(said).not.toContain("run the same command again");
     expect(formatRunsCommand(report)).toContain("Waited 17s while the session was busy.");
+  });
+
+  it.each([
+    ["names the background work it waits for", { items: [{ id: "shell-1", kind: "shell", label: "Run the release checks",
+      startedUnixMs: 5 }], counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 }, truncated: false }, true],
+    ["leaves out background work it can't read", { items: "shell-1" }, false],
+  ])("--when-idle %s (#2961)", async (_label, backgroundWork, named) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", backgroundWork);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const pause = async (ms) => { await clock.sleep(ms); kept.rests(); };
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    const said = errorOutput.mock.calls[0][0];
+    expect(said).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
+    expect(said.includes("Still running in the session (1 shell):\n  shell shell-1: Run the release checks")).toBe(named);
   });
 
   it("--when-idle waits the same way for a Chat session (#3902)", async () => {
@@ -6282,4 +6318,42 @@ describe("dure runs show prints the agent's manager", () => {
       expect(formatRunsCommand(report)).toContain("Manager: not read now (agent_manager_response_invalid)");
     }
   });
+});
+
+it.each(["applying", "unavailable", "future"])("keeps %s out of candidate, send and wait labels", async (state) => {
+  const f = fixture();
+  f.runtime.pendingNativeRehost = { state, operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  expect(report.ok).toBe(true);
+  expect(runtimeStateLabel(report.runtime)).toBe("stable");
+  if (state === "future") expect(report.runtime.pendingNativeRehost).toEqual({ state: "unavailable" });
+});
+
+it("keeps a Chat selection readable even with a future restart state", async () => {
+  const f = fixture();
+  const binding = succeededStructuredReceipt().completed.find((step) => step.stage === "structured_launch").evidence.binding;
+  f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding };
+  f.runtime.pendingNativeRehost = { state: "future" };
+  const report = await collectRunsCommand(f);
+  expect(report.ok).toBe(true);
+  expect(report.runtime.pendingNativeRehost).toEqual({ state: "unavailable" });
+  expect(report.continuation).toBeUndefined();
+});
+
+it("finishes on the execution host and only prints Finish for an applying restart", async () => {
+  const f = fixture();
+  f.backend.profile = { id: "remote-build", transport: { kind: "ssh" } };
+  f.runtime.pendingNativeRehost = { state: "applying", operationId: "held-1" };
+  const report = await collectRunsCommand(f);
+  const source = f.runtime.receipt.authority.authority;
+  const line = formatRunsCommand(report).split("\n").find((one) => one.startsWith("Finish"));
+  expect(line).toBe(`Finish on the execution host: dure hmux rehost finish ${f.entry.agentId} ` +
+    `--from-session ${source.binding.sessionId} --workspace ${source.runtimeWorkspaceId} ` +
+    "--operation-id held-1 --confirm-restart --json");
+  expect(report.continuation.onExecutionHost).toBe(true);
+  const unavailable = formatRunsCommand({ ...report,
+    runtime: { ...report.runtime, pendingNativeRehost: { state: "unavailable" } } });
+  expect(unavailable).toContain("Restart status unavailable");
+  expect(unavailable).not.toContain("Finish");
+  expect(unavailable).toContain("Recover:");
 });

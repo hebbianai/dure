@@ -1,5 +1,6 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import { normalizeAppUpdateReminder } from "@/lib/updates/appUpdateReminder";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
@@ -276,6 +277,9 @@ function normalizeCanonicalPersistedState(
   else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   if (typeof uiPrefs.appUpdateBeta !== "boolean") delete uiPrefs.appUpdateBeta;
+  const reminder = normalizeAppUpdateReminder(uiPrefs.appUpdateReminder);
+  if (reminder) uiPrefs.appUpdateReminder = reminder;
+  else delete uiPrefs.appUpdateReminder;
   const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
   else delete uiPrefs.agentUpdateAsks;

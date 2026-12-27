@@ -1,9 +1,8 @@
 use super::*;
 use dure_provider_profile::login_usage::{
-    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
-    CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
-    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
-    UsageSourceV1, UsageWindowV1,
+    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK, CODEX_USAGE_CHECK,
+    GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1, OtherUsageWindowV1, ResetUsageWindowV1,
+    ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1, UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -31,6 +30,60 @@ fn window(used_percent: f64, resets_at_s: Option<i64>, captured_at_s: i64) -> Us
         used_percent,
         resets_at_ms: resets_at_s.map(|at| at * 1000),
         captured_at_ms: captured_at_s * 1000,
+    }
+}
+
+#[test]
+fn account_switch_windows_match_launch_limits() {
+    let cases: Vec<Value> =
+        serde_json::from_str(include_str!("../../testdata/account-switch-limit.json")).unwrap();
+    for row in cases {
+        let home = tempfile::tempdir().unwrap();
+        let provider = row["provider"].as_str().unwrap();
+        let cache = if provider == "codex" {
+            CODEX_USAGE_CHECK
+        } else {
+            CLAUDE_USAGE_CHECK
+        };
+        let reset = NOW_S + 3600;
+        let weekly_reset = reset + row["weeklyDelaySeconds"].as_i64().unwrap_or_default();
+        let captured = NOW_S - row["ageSeconds"].as_i64().unwrap_or_default();
+        write(
+            &home.path().join(cache),
+            &json!({"schemaVersion": 1, "snapshots": [{
+                "credentialId": "work", "capturedAt": captured, "attemptedAt": captured,
+                "rateLimits": [{"limitId": "codex", "usedPercent": row["fiveHour"],
+                    "resetsAt": reset - 1, "usedPercentWeekly": row["weekly"],
+                    "weeklyResetsAt": weekly_reset, "credits": {"balance": row["balance"].to_string()}}],
+                "windows": [
+                    {"kind": "weekly", "usedPercent": row["weekly"], "resetsAt": weekly_reset},
+                    {"kind": "modelWeekly", "model": "Opus", "usedPercent": row["opus"], "resetsAt": reset}
+                ]
+            }]}),
+        );
+        let login = observe(
+            provider,
+            &ProviderLoginLocationV1 {
+                application_home: home.path(),
+                platform_home: home.path(),
+                profile_directory: None,
+                reference_ids: &["work".into()],
+            },
+            NOW_MS,
+        );
+        let limit = json!(login.launch_limit(row["model"].as_str(), NOW_MS));
+        assert_eq!(limit["window"], row["window"], "{row}");
+        assert_eq!(limit["scope"], row["scope"], "{row}");
+        if !limit.is_null() {
+            let at = if row["window"] == "5h" {
+                reset - 1
+            } else if row["scope"].is_null() {
+                weekly_reset
+            } else {
+                reset
+            };
+            assert_eq!(limit["resetsAtMs"], at * 1000, "{row}");
+        }
     }
 }
 
@@ -791,6 +844,24 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
+    // A missing file cannot confirm an older sign-out or expiration when
+    // the login may now be in the keyring.
+    let system = out.join("etc/codex");
+    fs::create_dir_all(&system).unwrap();
+    for store in ["keyring", "auto", "other"] {
+        fs::write(
+            system.join("config.toml"),
+            format!("cli_auth_credentials_store = '{store}'"),
+        )
+        .unwrap();
+        for id in ["acc-out", "acc-expired"] {
+            let unknown = observe_at(Some(&out), &[id]);
+            assert_eq!(unknown.signed_in, None, "{store} {id}");
+            assert_eq!(unknown.usage.last_check, None);
+            assert_eq!(unknown.usage.weekly, signed_out.usage.weekly);
+        }
+    }
+    fs::remove_file(system.join("config.toml")).unwrap();
     // The check found no credential, so one stored now is a sign-in since,
     // however old a copy it is.
     write(&out.join("auth.json"), &json!({"tokens": {}}));

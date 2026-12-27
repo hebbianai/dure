@@ -2233,6 +2233,8 @@ describe("dure run and spawn CLI", () => {
       expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
       for (const { expected, body } of starts) {
         expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+        // This backend can't read conversations: the Run started all the same.
+        if (providerId === "codex") expect(JSON.parse(result.stdout).summary.cloud).toEqual({ provider: "codex", pushRequest: null });
         if (providerId === "antigravity") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
           delivery: "sent", provider: "antigravity", read: expect.stringContaining("dure read"),
         });
@@ -2248,12 +2250,60 @@ describe("dure run and spawn CLI", () => {
     } finally { await new Promise((resolve) => backend.server.close(resolve)); }
   });
 
+  it.each([
+    [[], "private", prompt],
+    [["--push"], "public", `${prompt}\n\nPush your changes when you are done.`],
+    [["--no-push"], "unknown", `${prompt}\n\nDon't publish your changes: don't push them.`],
+  ])("sends the push choice %j as words of the task and says what Dure added", async (flags, repository, note) => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1",
+      "agent_spawn.cloud.v1", "agent_conversation.inspect", "agent_conversation.read.v7"], { backendId: "fixture" });
+    const branch = "codex/dure-0123456789abcdef0123";
+    let binding;
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "agent_conversation.inspect") return { schemaVersion: 1, binding };
+      if (operation === "agent_conversation.read") return { schemaVersion: 1, place: { kind: "cloud" }, read: { type: "page", page: {
+        binding, liveText: [], pendingRequests: [], activeTurn: null, latestFailure: null, hasMore: false,
+        finalCursor: { epoch: binding.timelineEpoch, sequence: 1 },
+        rows: [{ cursor: { epoch: binding.timelineEpoch, sequence: 1 }, item: { itemId: "item-1", turnId: null,
+          clientMessageId: null, providerMessageId: null, createdAtMs: 1, body: { type: "provider_evidence",
+            namespace: "dure", kind: "cloud_push_request", value: { branch, repository } } } }],
+      } } };
+      const { note: sent, place, name, prepareOnly, ...settings } = body;
+      const applied = succeededStructuredReceipt({ ...settings, agentName: name, agentNameSupplied: true,
+        projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(sent).digest("hex")}` });
+      binding = applied.completed.map(({ evidence }) => evidence?.binding).find(Boolean);
+      const preview = receipt(applied.plan.request);
+      preview.plan = applied.plan;
+      return { schemaVersion: 1, receipt: prepareOnly ? preview : applied,
+        place: { kind: "project", projectId: place.projectId, path: root },
+        conversation: prepareOnly ? null : { conversation: "personal-start", seq: 1 } };
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const run = (...more) => runCliAsync(root, ["run", "--cloud", ...flags, "--project", "dure", "--name", "worker",
+        "--no-parent", ...more, prompt], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      const result = await run("--json");
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(backend.requests.filter(({ operation }) => operation === "agent_spawn.start").map(({ body }) => body.note))
+        .toEqual([note, note]);
+      const { cloud } = JSON.parse(result.stdout).summary;
+      expect(cloud).toEqual({ provider: "codex", pushRequest: { branch, repository, message: expect.stringContaining(branch) } });
+      const text = await run();
+      expect(text.status, text.stdout + text.stderr).toBe(0);
+      expect(text.stdout).toContain(cloud.pushRequest.message);
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it("never falls back to local when Cloud is unavailable or options conflict", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     for (const [args, message] of [
       [["--cloud"], "Update the backend"],
       [["--env", "scope~asenvcfg_example"], "--env requires --cloud"],
+      [["--push"], "--push and --no-push require --cloud"],
+      [["--cloud", "--push", "--no-push"], "not both"],
+      [["--cloud", "--provider", "antigravity", "--env", "project_a", "--account", "work", "--push"], "for Codex and Claude"],
       [["--cloud", "--env", "https://example.com"], "published environment ID"],
       [["--cloud", "--provider", "claude"], "Update the backend"],
       [["--cloud", "--provider", "claude", "--env", "asenvcfg_demo"], "Omit it for Claude"],

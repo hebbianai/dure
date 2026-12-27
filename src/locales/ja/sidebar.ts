@@ -43,6 +43,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.unavailable": "このプラグインは利用できません。",
 	"sidebar.rail.settings": "設定（SSH・ターミナル・MCP・プラグイン）",
 	"sidebar.rail.updatesNeedAction": "対応が必要なアップデートは {count} 件です",
+	"sidebar.rail.updatesNeedAction.one": "対応が必要なアップデートは 1 件です",
 	"sidebar.rail.hideSidebar": "サイドバーを隠す",
 	"sidebar.rail.showSidebar": "サイドバーを表示",
 	"sidebar.rail.more": "その他",

@@ -8,6 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
+/// A fetch waits on the network and on how much the branch holds.
+const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const GIT_TIMEOUT_FAILURE: &str = "workspace_git_timeout";
 const MAX_GIT_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -88,11 +90,45 @@ where
     git_output_bound(project_root, arguments, stdin, &[]).await
 }
 
+/// Fetches one refspec from `origin`. Nobody watches it, so neither Git nor SSH
+/// asks for a password: a login they can't use by themselves fails.
+pub(super) async fn git_fetch(
+    project_root: &Path,
+    refspec: &str,
+) -> Result<CommandOutput, WorkspaceFailure> {
+    let arguments = [
+        "-c",
+        "core.askPass=true",
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "origin",
+        refspec,
+    ];
+    run(project_root, arguments, None, &[], GIT_FETCH_TIMEOUT).await
+}
+
 pub(super) async fn git_output_bound<I, S>(
     project_root: &Path,
     arguments: I,
     stdin: Option<&[u8]>,
     anchors: &[UnixDirectoryAnchor<'_>],
+) -> Result<CommandOutput, WorkspaceFailure>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run(project_root, arguments, stdin, anchors, GIT_TIMEOUT).await
+}
+
+async fn run<I, S>(
+    project_root: &Path,
+    arguments: I,
+    stdin: Option<&[u8]>,
+    anchors: &[UnixDirectoryAnchor<'_>],
+    timeout: Duration,
 ) -> Result<CommandOutput, WorkspaceFailure>
 where
     I: IntoIterator<Item = S>,
@@ -111,14 +147,15 @@ where
             command.env(key, value);
         }
     }
-    command.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("LC_ALL", "C");
     if let Some(payload) = stdin {
         command.input(payload);
     }
-    #[cfg(not(test))]
-    let timeout = GIT_TIMEOUT;
     #[cfg(test)]
-    let timeout = checkout_limit::of(command.arguments()).unwrap_or(GIT_TIMEOUT);
+    let timeout = checkout_limit::of(command.arguments()).unwrap_or(timeout);
     run_unix_bound_command_async(
         &command,
         anchors,

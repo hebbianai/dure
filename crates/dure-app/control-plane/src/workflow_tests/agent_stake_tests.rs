@@ -74,7 +74,12 @@ pub(super) async fn finish_stop(state: &ServiceState, agent_id: &AgentIdV1) {
 /// Records that the Agent's close, or the removal that [`remove`] takes up,
 /// was refused before it stopped anything: the Agent runs on.
 pub(super) async fn refuse_stop(state: &ServiceState, agent_id: &AgentIdV1) {
-    end_close(state, agent_id, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+    end_close(
+        state,
+        agent_id,
+        AgentRuntimeCloseAdvanceV1::source_retained(None),
+    )
+    .await;
 }
 
 async fn end_close(

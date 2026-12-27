@@ -11,7 +11,26 @@ const REMOTE_WRITER = "agent_spawn.cloud_antigravity.v1";
 // on another platform.
 const supportsRemote = KNOWN_CONTROL_PLANE_CAPABILITIES.includes(REMOTE_WRITER);
 
+// The choice travels as words in the task: the agent reads it there, everyone
+// sees it, and it needs nothing new of the backend.
+const PUSH_WORDS = {
+  "--push": "Push your changes when you are done.",
+  "--no-push": "Don't publish your changes: don't push them.",
+};
+
+export function cloudTask(task, push) {
+  return push ? `${task}\n\n${PUSH_WORDS[[...push][0]]}` : task;
+}
+
 export function cloudRunProblem(providerId, opts) {
+  if (!opts.cloud) {
+    if (opts.listEnvironments) return "--list-environments requires --cloud.";
+    if (opts.environmentId !== undefined) return "--env requires --cloud.";
+    if (opts.push) return "--push and --no-push require --cloud.";
+    return;
+  }
+  if (opts.push?.size > 1) return "Pass --push or --no-push, not both.";
+  if (opts.push && providerId === "antigravity") return "--push and --no-push are for Codex and Claude.";
   if (providerId === "antigravity") {
     if (!validCloudEnvironment(providerId, opts.environmentId)) return "Pass the exact remote project ID to --env.";
     if (!opts.account) return "Choose the remote project’s login with --account.";

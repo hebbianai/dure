@@ -19,7 +19,7 @@ const launchOptions = {
 };
 export const RUN_OPTIONS = {
   ...launchOptions,
-  "--cloud": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
+  "--cloud": 0, "--push": 0, "--no-push": 0, "--env": 1, "--list-environments": 0, "--lead": 0, "--merge-policy": 1,
 };
 export const SPAWN_OPTIONS = {
   ...launchOptions,
@@ -94,6 +94,7 @@ export function parseOpts(args, { run = false } = {}) {
     }
     else if (a === "--no-enter") opts.enter = false;
     else if (run && a === "--cloud") opts.cloud = true;
+    else if (run && (a === "--push" || a === "--no-push")) (opts.push ??= new Set()).add(a);
     else if (run && a === "--list-environments") opts.listEnvironments = true;
     else if (run && a === "--env") opts.environmentId = take("");
     else if (a === "--no-worktree") {

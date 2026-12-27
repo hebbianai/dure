@@ -152,7 +152,9 @@ async fn resume(running: bool) {
     let resumed = newest_page(&service, &current).await;
     assert!(resumed.active_turn.is_none());
     assert_eq!(
-        fs::read_to_string(dir.join("codex.input")).unwrap(),
+        crate::managed_structured_runtime::cloud::without_push_request(
+            &fs::read_to_string(dir.join("codex.input")).unwrap()
+        ),
         "First"
     );
     if running {
@@ -190,7 +192,9 @@ async fn resume(running: bool) {
             .is_empty()
     );
     assert_eq!(
-        fs::read_to_string(dir.join("codex.input")).unwrap(),
+        crate::managed_structured_runtime::cloud::without_push_request(
+            &fs::read_to_string(dir.join("codex.input")).unwrap()
+        ),
         if running { "FirstQueued" } else { "FirstNext" }
     );
     assert_eq!(

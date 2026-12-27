@@ -21,6 +21,7 @@ import { SessionRegion } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
+import { useAgentSessionWindowRehost } from "@/components/workspace/useAgentSessionWindowRehost";
 import {
   useAgentSessionWindowChatRuntime,
   useAgentSessionWindowToolbarRuntime,
@@ -462,6 +463,7 @@ function AgentSessionWindowTerminal({
   "windowFocusProbe" | "onGeometryObserved" | "onStructuredSurfaceRetirement"
 >) {
   const runtime = useAgentSessionWindowToolbarRuntime(agent, source);
+  const rehost = useAgentSessionWindowRehost(agent.id, source);
   const { ended, recovery, signInRequired } = useAgentSessionWindowRecovery(
     agent,
     source,
@@ -492,6 +494,7 @@ function AgentSessionWindowTerminal({
           <NativeAgentResponseView
             agent={agent}
             disabled={runtime.transitioning || runtime.conversationViewDisabled}
+            rehost={rehost}
             launchSelection={runtime.launchSelection}
             setView={runtime.view.setView}
           >

@@ -86,6 +86,8 @@ describe("finishedAgents", () => {
 		const states = { lead: test.state ?? "waiting", worker: test.worker } as Record<string, AgentDisplayState>;
 		const nowMs = 1_000 + (test.minutes ?? 1440) * 60_000;
 		if (test.maintenance) lead.agent!.activityAt = nowMs;
+		if (test.active !== undefined) lead.agent!.activityAt = nowMs - test.active * 60_000;
+		if (test.rested !== undefined) lead.agent!.restingSince = nowMs - test.rested * 60_000;
 		const facts = {
 			nowMs,
 			turns: new Map(rows.map((row) => [row.key, test.completed ?? true])),

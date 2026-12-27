@@ -39,6 +39,7 @@ import { executeAgentSessionLaunchSelectionStep } from "@/lib/workspace/window/a
 import { setAgentSessionSourceOpen } from "@/lib/workspace/window/agentSessionWindowSource";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -369,6 +370,28 @@ describe("StructuredAgentPanel mount", () => {
 	});
 
 	afterEach(cleanup);
+
+	it("reports a chat that couldn't connect yet as connecting while the backend starts (#4418)", () => {
+		const tell = (start: "starting" | "failed" | null) =>
+			act(() => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));
+		mocks.chatHook.mockReturnValue({ phase: "error", reconnecting: true, sending: false, interrupting: false });
+		tell("starting");
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		expect(mocks.setAgentActivity).toHaveBeenLastCalledWith(agent.id, "connecting");
+		tell("failed");
+		expect(mocks.setAgentActivity).toHaveBeenLastCalledWith(agent.id, "waiting");
+		tell(null);
+	});
 
 	it("connects runtime invalidation and the shared conversation history control", () => {
 		const onRuntimeInvalidated = vi.fn();

@@ -493,6 +493,37 @@ async fn reserve_head(store: &SqliteDomainStore, first: &AgentStartTurnIntentV1)
 }
 
 #[tokio::test]
+async fn agent_queue_inspection_skips_a_stale_reservation_without_settling_it() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("inspect.sqlite")).await;
+    let first = queued_input(1);
+    let session = &first.interaction_session_id;
+    reserve_head(&store, &first).await;
+    store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 190))
+        .await
+        .unwrap();
+    let before = tail(&store).await;
+    let next = queued_input(2);
+    let inspected = store
+        .inspect_agent_input_with_wait(
+            session,
+            &next.client_message_id,
+            Some(&|_| Some(dure_app::AgentQueueRuntimeV1::default())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspected.wait, None);
+    assert_eq!(tail(&store).await, before);
+    let started = store
+        .prepare_queued_agent_turn(session, &runtime(2), 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(started.intent.client_message_id, next.client_message_id);
+}
+
+#[tokio::test]
 async fn a_replaced_runtime_settles_an_unanswered_queue_head_once_and_sends_the_next() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("replaced.sqlite");
@@ -682,4 +713,278 @@ async fn a_cloud_refusal_page_uses_the_timeline_range_and_effect_primary_keys() 
             && details[1].contains("interaction_session_id=? AND client_message_id=?"),
         "{details:?}"
     );
+}
+
+/// The rows in which the conversation says that a message's delivery could
+/// not be confirmed, each as the message it stands under and its turn.
+async fn said_unconfirmed(store: &SqliteDomainStore) -> Vec<(String, String, i64)> {
+    let rows = tail(store).await.rows.into_iter();
+    rows.filter(|row| {
+        matches!(&row.item.body, dure_app::AgentTimelineItemBodyV1::Error { code, .. }
+            if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    })
+    .map(|row| {
+        (
+            row.item.client_message_id.unwrap().to_string(),
+            row.item.turn_id.unwrap().to_string(),
+            row.cursor.sequence,
+        )
+    })
+    .collect()
+}
+
+fn left_unconfirmed(input: &AgentStartTurnIntentV1) -> AgentCompleteTurnEffectV1 {
+    AgentCompleteTurnEffectV1 {
+        schema_version: 1,
+        interaction_session_id: input.interaction_session_id.clone(),
+        runtime: input.runtime.clone(),
+        client_message_id: input.client_message_id.clone(),
+        state: AgentTurnEffectStateV1::Failed,
+        provider_receipt: Some(json!({
+            "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+        })),
+        updated_at_ms: 201,
+    }
+}
+
+/// How many inputs carry the mark of what a client sent.
+async fn sent_marks(store: &SqliteDomainStore) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM agent_sent_inputs")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+}
+
+/// A message that waited in the queue joined a running turn, and its steer
+/// was left unconfirmed (#4301). Nobody waits for that steer, so the write
+/// that records it says under the message that its delivery could not be
+/// confirmed. Nothing is queued. So it is for the person's own message and
+/// for one a client sent, such as another agent's `dure send`.
+#[tokio::test]
+async fn a_drain_left_unconfirmed_says_so_under_its_message_and_queues_nothing() {
+    use dure_app::AgentQueuedInputRouteV1::{Backend, Sent};
+    for (origin, route) in [
+        (Some(dure_app::AgentInputOriginV1::Person), Backend(None)),
+        (None, Sent),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unconfirmed-drain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let input = queued_input(1);
+        store
+            .queue_agent_input(&input, origin, route)
+            .await
+            .unwrap();
+        let prepared = store
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        // Told twice, as a caller that lost the store's answer tells it.
+        for _ in 0..2 {
+            let effect = store
+                .complete_agent_turn_effect(&left_unconfirmed(&input))
+                .await
+                .unwrap();
+            // The effect still names the message's own row.
+            assert_eq!(effect.timeline_cursor, prepared.timeline_cursor);
+        }
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+        let said = said_unconfirmed(&store).await;
+        assert_eq!(said.len(), 1, "{origin:?} {said:?}");
+        let (message, turn, sequence) = &said[0];
+        let words = tail(&store).await.rows.into_iter().find_map(|row| {
+            match (row.cursor.sequence == *sequence, row.item.body) {
+                (true, dure_app::AgentTimelineItemBodyV1::Error { message: words, .. }) => {
+                    Some(words)
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(
+            words.as_deref(),
+            Some(dure_app::AGENT_INPUT_UNCONFIRMED_WORDS)
+        );
+        assert_eq!(message, input.client_message_id.as_str());
+        assert_eq!(turn, start_turn().turn_id.as_str());
+        assert!(*sequence > prepared.timeline_cursor.sequence);
+        // The mark of what a client sent is read for that row and then gone.
+        assert_eq!(sent_marks(&store).await, 0);
+    }
+}
+
+/// Dure's own input that joined a running turn has no sender to tell: one
+/// its provider left unconfirmed stays as it was, with no row and nothing
+/// queued.
+#[tokio::test]
+async fn dures_own_drain_left_unconfirmed_adds_no_row() {
+    use dure_app::AgentQueuedInputRouteV1::Backend;
+    let from = dure_app::AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    };
+    let notice = dure_app::AgentNoticeV1::remote_message(from);
+    for route in [Backend(None), Backend(Some(&notice))] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("unconfirmed-own-drain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let input = queued_input(1);
+        store.queue_agent_input(&input, None, route).await.unwrap();
+        store
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&left_unconfirmed(&input))
+            .await
+            .unwrap();
+        assert!(said_unconfirmed(&store).await.is_empty(), "{route:?}");
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+    }
+}
+
+/// A drain keeps the mark of what a client sent only until its steer's
+/// outcome is recorded, whatever the outcome.
+#[tokio::test]
+async fn an_answered_drain_leaves_no_mark_of_what_a_client_sent() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("answered-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let route = dure_app::AgentQueuedInputRouteV1::Sent;
+    store.queue_agent_input(&input, None, route).await.unwrap();
+    store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent_marks(&store).await, 1);
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            state: AgentTurnEffectStateV1::Accepted,
+            provider_receipt: Some(json!({"accepted": true})),
+            ..left_unconfirmed(&input)
+        })
+        .await
+        .unwrap();
+    assert_eq!(sent_marks(&store).await, 0);
+    assert!(said_unconfirmed(&store).await.is_empty());
+}
+
+/// Whoever gave a message to the running turn directly waits for the answer
+/// and is told there. The conversation says nothing more.
+#[tokio::test]
+async fn a_direct_steer_left_unconfirmed_adds_no_row() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("unconfirmed-steer.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..queued_input(1)
+    };
+    store
+        .record_agent_steer_intent_from(&steer, Some(dure_app::AgentInputOriginV1::Person), None)
+        .await
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&left_unconfirmed(&steer))
+        .await
+        .unwrap();
+    assert!(said_unconfirmed(&store).await.is_empty());
+}
+
+/// Input that leaves the queue any other way loses the mark of what a client
+/// sent in that write: one that is withdrawn, and one that begins a turn of
+/// its own.
+#[tokio::test]
+async fn a_sent_input_that_is_withdrawn_or_begins_a_turn_leaves_no_mark() {
+    let route = dure_app::AgentQueuedInputRouteV1::Sent;
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("withdrawn-sent.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.queue_agent_input(&input, None, route).await.unwrap();
+    assert_eq!(sent_marks(&store).await, 1);
+    let withdrawn = dure_app::AgentCancelQueuedTurnV1 {
+        schema_version: 1,
+        interaction_session_id: input.interaction_session_id.clone(),
+        client_message_id: input.client_message_id.clone(),
+        notice_revision: None,
+    };
+    store
+        .cancel_queued_agent_turn(&withdrawn, 200)
+        .await
+        .unwrap();
+    assert_eq!(sent_marks(&store).await, 0);
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("started-sent.sqlite")).await;
+    let input = queued_input(1);
+    store.queue_agent_input(&input, None, route).await.unwrap();
+    assert_eq!(sent_marks(&store).await, 1);
+    let started = store
+        .prepare_queued_agent_turn(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap();
+    assert!(started.is_some());
+    assert_eq!(sent_marks(&store).await, 0);
+}
+
+/// The claim says whether someone sent the input it took, so that its caller
+/// knows what an unanswered steer of it is: the person's own and what a
+/// client sent are someone's, the backend's own delivery is not.
+#[tokio::test]
+async fn a_claimed_drain_says_whether_someone_sent_it() {
+    use dure_app::AgentQueuedInputRouteV1::{Backend, Sent};
+    let person = Some(dure_app::AgentInputOriginV1::Person);
+    let from = dure_app::AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    };
+    let notice = dure_app::AgentNoticeV1::remote_message(from);
+    for (origin, route, sent) in [
+        (person, Sent, true),
+        (None, Sent, true),
+        (person, Backend(None), true),
+        (None, Backend(None), false),
+        (None, Backend(Some(&notice)), false),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("claimed-drain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let input = queued_input(1);
+        store
+            .queue_agent_input(&input, origin, route)
+            .await
+            .unwrap();
+        let claimed = store
+            .claim_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            claimed.effect.intent.client_message_id,
+            input.client_message_id
+        );
+        assert_eq!(claimed.sent, sent, "{origin:?} {route:?}");
+    }
 }

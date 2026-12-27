@@ -140,7 +140,6 @@ export const workspace: Record<string, string> = {
 	"workspace.statusCard.enlargeForConversation": "将此窗格调大即可查看其对话",
 	"workspace.desktopClose.terminatesSessions": "将终止 {n} 个普通终端 / SSH 会话，已注册的代理会话将被保留。",
 	"workspace.desktopClose.terminateFailed": "部分会话无法终止，因此保留了该桌面。\n{error}",
-	"workspace.rehost.failed": "重新托管失败：{error}",
 	"workspace.health.staleTransport": "传输停滞",
 	"workspace.health.healthy": "正常",
 	"workspace.paneInfo.field.title": "标题",

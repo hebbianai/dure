@@ -1,4 +1,5 @@
 use super::*;
+use crate::managed_rehost_recovery::{PendingNativeRehost, pending_native_rehost};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(
@@ -45,6 +46,8 @@ pub(crate) enum AgentRuntimeInspectObservationV1 {
     },
     Stable {
         schema_version: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pending_native_rehost: Option<PendingNativeRehost>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
     },
 }
@@ -101,6 +104,8 @@ pub(crate) enum AgentRuntimeProjectionInspectObservationV1 {
         schema_version: u16,
         projection_context:
             Box<crate::agent_runtime_projection_context::AgentRuntimeProjectionContextV1>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pending_native_rehost: Option<PendingNativeRehost>,
         receipt: Box<AgentRuntimeTransitionApplyReceiptV1>,
         /// The change the Agent keeps for its rest, or the one that ended
         /// without applying (#3902).
@@ -177,6 +182,12 @@ async fn inspect_observed(
             authority,
         } => Ok(AgentRuntimeInspectObservationV1::Stable {
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            pending_native_rehost: match authority.as_ref() {
+                dure_app::AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+                    pending_native_rehost(state, authority).await
+                }
+                dure_app::AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+            },
             receipt: Box::new(stable_runtime_receipt(state, &selection, &authority).await?),
         }),
     }
@@ -274,8 +285,10 @@ async fn project_inspection(
         AgentRuntimeInspectObservationV1::Stable {
             schema_version,
             receipt,
+            pending_native_rehost,
         } => Ok(AgentRuntimeProjectionInspectObservationV1::Stable {
             schema_version,
+            pending_native_rehost,
             projection_context: Box::new(
                 crate::agent_runtime_projection_context::read(
                     state,

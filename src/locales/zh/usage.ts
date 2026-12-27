@@ -63,6 +63,7 @@ export const usage: Record<string, string> = {
 	"usage.collector.installFailed": "采集器安装失败",
 	"usage.collector.installedNotice": "采集器已安装 — 从下一次 Claude 响应开始将采集百分比",
 	"usage.collector.missingPct": "本地日志中没有限额百分比。安装采集器后可显示实测百分比。",
+	"usage.limit.fullUntil": "已达上限，{time} 重置",
 	"usage.limit.fiveHour": "5小时限额",
 	"usage.limit.another": "其他限额",
 	"usage.limit.tipModelFiveHourPct": "{model} 5 小时 — 限额 {pct}%",

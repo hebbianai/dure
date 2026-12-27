@@ -1,9 +1,5 @@
 import { useRef } from "react";
 import {
-	type AccountMenuLimit,
-	accountMenuLimit,
-} from "@/components/usage/AccountMenuLabel";
-import {
 	ProviderUsagePopoverContent,
 	type UsagePopoverAccount,
 	type UsageRefreshAction,
@@ -15,6 +11,10 @@ import {
 	useProviderUsageView,
 } from "@/components/usage/useProviderUsageState";
 import type { UsageRecentReport } from "@/lib/ipc";
+import {
+	type AccountMenuLimit,
+	accountMenuLimit,
+} from "@/lib/usage/accountMenuLimit";
 import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import { usageSurface } from "@/lib/usage/providerUsageView";
@@ -34,8 +34,7 @@ function accountLimit(
 	const limit = accountMenuLimit(meter, nowSec, separateLimitName());
 	if (!credits) return limit;
 	return {
-		pct: null,
-		reset: null,
+		lines: [],
 		...limit,
 		credits: credits(u5, id, nowSec, limitReached(meter?.pct)),
 	};

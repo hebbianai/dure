@@ -152,7 +152,8 @@ export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] 
  * through `copyText`; the person's own words are drawn as written. `images`
  * (`chatImagesView`) and `files` sit above the person's words; a message of
  * only images shows them without the bubble's fill. An agent's sit under its
- * words, which say what they are.
+ * words, which say what they are, and above its `question`, whose choices come
+ * next.
  */
 export function messageRow(
   role: "user" | "agent",
@@ -162,6 +163,7 @@ export function messageRow(
   images?: HTMLElement,
   files: readonly AttachedFile[] = [],
   replyTo?: ChatRow["replyTo"],
+  question = "",
 ): HTMLElement {
   const row = element("div", `chat__row chat__row--${role}`);
   const bubble = element("div", "chat__bubble");
@@ -169,7 +171,8 @@ export function messageRow(
   // wrong (`messageLang`); the bubble's pictures, code and notes keep the
   // phone's.
   const attached = [...(images ? [images] : []), ...(files.length > 0 ? [attachedFiles(files)] : [])];
-  if (role === "agent") bubble.append(...markdownBlocks(text, copyText), ...attached);
+  if (role === "agent")
+    bubble.append(...markdownBlocks(text, copyText), ...attached, ...markdownBlocks(question, copyText));
   else {
     if (replyTo) {
       const quote = replyTo.words ?? t("chat.quoteEarlier");

@@ -1,6 +1,6 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { withAgentPinCarried } from "@/lib/agents/agentPin";
-import { projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
+import { projectAgentRuntimeLaunchPresentation, sameLaunchSelection } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentRuntimeActionProjectionV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import type { useStore } from "@/store";
@@ -52,6 +52,7 @@ export function agentRuntimeTransitionStatePatch(
 		routeAuthority: transition.routeAuthority,
 		selectionRevision: transition.selectionRevision,
 		launchSelection: transition.launchSelection,
+		pendingNativeRehost: "state" in transition ? transition.pendingNativeRehost : undefined,
 	};
 	const launchPresentation = projectAgentRuntimeLaunchPresentation(
 		state.agentRuntimeLaunchPresentation[current.id],
@@ -67,7 +68,7 @@ export function agentRuntimeTransitionStatePatch(
 	// The same selection can gain provider observations (e.g. the first
 	// conversation ID), but cannot repeat launch cleanup over later UI intent.
 	const sameSelection =
-		launchPresentation !== incoming &&
+		sameLaunchSelection(state.agentRuntimeLaunchPresentation[current.id], incoming) &&
 		launchPresentation.ownerKey === agentRuntimePresentationOwnerKey(current);
 	// On reload the presentation cache is empty. A change this app saved for
 	// the agent's backend before the backend kept such changes itself still

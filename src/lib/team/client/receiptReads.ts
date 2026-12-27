@@ -1,6 +1,6 @@
 // The receipts and quiet interim progress a personal message page carries
-// beside its messages. An older host sends neither, and unknown statuses read
-// as Sent.
+// beside its messages. An older host sends neither. Keep the message when
+// there is no receipt we understand.
 import { count, each, record, text } from "@/lib/team/client/wireReaders";
 import type { TeamConversationProgress, TeamMessage } from "@/lib/team/teamModel";
 
@@ -9,8 +9,9 @@ function withReceipts(messages: readonly TeamMessage[], receipts: unknown): Team
 	const bySeq = new Map(each(receipts, (item) => {
 		const receipt = record(item);
 		if (!receipt || !count(receipt.seq)) return undefined;
-		const status: NonNullable<TeamMessage["receipt"]> = receipt.status === "read" || receipt.status === "answered" ? receipt.status : "sent";
-		return { seq: receipt.seq, status };
+		const { status } = receipt;
+		if (status !== "sent" && status !== "read" && status !== "answered") return undefined;
+		return { seq: receipt.seq, status } as const;
 	}).map(({ seq, status }) => [seq, status] as const));
 	return messages.map((message) => {
 		const receipt = bySeq.get(message.seq);

@@ -550,8 +550,9 @@ impl LayoutState {
 }
 
 /// The part of a row's presentation that holds with no screen to observe it:
-/// what the row is, where it sits and who manages it. A message's time stays
-/// true without a screen. The phone checks it against the newest message.
+/// what the row is, where it sits and who manages it. The time a confirmed
+/// turn was quiet from stays true without a screen: the phone checks it against
+/// the newest message or, without a conversation, the rest and activity it lists.
 /// Live observations are dropped, so no row says "working" from memory and the
 /// phone offers no switch or setting that nobody can carry out. Every field
 /// is named, so a new one has to be put on one side.

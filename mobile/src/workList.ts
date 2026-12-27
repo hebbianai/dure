@@ -37,7 +37,7 @@ import {
 import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
-import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, type WorkFinishFacts } from "@/lib/work/finishedAgents";
+import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, quietSince, type WorkFinishFacts } from "@/lib/work/finishedAgents";
 import { changeRow, leadsFirst, noChoices, organizeWorkRows, rowChoices, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { RecentFailedStart } from "@/lib/team/teamModel";
@@ -228,6 +228,7 @@ function workList(
 			needsPerson: card?.view.need !== undefined && needsPersonOnWork(card.view.need, messageWaits.has(id)),
 			session: sessionOf(view),
 			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
+			...(view.restingSinceMs === undefined ? {} : { restingSince: view.restingSinceMs }),
 			view,
 		};
 	});
@@ -275,8 +276,8 @@ function workList(
 		// A lifecycle alone can look idle. A request for a lead and a
 		// recovering error also wear a waiting mark on the phone.
 		const at = view?.settledAtMs;
-		if (agent?.session === "live" && view && talk?.source.reachable && talk.key !== first &&
-			moment(at) && at > 0 && at === talk.row.newest.atMs &&
+		if (agent?.session === "live" && view && (!talk || (talk.source.reachable && talk.key !== first)) &&
+			moment(at) && at > 0 && at === quietSince(row) &&
 			!view.need && !view.asksLead && !view.switchingAccount && !view.heldPrompts && !view.terminalDialog &&
 			(view.displayState === "waiting" || view.restingSinceMs !== undefined) && workRowState(view) === "waiting") {
 			states[agent.id] = "waiting";

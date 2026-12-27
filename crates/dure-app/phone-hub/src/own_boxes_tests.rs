@@ -318,7 +318,8 @@ fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
             boxes
                 .gateway(&host, true, &PhonePermission::always())
                 .err()
-                .unwrap(),
+                .unwrap()
+                .detail,
             listed
         );
         listed

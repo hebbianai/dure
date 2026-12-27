@@ -17,6 +17,7 @@ import {
 import { checksTableProblems } from "./lib/checks-table.mjs";
 import { contributorDocProblems } from "./lib/contributor-docs.mjs";
 import { isCheckedDocument, publicDocAssetProblems } from "./lib/public-doc-assets.mjs";
+import { settingsPathProblems } from "./lib/settings-paths.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { PUSH_GATE_SCRIPTS, scriptForPushGateScope } from "./lib/push-gate-contract.mjs";
 import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
@@ -68,7 +69,9 @@ const publicDocFiles = gitFiles([
 ])
   .filter((path) => existsSync(join(root, path)))
   .map((path) => path.slice(publicDocsRoot.length + 1));
-const publicDocuments = publicDocFiles.filter(isCheckedDocument);
+const publicDocuments = Object.fromEntries(
+  publicDocFiles.filter(isCheckedDocument).map((path) => [path, read(`${publicDocsRoot}/${path}`)]),
+);
 
 const problems = contributorDocProblems({
   documents: Object.fromEntries(documentPaths.map((path) => [path, read(path)])),
@@ -95,10 +98,9 @@ const problems = contributorDocProblems({
     workflows,
     readFile: (path) => (existsSync(join(root, path)) ? read(path) : null),
   }),
+  settingsPathProblems({ documents: publicDocuments, readFile: read }),
   publicDocAssetProblems({
-    documents: Object.fromEntries(
-      publicDocuments.map((path) => [path, read(`${publicDocsRoot}/${path}`)]),
-    ),
+    documents: publicDocuments,
     files: publicDocFiles,
     mintignore: read(`${publicDocsRoot}/.mintignore`),
     root: publicDocsRoot,
@@ -110,6 +112,6 @@ if (problems.length > 0) {
   process.exitCode = 1;
 } else {
   console.log(
-    `The contributor guides match the repository (${documentPaths.length} documents), the checks table matches the public checks, and the ${publicDocuments.length} docs pages and snippets show only published files.`,
+    `The contributor guides match the repository (${documentPaths.length} documents), the checks table matches the public checks, and the ${Object.keys(publicDocuments).length} docs pages and snippets use published files and current Settings paths.`,
   );
 }

@@ -177,6 +177,105 @@ async fn sign_in_tightens_an_existing_account_before_use() {
     kept(&account);
 }
 
+#[tokio::test]
+async fn damaged_system_settings_keep_file_protection() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let etc = home.join("etc/codex");
+    fs::create_dir_all(&etc).unwrap();
+    fs::write(
+        etc.join("config.toml"),
+        "cli_auth_credentials_store = 'auto'\n[",
+    )
+    .unwrap();
+    fs::create_dir(etc.join("managed_config.toml")).unwrap();
+    seed(home);
+    assert_eq!(finish(home, "exit 0").await.stage, SignInStageV1::Failed);
+    kept(home);
+}
+
+#[tokio::test]
+async fn required_store_overrides_config_before_sign_in() {
+    let mut results = Vec::new();
+    let mut expected = Vec::new();
+    for (required, system, account, managed, file) in [
+        ("file", "keyring", None, None, true),
+        ("keyring", "file", Some("file"), None, false),
+        ("auto", "file", None, Some("file"), false),
+        ("file", "auto", None, Some("keyring"), true),
+        ("broken", "keyring", None, None, false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let etc = home.join("etc/codex");
+        fs::create_dir_all(&etc).unwrap();
+        let config = |store| format!("cli_auth_credentials_store = '{store}'");
+        fs::write(etc.join("config.toml"), config(system)).unwrap();
+        if let Some(store) = account {
+            fs::write(home.join("config.toml"), config(store)).unwrap();
+        }
+        if let Some(store) = managed {
+            fs::write(etc.join("managed_config.toml"), config(store)).unwrap();
+        }
+        let requirement = if required == "broken" {
+            config("file") + "\n["
+        } else {
+            config(required)
+        };
+        fs::write(etc.join("requirements.toml"), requirement).unwrap();
+        if file {
+            seed(home);
+        }
+        let result = finish(home, "exit 0").await;
+        no_stage(home);
+        results.push((required, result.stage, unchanged(home)));
+        expected.push((
+            required,
+            if file {
+                SignInStageV1::Failed
+            } else {
+                SignInStageV1::SignedIn
+            },
+            file,
+        ));
+    }
+    assert_eq!(results, expected);
+}
+
+#[tokio::test]
+async fn only_file_storage_requires_a_login_file() {
+    for (system, account, managed, expected) in [
+        ("keyring", None, None, SignInStageV1::SignedIn),
+        ("auto", None, None, SignInStageV1::SignedIn),
+        ("file", None, None, SignInStageV1::Failed),
+        ("keyring", Some("file"), None, SignInStageV1::Failed),
+        ("file", Some("auto"), None, SignInStageV1::SignedIn),
+        (
+            "file",
+            Some("file"),
+            Some("keyring"),
+            SignInStageV1::SignedIn,
+        ),
+        ("keyring", Some("auto"), Some("file"), SignInStageV1::Failed),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let etc = home.join("etc/codex");
+        fs::create_dir_all(&etc).unwrap();
+        let config = |store| format!("cli_auth_credentials_store = '{store}'");
+        fs::write(etc.join("config.toml"), config(system)).unwrap();
+        if let Some(store) = account {
+            fs::write(home.join("config.toml"), config(store)).unwrap();
+        }
+        if let Some(store) = managed {
+            fs::write(etc.join("managed_config.toml"), config(store)).unwrap();
+        }
+        let result = finish(home, "exit 0").await;
+        assert_eq!(result.stage, expected, "{system} {account:?} {managed:?}");
+        no_stage(home);
+    }
+}
+
 async fn check_store(store: Option<&str>, existing: bool) {
     let direct = !matches!(store, None | Some("file"));
     let root = tempfile::tempdir().unwrap();

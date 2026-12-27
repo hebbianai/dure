@@ -68,6 +68,13 @@ function graphemeWidth(grapheme) {
   return WIDE_GRAPHEME.test(grapheme) ? 2 : 1;
 }
 
+/** Terminal cells used by a name or label before padding. */
+export function cellWidth(value) {
+  let width = 0;
+  for (const { segment } of graphemes.segment(terminalText(value))) width += graphemeWidth(segment);
+  return width;
+}
+
 /** Clip or pad to exactly `width` terminal cells. */
 export function fitCells(value, width) {
   if (width <= 0) return "";

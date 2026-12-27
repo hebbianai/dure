@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { IconButton } from "@/components/ui/icon-button";
 import { TerminalPage } from "@/components/settings/TerminalPage";
+import { CloudPushes } from "@/components/settings/CloudPushes";
 import { TrustedFolders } from "@/components/settings/TrustedFolders";
 import { AppearancePage, UsageIndicators } from "@/components/settings/AppearancePage";
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
@@ -326,6 +327,7 @@ export function SettingsDialog({
                       <>
                         <AccountsPage embedded />
                         <TrustedFolders />
+                        <CloudPushes />
                         <SettingsSection>
                           <AccountRecoverySettings
                             initialBackendId={server}

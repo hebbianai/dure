@@ -25,6 +25,19 @@ pub(crate) mod continuation;
 
 const SUBSCRIPTION_CAPACITY: usize = 1024;
 
+/// What the queue has to know of a running provider. It never takes the
+/// admission's lock: a start that met a reader there would give up, and
+/// nothing would try it again.
+pub(crate) fn queue_runtime(provider: &dyn AgentProviderCommands) -> dure_app::AgentQueueRuntimeV1 {
+    dure_app::AgentQueueRuntimeV1 {
+        steers: provider.steers(),
+        quiet: provider
+            .admission(None)
+            .filter(|admission| admission.delay().is_none())
+            .and_then(Admission::quiet),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentProviderCommandErrorV1 {
     pub code: String,
@@ -88,11 +101,11 @@ pub(crate) fn steer_unanswered(provider: &str) -> AgentProviderCommandErrorV1 {
 enum Unanswered {
     /// Unconfirmed: the store queues no copy and nothing sends it again by
     /// itself. Whoever sent the message is shown that it may not have
-    /// arrived, and decides.
+    /// arrived, and decides: where they wait for the answer, or under the
+    /// message when it had waited in the queue.
     Unconfirmed,
-    /// A refusal, so the input is queued again. Nobody would send Dure's own
-    /// input again, nor one that waited in the queue after its sender was
-    /// answered.
+    /// A refusal, so the input is queued again: nobody would send Dure's own
+    /// input again.
     Refused,
 }
 
@@ -727,13 +740,18 @@ where
     pub(crate) async fn inspect_input(
         &self,
         request: &dure_app::AgentInputReadRequestV1,
-    ) -> Result<Option<dure_app::AgentInputReceiptV1>, AgentConversationErrorV1>
+        runtime: Option<&dure_app::AgentQueueRuntimeRead<'_>>,
+    ) -> Result<dure_app::AgentInputInspectionV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
         Ok(self
             .store
-            .inspect_agent_input(&request.interaction_session_id, &request.client_message_id)
+            .inspect_agent_input_with_wait(
+                &request.interaction_session_id,
+                &request.client_message_id,
+                runtime,
+            )
             .await?)
     }
 
@@ -805,20 +823,27 @@ where
         S: dure_app::AgentQueuedTurnStore,
     {
         if provider.steers()
-            && let Some(prepared) = self
+            && let Some(steer) = self
                 .store
-                .prepare_queued_agent_steer(
+                .claim_queued_agent_steer(
                     &binding.interaction_session_id,
                     &binding.runtime,
                     now_ms()?,
                 )
                 .await?
         {
-            let intent = prepared.intent.clone();
+            let intent = steer.effect.intent.clone();
             // Its sender was answered when it was queued, so nobody waits
-            // for this steer.
+            // for this steer. What someone sent is unconfirmed all the same:
+            // its provider may have taken it and is not given it twice, and
+            // the store says so under the message (#4301).
+            let unanswered = if steer.sent {
+                Unanswered::Unconfirmed
+            } else {
+                Unanswered::Refused
+            };
             return self
-                .execute_prepared_steer(provider, &intent, prepared, Unanswered::Refused)
+                .execute_prepared_steer(provider, &intent, steer.effect, unanswered)
                 .await
                 .map(Some);
         }

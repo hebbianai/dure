@@ -3,7 +3,7 @@ import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { conversationRequest, inspectConversation, sendChatInput } from "./chat-input.mjs";
+import { conversationRequest, inspectChatInput, inspectConversation, sendChatInput, supportsInputWait } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
 import { queuedReceiptNotice, queueWaitNotice, readQueueWait } from "./chat-queue-wait.mjs";
 import { toClientRoutes } from "./client-outbox-send.mjs";
@@ -391,26 +391,32 @@ async function dormantCommandRefusal(agentId, text, scope) {
   return conversation && chatCommandRefusal(text, conversation);
 }
 
-/** How long a receipt waits to learn what its queued message waits on. */
+/** How long a receipt waits, in all, to learn what its message waits for. */
 const QUEUE_WAIT_READ_MS = 5_000;
 
 /** What the message `input` waits on when its backend queued it because the
  * agent's provider isn't running: the notice `dure wait --message` gives for
  * it (chat-queue-wait.mjs). The message is queued either way: a read that
- * fails, or that outlasts the time the two reads share, says nothing and
- * never holds the receipt. */
-async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions) {
-  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+ * fails, or that outlasts `signal`, says nothing and never holds the receipt. */
+async function queueWaitOf({ agentId, sessionId: interactionSessionId }, { backend, requestBackend }, listSessions, signal) {
   const wait = await readQueueWait({ agentId, interactionSessionId }, { backend, requestBackend, listSessions, signal });
   return queueWaitNotice(wait, { agentId, backendId: backend.profile.id });
 }
 
-/** What the receipt of the queued message `input` says, as its diagnostic. */
-async function queuedDiagnostic(input, scope, listSessions) {
+/** The send already succeeded. A failed inspection can't undo it, and a
+ * provider may hold even a message delivered straight into a turn. */
+async function chatDiagnostic(input, scope, listSessions) {
   const { agentId, providerGone, dispatched, receipt } = input;
+  const signal = AbortSignal.timeout(QUEUE_WAIT_READ_MS);
+  const wait = providerGone ? await queueWaitOf(input, scope, listSessions, signal) : undefined;
+  if (!wait && supportsInputWait(scope.backend)) {
+    const call = conversationRequest({ ...scope, signal });
+    const inspected = await inspectChatInput(call, scope.backend, input.sessionId, receipt.inputId).catch(() => undefined);
+    if (inspected?.wait) receipt.wait = inspected.wait;
+  }
+  if (receipt.delivery !== "queued" && !receipt.wait) return undefined;
   return queuedReceiptNotice({
-    agentId, providerGone, dispatched,
-    wait: providerGone ? await queueWaitOf(input, scope, listSessions) : undefined,
+    agentId, providerGone, dispatched, wait, inputWait: receipt.wait,
     follow: receipt.receiptPath
       ? dureCommandLine(["wait", "--message", receipt.receiptPath, "--json"])
       : commandOn(["transcript", agentId], scope.backend),
@@ -448,8 +454,7 @@ async function sendToChatAgent(agent, text, opts, { environment, listSessions, .
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
       : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
-    const diagnostic = input.receipt.delivery === "queued"
-      ? await queuedDiagnostic(input, scope, listSessions) : undefined;
+    const diagnostic = await chatDiagnostic(input, scope, listSessions);
     const receipt = wake.woke ? { ...input.receipt, woke: true } : input.receipt;
     return { agent, input: { ...input, receipt, ...(diagnostic ? { diagnostic } : {}) } };
   } catch (error) {

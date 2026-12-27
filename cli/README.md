@@ -41,6 +41,12 @@ runs processes keeps its name until they exit, and nothing is deleted.
 other live process trees and the shared hook scripts, and `dure computer`
 permission failures name the copy macOS checks for the session.
 
+Its `refusals` section counts the starts, account moves and restarts that a check
+stopped on this computer in the last 30 days, by first reason, and whether the
+next try got through. It reads the local backend's records without starting the
+backend, sends nothing and never changes the exit status. `coverage: partial`
+means that some refusals leave no record yet; `not_recorded` names them.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect
@@ -179,7 +185,9 @@ Every send starts terminal and chat input with a header the CLI builds:
 Chat agent's tool shell, named as the app lists it or, when the app does not list
 it, by its Run), or `[dure send · unregistered]` otherwise. A tracked message carries it as its
 title. `--from NAME` adds a self-chosen ` · label NAME`, and a provider command
-such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run
+such as `/compact` (input whose first word is `/name`) is sent without the header, or refused where it would not run,
+as in a terminal that takes a long one for pasted text: over 800 characters or 3 lines in
+Claude Code, over 1,000 characters in Codex
 (`dure send --help`). The header marks input an
 agent or script sent; a missing header does not prove that a person typed the
 text, so approvals for money, limits or credentials must come from the person in

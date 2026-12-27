@@ -100,6 +100,7 @@ fn runtime_lifecycle_is_fully_advertised() {
         "agent_conversation.activity.wait.v1",
         // The form that also dates a live compaction (#4421).
         "agent_conversation.activity.compaction.v1",
+        "agent_conversation.inspect_input.wait.v1",
         // And when an open request began (#4149).
         "agent_conversation.activity.since.v1",
         // `dure runs resume` relaunches a Chat Agent whose provider ended.

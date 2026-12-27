@@ -1,10 +1,11 @@
 //! Bounded transport for the managed Claude hook. The Host's state-report
 //! broker decides each event (#1277): the published hook names the app's
 //! validated `hmux-runtime` in `DURE_HMUX_RUNTIME_EXECUTABLE`, and the event
-//! goes to that runtime's broker whether or not the app runs.
+//! goes to that runtime's broker whether or not the app runs. Once it has
+//! reported a question, the hook goes on as the broker that waits for the
+//! person's answers and prints them for Claude (#2359).
 
 mod coalescing;
-mod short_summary;
 
 use std::{
     collections::BTreeMap,
@@ -13,10 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dure_provider_hooks::native_approval::{
-    CLAUDE_SLIM_TEXT_CHARS, CLAUDE_UNSANDBOXED_FIELD, claude_approval_summary_fields,
-    claude_bounded_tool_input,
+use dure_provider_hooks::{
+    native_approval::{
+        CLAUDE_SLIM_TEXT_CHARS, CLAUDE_UNSANDBOXED_FIELD, claude_approval_summary_fields,
+        claude_bounded_tool_input,
+    },
+    native_question::claude_answerable_question,
 };
+use hmux_client::AgentStateReportOutcome;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
@@ -204,7 +209,6 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
         "hook_event_name",
         "session_id",
         "source",
-        "trigger",
         "prompt_id",
         "notification_type",
         "error",
@@ -308,9 +312,30 @@ fn coalesce(
     }
 }
 
+/// A question the Host took the report of, for the wait that follows it.
+#[derive(Debug)]
+struct ReportedQuestion {
+    reporter: hmux_client::ManagedClaudeHookReporter,
+    fence: hmux_client::SessionFence,
+    event: Value,
+    sequence: u64,
+}
+
+impl ReportedQuestion {
+    /// Goes on as the broker that waits for its answers, for as long as
+    /// Claude lets this hook run. Returns only when that broker can not start.
+    fn wait(self) -> HookFailure {
+        let _ = self
+            .reporter
+            .become_question_wait(self.fence, self.event, self.sequence);
+        HookFailure::Unavailable
+    }
+}
+
 /// Hand the event to `runtime`'s broker, which decides it with the
 /// provider-owned rules and delivers it to the exact Host generation. `root`,
-/// when there is one, keeps the coalescing stamps (`coalesce`).
+/// when there is one, keeps the coalescing stamps (`coalesce`). Returns the
+/// question the event asks, when the hook can wait for answers to it.
 async fn report_to_broker(
     runtime: PathBuf,
     root: Option<PathBuf>,
@@ -318,10 +343,10 @@ async fn report_to_broker(
     sequence: u64,
     parent_process: Option<u32>,
     raw: Vec<u8>,
-) -> Result<(), HookFailure> {
+) -> Result<Option<ReportedQuestion>, HookFailure> {
     let input = bounded_body(raw)?;
     let Ok(stamp) = coalesce(root.as_deref(), &input, &fence) else {
-        return Ok(());
+        return Ok(None);
     };
     let event: Value =
         serde_json::from_slice(&input.body).map_err(|_| HookFailure::InvalidInput)?;
@@ -329,22 +354,29 @@ async fn report_to_broker(
         .parent()
         .map(Path::to_path_buf)
         .ok_or(HookFailure::Unavailable)?;
-    let reported = tokio::task::spawn_blocking(move || {
-        hmux_client::ManagedClaudeHookReporter::new(runtime, directory).report(
-            fence,
-            event,
+    let reporter = hmux_client::ManagedClaudeHookReporter::new(runtime, directory);
+    let question = event
+        .as_object()
+        .and_then(claude_answerable_question)
+        .map(|_| ReportedQuestion {
+            reporter: reporter.clone(),
+            fence: fence.clone(),
+            event: event.clone(),
             sequence,
-            parent_process,
-        )
+        });
+    let reported = tokio::task::spawn_blocking(move || {
+        reporter.report(fence, event, sequence, parent_process)
     })
     .await
     .map_err(|_| HookFailure::Unavailable)?;
     match reported {
-        Ok(_) => {
+        Ok(receipt) => {
             if let Some(stamp) = &stamp {
                 stamp.record();
             }
-            Ok(())
+            // A report sent again, because its answer was lost, is no news to
+            // the Host. The wait names that report, so the Host decides.
+            Ok(question.filter(|_| receipt.outcome != AgentStateReportOutcome::DroppedExited))
         }
         Err(error) if error.code() == "hmux_claude_hook_report_refused" => {
             Err(HookFailure::NotApplied)
@@ -399,7 +431,7 @@ fn completed(delivered: Result<(), HookFailure>, guided: bool) -> Result<(), Hoo
 /// event decides how long that is. Provider input is never included in failure
 /// output.
 pub async fn run() -> Result<(), HookFailure> {
-    let sequence = source_sequence();
+    let sequence = source_sequence()?;
     let environment = FENCE_VARIABLES
         .iter()
         .filter_map(|variable| {
@@ -409,7 +441,7 @@ pub async fn run() -> Result<(), HookFailure> {
         })
         .collect();
     let parent_process = hook_parent_process();
-    let fence = session_fence(&environment);
+    let fence = session_fence(&environment)?;
     let runtime = std::env::var_os(RUNTIME_ENV)
         .map(PathBuf::from)
         .filter(|runtime| runtime.is_absolute());
@@ -425,49 +457,6 @@ pub async fn run() -> Result<(), HookFailure> {
     .await
     .map_err(|_| HookFailure::InputUnavailable)?
     .map_err(|_| HookFailure::InputUnavailable)?;
-    // Claude includes PreCompact output in the summary. Even broken
-    // input may be that hook. Only a verified oversized summary warrants output.
-    let event = serde_json::from_slice::<Value>(&raw).ok();
-    let Some(name) = event
-        .as_ref()
-        .and_then(|event| event["hook_event_name"].as_str())
-    else {
-        return Ok(());
-    };
-    if name == "PreCompact" {
-        if let (Some(runtime), Ok(fence), Ok(sequence)) = (runtime, fence, sequence) {
-            let deadline = started + Duration::from_millis(250);
-            let scan = tokio::task::spawn_blocking(move || short_summary::needed(event.as_ref()?));
-            let delivered = tokio::time::timeout_at(
-                deadline.into(),
-                report_to_broker(
-                    runtime,
-                    coalescing::stamp_root(),
-                    fence,
-                    sequence,
-                    parent_process,
-                    raw,
-                ),
-            )
-            .await;
-            if matches!(delivered, Ok(Ok(())))
-                && matches!(
-                    tokio::time::timeout_at(deadline.into(), scan).await,
-                    Ok(Ok(Some(true)))
-                )
-                && Instant::now() < deadline
-            {
-                let _ = writeln!(
-                    std::io::stdout().lock(),
-                    "{}",
-                    short_summary::INSTRUCTION.trim()
-                );
-            }
-        }
-        return Ok(());
-    }
-    let sequence = sequence?;
-    let fence = fence?;
     // A compaction reports a start too, but can come inside a turn.
     let begins_session = session_start(&raw)
         .is_some_and(|event| event.get("source").and_then(Value::as_str) != Some("compact"));
@@ -499,7 +488,12 @@ pub async fn run() -> Result<(), HookFailure> {
         .map_err(|_| HookFailure::Timeout)
         .and_then(|delivered| delivered),
         None => Err(HookFailure::RuntimeMissing),
-    };
+    }
+    .and_then(|question| match question {
+        // The report is over, and so is its budget.
+        Some(question) => Err(question.wait()),
+        None => Ok(()),
+    });
     completed(delivered, guidance.is_some())
 }
 

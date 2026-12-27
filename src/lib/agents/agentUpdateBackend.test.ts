@@ -97,6 +97,33 @@ beforeEach(() => {
 });
 
 describe("an agent's restart", () => {
+	it("waits instead of sending a second restart while one is applying", async () => {
+		mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost: { state: "applying", operationId: "held-1" } });
+		// The dialog derives the line from the current operation. The run
+		// must not keep saying Restarting until its next retry after it clears.
+		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting", message: "" });
+		expect(mocks.hibernate).not.toHaveBeenCalled();
+	});
+
+	it("still updates a healthy agent when another record broke the journal", async () => {
+		mocks.inspect.mockResolvedValueOnce({ ...stable(4), pendingNativeRehost: { state: "unavailable" } });
+		mocks.hibernate.mockResolvedValueOnce(stable(5));
+		await expect(update(candidate)).resolves.toEqual({ kind: "updated" });
+		expect(mocks.hibernate).toHaveBeenCalledOnce();
+	});
+
+	it("shows an applying restart immediately after its request fails", async () => {
+		const pendingNativeRehost = { state: "applying", operationId: "held-1" };
+		mocks.inspect.mockResolvedValueOnce(stable(4)).mockResolvedValueOnce({
+			...stable(4), pendingNativeRehost, sessionId: "session-1", workspaceId: "workspace-1",
+			launchSelection: { model: null, effort: null, permissionMode: "default" },
+		});
+		mocks.hibernate.mockRejectedValueOnce(new Error("lost reply"));
+		await expect(update(candidate)).resolves.toMatchObject({ kind: "waiting" });
+		expect(mocks.inspect).toHaveBeenCalledTimes(2);
+		expect(useStore.getState().agentRuntimeLaunchPresentation[AGENT]?.pendingNativeRehost).toEqual(pendingNativeRehost);
+	});
+
 	it("follows the committed runtime when the restart answers that it runs", async () => {
 		mocks.inspect.mockResolvedValueOnce(stable(4));
 		mocks.hibernate.mockResolvedValueOnce(stable(5));

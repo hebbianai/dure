@@ -50,7 +50,8 @@ describe("observedProviderExit", () => {
 		expect(observedTurnCompleted({ ...snapshot, queuedInputs: {
 			interactionSessionId: "interaction-1", inputs: [{ clientMessageId: "msg", sequence: 1, preview: "Go" }], nextAfter: null,
 		} })).toBe(false);
-		expect(observedTurnCompleted(page([]))).toBe(false);
+		expect(observedTurnCompleted(page([ready]))).toBeUndefined();
+		expect(observedTurnCompleted(page([]))).toBeUndefined();
 	});
 
 	it("keeps a background command until its own tool call ends, even after a turn completes", () => {

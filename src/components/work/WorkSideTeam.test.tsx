@@ -19,6 +19,7 @@ import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { NO_PREVIOUS_BACKEND, usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
@@ -239,6 +240,37 @@ describe("WorkSideTeam", () => {
 			t("work.side.tab.work"),
 			t("work.side.tab.files"),
 		]);
+	});
+
+	it("reads the claims again once this computer's backend is up (#4418)", async () => {
+		const tell = (start: "starting" | "up" | null) =>
+			act(async () => usePreviousBackendStore.setState({ shown: { ...NO_PREVIOUS_BACKEND, start } }));
+		await tell("starting");
+		mocks.readWorkClaims.mockRejectedValueOnce(new Error("not started yet"));
+		mocks.readWorkClaims.mockResolvedValue({
+			complete: true,
+			claims: [
+				{
+					schemaVersion: 1,
+					claimedAtMs: 1,
+					updatedAtMs: 2,
+					claim: { repository: "/work/dure/.git", holder: "h", sessionId: workerA.sessionId, issue: "412", paths: [] },
+				},
+			],
+		});
+		mocks.ghIssueSummaries.mockResolvedValue(new Map());
+		mocks.agentPullRequest.mockResolvedValue({ kind: "none" });
+		render(
+			<TooltipProvider>
+				<WorkSideTeam agent={lead} />
+			</TooltipProvider>,
+		);
+		await act(async () => {});
+		expect(screen.queryByText(/412/)).toBeNull();
+		await tell("up");
+		await waitFor(() => expect(screen.getAllByText(/412/).length).toBeGreaterThan(0));
+		expect(mocks.readWorkClaims).toHaveBeenCalledTimes(2);
+		await tell(null);
 	});
 
 	it("renders Waits for you, In progress, folded Finished with chevron, issue #N, and PR #N labels via agentPullRequest", async () => {
