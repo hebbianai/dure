@@ -1,8 +1,9 @@
 //! The named pipe behind [`LocalStream`](super::LocalStream), with the shape
 //! of tokio's Unix socket.
 //!
-//! A pipe has no half-close: shutting a stream down only flushes it, and the
-//! other end reads the end once this one is dropped.
+//! A pipe has no half-close: the other end reads the end once this one is
+//! dropped. Shutting a stream down waits until the system has taken all that
+//! was written, which then reaches the other end also when this process ends.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, IntoRawHandle as _};
@@ -27,8 +28,6 @@ use super::PeerRefused;
 /// How long a client waits before it asks again for a pipe whose ends are all
 /// taken. The listener makes the next end as it accepts one.
 const BUSY_WAIT: Duration = Duration::from_millis(5);
-/// A client was there and left before it was accepted (`ERROR_NO_DATA`).
-const ERROR_NO_DATA: i32 = 232;
 
 /// One end of a connection.
 #[derive(Debug)]
@@ -81,7 +80,8 @@ fn taken(peer: Result<KernelPeerCredential, PeerIdentityError>) -> Result<(), Pe
     match peer {
         Ok(_) => Ok(()),
         Err(PeerIdentityError::SecurityPostureMismatch) => Err(PeerRefused::OtherRights),
-        Err(_) => Err(PeerRefused::OtherAccount),
+        Err(PeerIdentityError::IdentityMismatch { .. }) => Err(PeerRefused::OtherAccount),
+        Err(_) => Err(PeerRefused::Unknown),
     }
 }
 
@@ -118,12 +118,15 @@ impl AsyncWrite for LocalStream {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.poll_flush(context)
+        // A write is taken before it is done, and flushing doesn't wait for
+        // it. The next write does, also one of nothing.
+        self.poll_write(context, &[]).map_ok(|_| ())
     }
 }
 
-/// Serves an address, and holds its name as long as it lives: an end that
-/// waits for the next client is there at all times.
+/// Serves an address, and holds its name as long as it lives. The end for the
+/// next client is made before the last one is handed out, so the name is never
+/// free in between.
 #[derive(Debug)]
 pub struct LocalListener {
     address: PathBuf,
@@ -148,15 +151,11 @@ impl LocalListener {
     ///
     /// # Errors
     /// When no further end can be made. The client keeps waiting, and the next
-    /// call takes it.
+    /// call takes it. One that left before it was accepted is handed out too,
+    /// and reads as ended.
     pub async fn accept(&self) -> io::Result<(LocalStream, ())> {
         let mut next = self.next.lock().await;
-        while let Err(error) = next.connect().await {
-            if error.raw_os_error() != Some(ERROR_NO_DATA) {
-                return Err(error);
-            }
-            next.disconnect()?;
-        }
+        next.connect().await?;
         let further = server_end(&self.address, false)?;
         let accepted = std::mem::replace(&mut *next, further);
         Ok((LocalStream(End::Server(accepted)), ()))
@@ -209,6 +208,30 @@ mod tests {
         };
         let (received, ()) = tokio::join!(client, server);
         assert_eq!(received, sent);
+    }
+
+    #[tokio::test]
+    async fn shutting_down_waits_until_all_of_it_is_taken() {
+        let address = address();
+        let listener = LocalListener::bind(&address).unwrap();
+        let sent = vec![7_u8; 1 << 20];
+        let mut client = LocalStream::connect(&address).await.unwrap();
+        let (mut server, ()) = listener.accept().await.unwrap();
+        // More than the pipe holds, in one write that is still under way.
+        let mut taken = 0;
+        while let Ok(Ok(more)) =
+            tokio::time::timeout(Duration::from_millis(200), server.write(&sent[taken..])).await
+        {
+            taken += more;
+        }
+        let early = tokio::time::timeout(Duration::from_millis(200), server.shutdown()).await;
+        assert!(early.is_err(), "{taken} bytes are not read yet");
+        let mut received = vec![0; taken];
+        let (ended, read) = tokio::join!(server.shutdown(), client.read_exact(&mut received));
+        ended.unwrap();
+        read.unwrap();
+        drop(server);
+        assert_eq!(received, sent[..taken]);
     }
 
     #[tokio::test]

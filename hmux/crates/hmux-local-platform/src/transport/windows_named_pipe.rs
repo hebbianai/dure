@@ -801,9 +801,10 @@ fn accept_outcome(interrupt: &ListenerInterrupt) -> Result<(), TransportError> {
 /// to, for a caller that does its own reading and writing. It is overlapped.
 ///
 /// This account owns the pipe, also when the process runs as administrator,
-/// and only it and the system may open it. A client on another computer is
-/// refused. With `first` the name must be free; without, the pipe must exist
-/// already, and its access list stays as the first end set it.
+/// and only it and the system may open it, and none of its sandboxed programs
+/// (low integrity). A client on another computer is refused. With `first` the
+/// name must be free; without, this adds an end to the pipe that is there,
+/// whose access list stays as its first end set it.
 ///
 /// # Errors
 /// When the name is taken, or the pipe can't be created.
@@ -878,10 +879,11 @@ fn create_pipe_instance(
     encoded_address: &[u16],
     first: bool,
 ) -> Result<OwnedHandle, TransportError> {
-    let descriptor = PrivateSecurityDescriptor::new().map_err(|error| TransportError::Io {
-        operation: "create private Hmux named-pipe security descriptor",
-        source: error.into_io(),
-    })?;
+    let descriptor =
+        PrivateSecurityDescriptor::for_pipes().map_err(|error| TransportError::Io {
+            operation: "create private Hmux named-pipe security descriptor",
+            source: error.into_io(),
+        })?;
     let attributes = descriptor.attributes();
     let first_flag = if first {
         FILE_FLAG_FIRST_PIPE_INSTANCE

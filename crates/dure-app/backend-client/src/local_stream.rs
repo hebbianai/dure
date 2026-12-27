@@ -13,10 +13,12 @@ pub use windows::{LocalListener, LocalStream};
 /// Why the other end of a connection is not taken.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PeerRefused {
-    /// It belongs to another account, or whose it is can't be read.
+    /// It belongs to another account.
     OtherAccount,
     /// One side runs as administrator on Windows and the other does not.
     OtherRights,
+    /// It could not be asked, as when it has just ended.
+    Unknown,
 }
 
 impl std::fmt::Display for PeerRefused {
@@ -26,6 +28,7 @@ impl std::fmt::Display for PeerRefused {
             Self::OtherRights => {
                 "one side runs as administrator and the other does not; start both the same way"
             }
+            Self::Unknown => "whose the other end is could not be checked",
         })
     }
 }
@@ -59,12 +62,33 @@ pub fn comes_from_this_account(stream: &LocalStream) -> Result<(), PeerRefused> 
 
 #[cfg(unix)]
 fn same_user(stream: &LocalStream) -> Result<(), PeerRefused> {
-    let peer = stream.peer_cred().map_err(|_| PeerRefused::OtherAccount)?;
+    let peer = stream.peer_cred().map_err(|_| PeerRefused::Unknown)?;
+    of_this_account(peer.uid())
+}
+
+#[cfg(unix)]
+fn of_this_account(uid: u32) -> Result<(), PeerRefused> {
     // SAFETY: `geteuid` reads this process's effective user id and cannot
     // fail.
-    if peer.uid() == unsafe { libc::geteuid() } {
+    if uid == unsafe { libc::geteuid() } {
         Ok(())
     } else {
         Err(PeerRefused::OtherAccount)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_accounts_other_end_is_taken() {
+        // SAFETY: `geteuid` cannot fail.
+        let us = unsafe { libc::geteuid() };
+        assert_eq!(of_this_account(us), Ok(()));
+        assert_eq!(
+            of_this_account(us.wrapping_add(1)),
+            Err(PeerRefused::OtherAccount)
+        );
     }
 }

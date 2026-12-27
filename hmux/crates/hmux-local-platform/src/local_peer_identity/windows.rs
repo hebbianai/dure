@@ -80,8 +80,8 @@ pub fn verify_named_pipe_same_user(
 }
 
 /// Client-side counterpart to impersonating a named-pipe client. The pipe
-/// itself has to belong to this account: only this account can make it so,
-/// while a process number can be given out again. The kernel also reports the
+/// itself has to belong to this account: another ordinary account can't make it
+/// so, while a process number can be given out again. The kernel also reports the
 /// process that made the connected server end; its token binds the
 /// same-user/elevation proof to this carrier rather than trusting the
 /// manifest's pipe name alone.
@@ -259,7 +259,7 @@ mod tests {
         );
         let mut encoded = name.encode_utf16().collect::<Vec<_>>();
         encoded.push(0);
-        let descriptor = PrivateSecurityDescriptor::new().unwrap();
+        let descriptor = PrivateSecurityDescriptor::for_pipes().unwrap();
         let attributes = descriptor.attributes();
         // SAFETY: encoded is a live NUL-terminated pipe name, and the
         // attributes outlive the call.

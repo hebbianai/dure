@@ -5,13 +5,15 @@ use super::{create_server_end, open_client_end};
 use crate::local_peer_identity::{
     PeerIdentityError, verify_named_pipe_same_user, verify_named_pipe_server_same_user,
 };
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_LISTENING};
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
@@ -32,30 +34,79 @@ fn wait_for(path: &Path) -> String {
     }
 }
 
+/// A PowerShell script that ends with the test, whatever happens in it.
+struct Script(Child);
+
+impl Script {
+    fn start(arguments: &[&OsStr]) -> Self {
+        let powershell = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .args(arguments)
+            .stdin(Stdio::null())
+            .spawn();
+        Self(powershell.unwrap())
+    }
+
+    fn finish(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while Instant::now() < deadline {
+            if let Some(ended) = self.0.try_wait().unwrap() {
+                assert!(ended.success(), "{ended}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the script did not end");
+    }
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// One byte over an overlapped end, waited for.
 fn exchange(end: &OwnedHandle, write: bool) {
     let mut byte = [1_u8];
     let mut moved = 0;
     let mut overlapped = OVERLAPPED::default();
     let handle = end.as_raw_handle().cast();
-    // SAFETY: the byte and the overlapped record outlive the operation, which
-    // GetOverlappedResult waits for.
-    let waited = unsafe {
-        if write {
-            WriteFile(handle, byte.as_ptr(), 1, null_mut(), &raw mut overlapped);
-        } else {
-            ReadFile(
-                handle,
-                byte.as_mut_ptr(),
-                1,
-                null_mut(),
-                &raw mut overlapped,
-            );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        // SAFETY: the byte and the overlapped record outlive the operation,
+        // which GetOverlappedResult waits for below.
+        let begun = unsafe {
+            if write {
+                WriteFile(handle, byte.as_ptr(), 1, null_mut(), &raw mut overlapped)
+            } else {
+                ReadFile(
+                    handle,
+                    byte.as_mut_ptr(),
+                    1,
+                    null_mut(),
+                    &raw mut overlapped,
+                )
+            }
+        };
+        let error = io::Error::last_os_error();
+        if begun != 0 || is(&error, ERROR_IO_PENDING) {
+            break;
         }
-        GetOverlappedResult(handle, &raw const overlapped, &raw mut moved, 1)
-    };
+        // No client has connected yet.
+        assert!(is(&error, ERROR_PIPE_LISTENING), "{error}");
+        assert!(Instant::now() < deadline, "no client came");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: the operation began on this live handle with this record.
+    let waited = unsafe { GetOverlappedResult(handle, &raw const overlapped, &raw mut moved, 1) };
     assert_ne!(waited, 0, "{}", io::Error::last_os_error());
     assert_eq!(moved, 1);
+}
+
+fn is(error: &io::Error, code: u32) -> bool {
+    error.raw_os_error() == i32::try_from(code).ok()
 }
 
 #[test]
@@ -70,14 +121,12 @@ fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
     let script = base.path().join("other.ps1");
     fs::write(&script, OTHER_ACCOUNT).unwrap();
     let said = base.path().join("said.txt");
-    let mut other = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg(base.path())
-        .arg(ours.file_name().unwrap())
-        .arg(theirs.file_name().unwrap())
-        .spawn()
-        .unwrap();
+    let mut other = Script::start(&[
+        script.as_os_str(),
+        base.path().as_os_str(),
+        ours.file_name().unwrap(),
+        theirs.file_name().unwrap(),
+    ]);
     let said = wait_for(&said);
     // It asked our pipe for a connection and for an end of its own.
     assert!(said.contains("connect refused"), "{said}");
@@ -94,7 +143,7 @@ fn another_account_can_neither_open_nor_pass_for_a_private_pipe() {
     );
     drop(client);
     fs::write(base.path().join("enough"), "").unwrap();
-    assert!(other.wait().unwrap().success());
+    other.finish();
 }
 
 /// Runs a script as a new account and waits for it. That one tries our pipe,
@@ -133,6 +182,50 @@ while (-not (Test-Path "$Base\enough")) { Start-Sleep -Milliseconds 100 }
   Remove-LocalUser -Name $name
 }
 "#;
+
+/// Not a test of its own: what the next one starts with low integrity, by a
+/// copy of this program in a folder that is named as the pipe is.
+#[test]
+#[ignore = "only another test starts it"]
+fn a_sandboxed_program() {
+    let program = std::env::current_exe().unwrap();
+    if program.file_stem() != Some(OsStr::new("sandboxed")) {
+        return;
+    }
+    let folder = program.parent().unwrap().file_name().unwrap();
+    let address = Path::new(r"\\.\pipe").join(folder);
+    let refused = open_client_end(&address).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_sandboxed_program_of_this_account_cannot_open_a_private_pipe() {
+    let base = tempfile::tempdir().unwrap();
+    let program = base.path().join("sandboxed.exe");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    // A program whose file has this label runs with low integrity.
+    let labelled = Command::new("icacls")
+        .arg(&program)
+        .args(["/setintegritylevel", "Low"])
+        .output()
+        .unwrap();
+    assert!(labelled.status.success(), "{labelled:?}");
+    let address = Path::new(r"\\.\pipe").join(base.path().file_name().unwrap());
+    let _server = create_server_end(&address, true).unwrap();
+    let test = module_path!().split_once("::").unwrap().1;
+    let ran = Command::new(&program)
+        .args([
+            &format!("{test}::a_sandboxed_program"),
+            "--exact",
+            "--ignored",
+        ])
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("1 passed"));
+    // Another program of this account gets in.
+    drop(open_client_end(&address).unwrap());
+}
 
 /// The two programs of one account. Each is a copy of this test program, and
 /// knows by its file name which one it is.
@@ -189,14 +282,9 @@ fn an_accounts_elevated_and_ordinary_programs_refuse_each_other() {
     let script = base.path().join("both.ps1");
     fs::write(&script, BOTH_PROGRAMS).unwrap();
     let test = module_path!().split_once("::").unwrap().1;
-    let started = Command::new("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg(base.path())
-        .arg(format!("{test}::one_of_two_programs_of_an_account"))
-        .output()
-        .unwrap();
-    assert!(started.status.success(), "{started:?}");
+    let both = format!("{test}::one_of_two_programs_of_an_account");
+    let mut started = Script::start(&[script.as_os_str(), base.path().as_os_str(), both.as_ref()]);
+    started.finish();
     for name in PROGRAMS {
         let said = wait_for(&base.path().join(name).with_extension("txt"));
         assert!(
@@ -220,14 +308,14 @@ try {
   Add-LocalGroupMember -Group Administrators -Member $name
   icacls $Base /grant "${name}:(OI)(CI)M" | Out-Null
   @"
-Start-Process $Base\elevated.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "$Test --exact --ignored"
+Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -Command $Base\elevated.exe $Test --exact --ignored *> $Base\elevated.log"
 $Base\ordinary.exe $Test --exact --ignored *> $Base\ordinary.log
 "@ | Set-Content "$Base\inner.ps1"
   $who = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
   $inner = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Base\inner.ps1`"" -Credential $who -WorkingDirectory $env:SystemRoot -WindowStyle Hidden -PassThru
   $null = $inner.Handle
   $inner.WaitForExit()
-  Get-Content $Base\ordinary.log
+  Get-Content $Base\ordinary.log, $Base\elevated.log
 } finally {
   Remove-LocalUser -Name $name
 }
