@@ -272,7 +272,6 @@ fn wanted_while(mut config: SshExecConfig, permission: &PhonePermission) -> SshE
 impl From<ConfigError> for GatewayError {
     fn from(error: ConfigError) -> Self {
         match error {
-            ConfigError::MissingAddress(_) => Unreached::NotTold,
             ConfigError::Route(_) => Unreached::Route,
             ConfigError::Untrusted(_, why) => Unreached::from(why),
             ConfigError::Password(_) => Unreached::Password,

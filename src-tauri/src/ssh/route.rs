@@ -27,8 +27,6 @@ pub(crate) enum ConfigError {
     Password(String),
     KeyFile(String),
     Invalid(String),
-    #[cfg(unix)]
-    MissingAddress(String),
 }
 
 impl From<ConfigError> for String {
@@ -39,8 +37,6 @@ impl From<ConfigError> for String {
             | ConfigError::Password(detail)
             | ConfigError::KeyFile(detail)
             | ConfigError::Invalid(detail) => detail,
-            #[cfg(unix)]
-            ConfigError::MissingAddress(detail) => detail,
         }
     }
 }

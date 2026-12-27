@@ -1037,7 +1037,7 @@ fn hub_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, ConfigError> {
     let Some(ssh) = &host.ssh else {
-        return Err(ConfigError::MissingAddress(format!(
+        return Err(ConfigError::Route(format!(
             "This computer has no SSH address for {}",
             host.name
         )));
