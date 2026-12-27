@@ -64,6 +64,7 @@ pub fn runtime(
         turn_failure: None,
         startup_gate: None,
         input_reason: None,
+        fresh_prompt: None,
     }
 }
 

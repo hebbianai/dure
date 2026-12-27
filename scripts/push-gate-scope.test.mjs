@@ -273,7 +273,12 @@ describe("push-gate-scope", () => {
   });
 
   it("gates files that a Rust job's tests read from another folder", () => {
-    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual(["desktop", "hmux-core"]);
+    expect(classifyChangedPaths(["src-tauri/resources/managed-claude-hook.py"])).toEqual([
+      "app-core",
+      "desktop",
+      "hmux-core",
+    ]);
+    expect(classifyChangedPaths(["src-tauri/src/managed_hook_rendering.rs"])).toEqual(["app-core", "desktop"]);
     expect(classifyChangedPaths(["scripts/qa/fixtures/claude-background-work.json"])).toEqual([
       "app-core",
       "qa-tooling",
@@ -530,7 +535,8 @@ describe("push-gate-scope", () => {
       ["mobile/push-service/service.mjs", ["app-core"]],
       ["src-tauri/src/lib.rs", ["desktop"]],
       ["src-tauri/src/dure_backend_transport/operations.json", ["app-core", "desktop"]],
-      ["src-tauri/resources/managed-claude-hook.py", ["desktop", "hmux-core"]],
+      ["src-tauri/src/managed_hook_rendering.rs", ["app-core", "desktop"]],
+      ["src-tauri/resources/managed-claude-hook.py", ["app-core", "desktop", "hmux-core"]],
       ["scripts/qa/fixtures/claude-background-work.json", ["app-core"]],
       ["hmux/crates/hmux-client/src/lib.rs", ["hmux-core"]],
       ["scripts/app-core-tests.mjs", ["app-core"]],

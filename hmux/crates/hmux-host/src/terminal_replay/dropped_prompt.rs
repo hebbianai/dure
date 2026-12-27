@@ -105,6 +105,7 @@ impl TerminalReplay {
             turn_completed_count: current.turn_completed_count,
             program_status: self.program_status_projection(stop.lifecycle),
             held_prompts: self.held_prompts_projection(stop.lifecycle, now),
+            fresh_prompt: self.fresh_prompt_projection(stop.lifecycle),
             ..stop
         });
         self.agent_runtime_changed_at = Some(now);

@@ -26,6 +26,12 @@ export function formatBytes(bytes: number): string {
 	return `${rounded}${UNITS[unit]}`;
 }
 
+/** A size in a sentence, as the CLI prints it: "557 MB". `formatBytes` sets
+ * the unit close for a meter's narrow column. */
+export function formatSize(bytes: number): string {
+	return formatBytes(bytes).replace(/(\d)([A-Z])/, "$1 $2");
+}
+
 /** 0~100으로 자른 정수 퍼센트. 표본이 잠깐 넘쳐도 101%를 보이지 않는다. */
 export function formatPercent(percent: number): string {
 	if (!Number.isFinite(percent)) return "0%";

@@ -505,6 +505,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         }
     }
 
@@ -550,6 +551,7 @@ mod tests {
             turn_failure: None,
             startup_gate: None,
             input_reason: None,
+            fresh_prompt: None,
         });
         serde_json::to_value(AdapterRecord::Control { body: &body }).unwrap()
     }

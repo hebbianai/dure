@@ -1,7 +1,8 @@
 //! A hook that waits for a person's answers is no attachment (#2359).
 use super::*;
 use hmux_host::local_protocol::{
-    AgentQuestionWaitOutcome, AgentStateReportCausality, NoAnswerReason,
+    AGENT_RUNTIME_STATE_CAPABILITY, AgentQuestionWaitOutcome, AgentStateReportCausality,
+    NoAnswerReason,
 };
 
 /// The Host retires on the last person's departure, as it would without the
@@ -65,10 +66,18 @@ fn an_idle_host_retires_while_a_hook_waits() {
         assert_eq!(outcome, AgentStateReportOutcome::Applied);
     }
 
-    let mut person = fixture.connect_for_retirement();
+    let mut person = fixture
+        .session
+        .connect_with_options(
+            ConnectionOptions::new(LocalAttachRole::Observer, None).with_optional_capabilities(&[
+                SESSION_RETIREMENT_CAPABILITY,
+                AGENT_RUNTIME_STATE_CAPABILITY,
+            ]),
+        )
+        .unwrap();
     let session = fixture.session.clone();
     let hook = std::thread::spawn(move || session.wait_for_question_answers(2, None));
-    wait_until_it_takes_answers(&fixture);
+    read_until_it_takes_answers(&mut person);
 
     let receipt = retry_transient_retirement_observation(|| person.depart_gracefully());
     assert_eq!(
@@ -90,29 +99,21 @@ fn an_idle_host_retires_while_a_hook_waits() {
     }
 }
 
-fn wait_until_it_takes_answers(fixture: &IdleRetirementFixture) {
+/// Reads it from the person's own connection. The Host may still count a second
+/// one, opened only to look, when the person departs.
+fn read_until_it_takes_answers(person: &mut LocalConnection) {
     let deadline = Instant::now() + STATE_WAIT;
     loop {
-        let observer = LocalSessionObserver::connect(
-            &fixture.catalog,
-            &SessionSelector::new(
-                &fixture.descriptor.session_id,
-                Some(fixture.descriptor.workspace_id.clone()),
-            ),
-            ObserverAttachOptions::default(),
-        )
-        .unwrap();
-        let state = observer
-            .attachment()
-            .initial_snapshot
-            .agent_runtime_state
-            .clone();
-        observer.detach().unwrap();
-        let request = state.and_then(|state| state.question_request);
-        if request.is_some_and(|request| request.takes_answers) {
-            return;
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "no hook waits");
+        person.set_read_timeout(Some(left)).unwrap();
+        if let FrameBody::AgentRuntimeState(state) = person.read_body().expect("no hook waits") {
+            if state
+                .question_request
+                .is_some_and(|request| request.takes_answers)
+            {
+                return;
+            }
         }
-        assert!(Instant::now() < deadline, "no hook waits");
-        std::thread::sleep(Duration::from_millis(20));
     }
 }

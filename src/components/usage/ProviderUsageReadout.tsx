@@ -139,7 +139,7 @@ export function ProviderUsageReadout({
 			{metrics.map((metric) => (
 				<Metric key={metric.label} {...metric} />
 			))}
-			<UsageDivider />
+			{metrics.length > 0 && <UsageDivider />}
 			<div
 				className={cn(
 					"flex flex-col justify-center gap-1 px-2 py-2 text-xs leading-[18px] text-muted-foreground",
