@@ -133,8 +133,11 @@ export async function attachStructuredTerminalRecords(
 		};
 	}
 	const carrier = createStructuredTerminalCarrierDecoder();
+	// A view holds its latest picture itself, so following it keeps no second.
 	const keepEnd =
-		endKey && keepUnseenTerminalEnd(endKey, unseen, () => receipt);
+		endKey &&
+		(access !== "writer" || request.onScreen) &&
+		keepUnseenTerminalEnd(endKey, unseen, () => receipt);
 	const decoder = {
 		push(raw: ArrayBuffer) {
 			const record = carrier.push(raw);
