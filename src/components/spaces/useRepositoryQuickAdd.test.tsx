@@ -281,7 +281,6 @@ describe("repository quick Add Agent action", () => {
 		expect(mocks.openAgentPanel).toHaveBeenCalledExactlyOnceWith("space-1", agent, position);
 		expect(mocks.leaveStartRefusalOnPane).toHaveBeenCalledExactlyOnceWith(
 			{ desktopId: "space-1", panelId: "agent:remote-1" },
-			agent,
 			refusal,
 		);
 		expect(mocks.showErrorToast).not.toHaveBeenCalled();

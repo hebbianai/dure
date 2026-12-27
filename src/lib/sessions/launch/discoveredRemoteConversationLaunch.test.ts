@@ -29,6 +29,7 @@ vi.mock("@/lib/workspace/dock/panelFocusHandoff", async (importOriginal) => ({
 }));
 
 import { ServerSignInNeededError } from "@/lib/agents/serverSignIn";
+import { t } from "@/lib/i18n";
 import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
 import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
@@ -443,6 +444,22 @@ describe("launchDiscoveredRemoteConversationPane", () => {
 		mocks.openAgentPanel.mockReturnValueOnce("agent:again");
 		await expect(launch()).resolves.toEqual(agent);
 		expect(cause("agent:again")).toBe(refusal.message);
+		expect(useStore.getState().agents).toEqual([agent]);
+	});
+
+	it("says why in the dialog for an Agent that ran before, whose pane would show its end", async () => {
+		const agent = remoteAgent({ id: "ran-before" });
+		useStore.setState({ projects: [remoteProject], agents: [agent] });
+		mocks.ensureRemoteRuntime.mockRejectedValueOnce(
+			new ServerSignInNeededError("Work", "build-box"),
+		);
+
+		await expect(launch()).rejects.toThrow(
+			new Error(
+				t("agents.serverSignIn.refused", { account: "Work", host: "build-box" }),
+			),
+		);
+		expect(mocks.openAgentPanel).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([agent]);
 	});
 

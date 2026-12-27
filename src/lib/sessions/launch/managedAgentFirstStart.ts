@@ -217,17 +217,14 @@ async function startShownInPane(
 	return started;
 }
 
-/** Leaves why the Agent's start was refused on the pane that now shows it, where
- * the way on is offered. Starts nothing. */
+/** Leaves why the first start of an Agent was refused on its pane in this window,
+ * where the way on is offered. Starts nothing. */
 export function leaveStartRefusalOnPane(
 	pane: PaneLocation,
-	agent: Agent,
 	refusal: unknown,
 ): void {
 	void recoverPanesInTurn([pane], "first_start", async (_pane, fail) => {
-		fail(errorMessage(refusal), {
-			sessionNeverStarted: managedAgentAwaitsFirstStart(agent),
-		});
+		fail(errorMessage(refusal), { sessionNeverStarted: true });
 		return false;
 	});
 }

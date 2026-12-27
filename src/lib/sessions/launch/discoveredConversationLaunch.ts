@@ -19,7 +19,10 @@ import {
 	isDureProviderConversationRefV1,
 	LOCAL_BACKEND_PROFILE,
 } from "@/lib/ipc/dureProtocolIdentity";
-import { leaveStartRefusalOnPane } from "@/lib/sessions/launch/managedAgentFirstStart";
+import {
+	leaveStartRefusalOnPane,
+	managedAgentAwaitsFirstStart,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import {
 	advanceRemoteManagedAgentRuntime,
 	ensureRemoteManagedAgentRuntime,
@@ -132,8 +135,10 @@ async function resumeRemoteConversationOwner(
 				).then(
 					(advanced) => advanced.agent,
 					(cause: unknown) => {
-						// Its pane asks how to sign in on the server.
-						if (!serverSignInNeeded(cause)) throw cause;
+						const signIn = serverSignInNeeded(cause);
+						if (!signIn) throw cause;
+						// The pane of one that ran before asks once it is resumed there.
+						if (!managedAgentAwaitsFirstStart(agent)) throw new Error(signIn);
 						refusal = cause;
 						return agent;
 					},
@@ -145,14 +150,21 @@ async function resumeRemoteConversationOwner(
 	).find((pane) => pane.agentId === resumed.id);
 	if (existing) {
 		navigateToPanel(existing.desktopId, existing.panelId);
-		if (refusal) leaveStartRefusalOnPane(existing, resumed, refusal);
+		if (refusal) {
+			// Another window's pane doesn't know this start was refused.
+			const here = mountedDockviewEntries().some(
+				([mounted]) => mounted === existing.desktopId,
+			);
+			if (!here) throw new Error(serverSignInNeeded(refusal));
+			leaveStartRefusalOnPane(existing, refusal);
+		}
 		return resumed;
 	}
 	const panelId = openAgentPanel(desktopId, resumed);
 	if (!panelId) {
 		throw new Error("managed conversation target desktop is not mounted");
 	}
-	if (refusal) leaveStartRefusalOnPane({ desktopId, panelId }, resumed, refusal);
+	if (refusal) leaveStartRefusalOnPane({ desktopId, panelId }, refusal);
 	return resumed;
 }
 
@@ -417,7 +429,6 @@ export function launchDiscoveredRemoteConversationPane(input: {
 			if (panelId) {
 				leaveStartRefusalOnPane(
 					{ desktopId, panelId },
-					admission.agent,
 					admission.error,
 				);
 				return admission.agent;

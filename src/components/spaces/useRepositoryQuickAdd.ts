@@ -242,7 +242,7 @@ export function useRepositoryQuickAdd(
 							() => {
 								const panelId = openAgentPanel(desktopId, agent, position);
 								if (panelId) {
-									leaveStartRefusalOnPane({ desktopId, panelId }, agent, cause);
+									leaveStartRefusalOnPane({ desktopId, panelId }, cause);
 								}
 							},
 							{ kind: "open-agent", agentId: agent.id },
