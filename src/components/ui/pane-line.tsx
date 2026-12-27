@@ -66,6 +66,22 @@ type FoldLineProps = Omit<ComponentProps<"section">, "ref" | "children"> &
 const EDGE_FADE =
 	"data-[more-above]:[--fold-fade-top:1rem] data-[more-below]:[--fold-fade-bottom:1.5rem] [mask-image:linear-gradient(to_bottom,transparent,black_var(--fold-fade-top,0px),black_calc(100%_-_var(--fold-fade-bottom,0px)),transparent)]";
 
+/** One list that fades only at an edge with more rows out of sight. */
+export function FadingRows({ children, className }: { children: ReactNode; className?: string }) {
+	const rows = useRef<HTMLDivElement>(null);
+	const edges = useScrollEdges(rows);
+	return (
+		<div
+			ref={rows}
+			data-more-above={edges.above || undefined}
+			data-more-below={edges.below || undefined}
+			className={cn("overflow-y-auto", EDGE_FADE, className)}
+		>
+			{children}
+		</div>
+	);
+}
+
 /** A part of a pane folded to its PaneLine: a dot and the words that sum the
  * part up, unfolding to its rows. The rows take their own height up to a
  * cap, scroll under it, and fade at an end that hides more (EDGE_FADE). */
@@ -81,8 +97,6 @@ export function FoldLine(props: FoldLineProps) {
 		onOpenChange: _onOpenChange,
 		...section
 	} = props;
-	const rows = useRef<HTMLDivElement>(null);
-	const edges = useScrollEdges(rows);
 	return (
 		<PaneLine className={cn("text-muted-foreground", className)} {...section}>
 			<Disclosure
@@ -94,14 +108,7 @@ export function FoldLine(props: FoldLineProps) {
 					</span>
 				}
 			>
-				<div
-					ref={rows}
-					data-more-above={edges.above || undefined}
-					data-more-below={edges.below || undefined}
-					className={cn("max-h-48 overflow-y-auto", EDGE_FADE, rowsClassName)}
-				>
-					{children}
-				</div>
+				<FadingRows className={cn("max-h-48", rowsClassName)}>{children}</FadingRows>
 			</Disclosure>
 		</PaneLine>
 	);

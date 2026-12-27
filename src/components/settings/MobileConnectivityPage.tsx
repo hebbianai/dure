@@ -31,7 +31,7 @@ import {
 	SentenceWithLink,
 	Step,
 	StepActions,
-	StepCounter,
+	StepHeading,
 } from "@/components/settings/PairingSteps";
 import { ServerPairStep } from "@/components/settings/ServerPairStep";
 import { ServerPhones } from "@/components/settings/ServerPhones";
@@ -89,9 +89,11 @@ interface Offer extends PairingCode {
 
 export function MobileConnectivityPage({
 	onShowBackend,
+	onShowUpdates,
 }: {
 	/** Open one server's row in Settings → Servers. */
 	onShowBackend?: (profileId: string) => void;
+	onShowUpdates?: () => void;
 } = {}) {
 	const host = useHubHostState();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
@@ -388,6 +390,11 @@ export function MobileConnectivityPage({
 			</>
 		);
 
+	// The connection turns on as the code appears. Keep its note by the
+	// actions so losing the line doesn't move the step counter.
+	const connectionNote = body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
+		<ConnectionOffNote route={host.route} />
+	);
 	return (
 		<>
 			<PageTitle
@@ -395,9 +402,7 @@ export function MobileConnectivityPage({
 				desc={hasServers ? undefined : t("settings.mobile.subtitle")}
 			>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
-				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
-					<ConnectionOffNote route={host.route} />
-				)}
+				{body !== "install" && body !== "servers" && connectionNote}
 			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
 			{body !== "notice" &&
@@ -434,7 +439,7 @@ export function MobileConnectivityPage({
 			) : body === "install" ? (
 				<>
 					<InstallStep total={steps} />
-					<StepActions onContinue={start} busy={busy && !hasServers} />
+					<StepActions onContinue={start} busy={busy && !hasServers} note={connectionNote} />
 				</>
 			) : body === "servers" ? (
 				<>
@@ -446,6 +451,7 @@ export function MobileConnectivityPage({
 					/>
 					<StepActions
 						onContinue={beginPairing}
+						note={connectionNote}
 						busy={busy}
 						onBack={() => {
 							if (devices.length) setExcluded(new Set());
@@ -462,6 +468,7 @@ export function MobileConnectivityPage({
 					olderApp={olderApp}
 					onOpen={openPairing}
 					onNew={() => mintOffer(true)}
+					onShowUpdates={onShowUpdates}
 					onRemove={revoke}
 					onOlderApp={(older) => {
 						if (minting.current) return;
@@ -566,7 +573,7 @@ function ConnectionOffNote({ route }: { route: string }) {
 		};
 	}, [route]);
 	if (!off) return null;
-	return <p className="text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
+	return <p className="w-full text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
 }
 
 /** The install QR links to the selected platform's store. */
@@ -598,13 +605,12 @@ function InstallStep({ total }: { total: number }) {
 
 	return (
 		<>
-			<div className="flex flex-col gap-2.5 pt-6">
-				<StepCounter index={1} total={total} />
-				<h3 className="text-xl leading-[26px] font-semibold text-foreground">
-					{t("settings.mobile.install.heading")}
-				</h3>
-			</div>
-			<div className="flex flex-wrap items-start gap-10 pt-4">
+			<StepHeading
+				index={1}
+				total={total}
+				title={t("settings.mobile.install.heading")}
+			/>
+			<div className="flex flex-wrap items-start gap-10">
 				<ol className="flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6">
 					<Step index={1}>
 						<p>{t("settings.mobile.install.step1")}</p>
@@ -651,6 +657,7 @@ function PairStep({
 	olderApp,
 	onOpen,
 	onNew,
+	onShowUpdates,
 	onOlderApp,
 	onRemove,
 	onBack,
@@ -666,6 +673,7 @@ function PairStep({
 	onOpen: () => (usedId?: string) => void;
 	/** Draw another code. */
 	onNew: () => Promise<void>;
+	onShowUpdates?: () => void;
 	onOlderApp: (older: boolean) => void;
 	/** Remove the phone that used the code; a new code follows. */
 	onRemove: (device: PairedDevice) => void;
@@ -707,7 +715,9 @@ function PairStep({
 						? t("settings.mobile.pair.serversChanged")
 						: update ? t("settings.mobile.pair.updateRuntime") : t("settings.mobile.pair.failed")}
 					details={error}
-					action={changed ? undefined : { label: t("settings.mobile.pair.regenerate"), run: onNew }}
+					action={changed ? undefined : update
+						? onShowUpdates && { label: t("settings.nav.storage"), run: async () => onShowUpdates() }
+						: { label: t("settings.mobile.pair.regenerate"), run: onNew }}
 				/>
 				<div className="mt-auto flex pt-8">{back}</div>
 			</>
@@ -716,14 +726,13 @@ function PairStep({
 
 	return (
 		<>
-			<div className="flex flex-col gap-2.5 pt-6">
-				<StepCounter index={total} total={total} />
-				<h3 className="text-xl leading-[26px] font-semibold text-foreground">
-					{t("settings.mobile.pair.heading")}
-				</h3>
-				<p className="text-sm text-muted-foreground">{t("settings.mobile.pair.desc")}</p>
-			</div>
-			<div className="flex flex-wrap items-start gap-10 pt-4">
+			<StepHeading
+				index={total}
+				total={total}
+				title={t("settings.mobile.pair.heading")}
+				description={t("settings.mobile.pair.desc")}
+			/>
+			<div className="flex flex-wrap items-start gap-10">
 				{/* Once a phone has used the code the steps are behind the person, and
 				    asking for another kind of code would remove that phone. */}
 				<ol

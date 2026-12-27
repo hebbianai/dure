@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from "react";
 import { OnboardingImportCheckbox } from "@/components/onboarding/OnboardingImportCheckbox";
 import { HostNameText } from "@/components/ssh/HostNameText";
 import { Button } from "@/components/ui/button";
+import { FadingRows } from "@/components/ui/pane-line";
 import { t } from "@/lib/i18n";
 import { splitAroundPlaceholder } from "@/lib/settings/mobilePairing";
 import { cn } from "@/lib/utils";
@@ -11,12 +12,37 @@ import type { SshHostConfig } from "@/types";
 /** The parts of the steps that pair a phone, with this computer or with a
  *  server (#2247). */
 
-/** 시안의 "1/2" — 단계 수를 세는 줄. */
-export function StepCounter({ index, total }: { index: number; total: number }) {
+/** Keep the counter and title in the same place throughout pairing. */
+export function StepHeading({
+	index,
+	total,
+	title,
+	description,
+	id,
+	ref,
+}: {
+	index: number;
+	total: number;
+	title: string;
+	description?: string;
+	id?: string;
+	ref?: React.Ref<HTMLHeadingElement>;
+}) {
 	return (
-		<span className="text-xs font-medium text-muted-foreground">
-			{t("settings.mobile.step.counter", { index, total })}
-		</span>
+		<div className="mb-4 flex shrink-0 flex-col gap-2.5">
+			<span className="text-xs font-medium text-muted-foreground">
+				{t("settings.mobile.step.counter", { index, total })}
+			</span>
+			<h3
+				id={id}
+				ref={ref}
+				tabIndex={ref ? -1 : undefined}
+				className="text-xl leading-[26px] font-semibold text-foreground outline-none"
+			>
+				{title}
+			</h3>
+			{description && <p className="text-sm text-muted-foreground">{description}</p>}
+		</div>
 	);
 }
 
@@ -36,15 +62,18 @@ export function Step({ index, children }: { index: number; children: React.React
 
 export function StepActions({
 	onContinue,
+	note,
 	busy,
 	onBack,
 }: {
 	onContinue: () => void;
+	note?: React.ReactNode;
 	busy: boolean;
 	onBack?: () => void;
 }) {
 	return (
-		<div className={cn("mt-auto flex shrink-0 flex-wrap justify-end gap-y-2", !onBack && "pt-8")}>
+		<div className={cn("mt-auto flex shrink-0 flex-wrap items-center justify-end gap-y-2", !onBack && "pt-8")}>
+			{note}
 			{onBack && (
 				<Button variant="ghost" size="lg" className="mr-auto" onClick={onBack}>
 					<ArrowRight data-icon="inline-start" className="rotate-180" />
@@ -52,7 +81,7 @@ export function StepActions({
 				</Button>
 			)}
 			{busy && (
-				<span role="status" className="self-center px-3 text-sm">
+				<span role="status" className="px-3 text-sm">
 					{t("settings.mobile.qr.building")}
 				</span>
 			)}
@@ -88,15 +117,14 @@ export function PairingServers({
 	for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
 	return (
 		<section aria-labelledby={title} className="flex min-h-0 flex-1 flex-col text-sm">
-			<StepCounter index={total - 1} total={total} />
-			<h3
+			<StepHeading
+				index={total - 1}
+				total={total}
+				title={t("settings.mobile.pair.servers")}
+				description={t("settings.mobile.pair.serversDesc")}
 				id={title}
 				ref={heading}
-				tabIndex={-1}
-				className="mt-2.5 mb-4 text-xl leading-[26px] font-semibold text-foreground outline-none"
-			>
-				{t("settings.mobile.pair.servers")}
-			</h3>
+			/>
 			{hosts.length >= 5 && (
 				<label className="mb-1 flex cursor-pointer items-center gap-2 py-1.5 font-medium">
 					<OnboardingImportCheckbox
@@ -108,30 +136,32 @@ export function PairingServers({
 					{allServers}
 				</label>
 			)}
-			<ul className="-mx-1 min-h-0 overflow-y-auto overscroll-contain px-1">
-				{hosts.map(({ id, host, user }, index) => {
-					const name = names[index];
-					const label = counts.get(name) === 1 ? name : `${name} ${user}@${host}`;
-					return (
-						<li key={id}>
-							<label className="flex cursor-pointer items-start gap-2 py-1">
-								<OnboardingImportCheckbox
-									className="mt-0.5"
-									label={label}
-									checked={!excluded.has(id)}
-									onChange={(checked) => {
-										const next = new Set(excluded);
-										if (checked) next.delete(id);
-										else next.add(id);
-										onChange(next);
-									}}
-								/>
-								<HostNameText text={label} />
-							</label>
-						</li>
-					);
-				})}
-			</ul>
+			<FadingRows className="-mx-1 min-h-0 scroll-py-6 overscroll-contain px-1">
+				<ul>
+					{hosts.map(({ id, host, user }, index) => {
+						const name = names[index];
+						const label = counts.get(name) === 1 ? name : `${name} ${user}@${host}`;
+						return (
+							<li key={id}>
+								<label className="flex cursor-pointer items-start gap-2 py-1">
+									<OnboardingImportCheckbox
+										className="mt-0.5"
+										label={label}
+										checked={!excluded.has(id)}
+										onChange={(checked) => {
+											const next = new Set(excluded);
+											if (checked) next.delete(id);
+											else next.add(id);
+											onChange(next);
+										}}
+									/>
+									<HostNameText text={label} />
+								</label>
+							</li>
+						);
+					})}
+				</ul>
+			</FadingRows>
 		</section>
 	);
 }

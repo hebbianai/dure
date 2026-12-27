@@ -167,6 +167,21 @@ describe("SSH servers for the next phone", () => {
 		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
 	});
 
+	it("fades the server list only where more servers are out of sight", async () => {
+		useStore.setState({ sshHosts: hosts });
+		render(<MobileConnectivityPage />);
+		await openServers();
+		const rows = screen.getByRole("list").parentElement as HTMLElement;
+		expect(rows.dataset.moreBelow).toBeUndefined();
+		Object.defineProperties(rows, { clientHeight: { value: 60 }, scrollHeight: { value: 90 } });
+		fireEvent.scroll(rows);
+		expect(rows.dataset.moreBelow).toBe("true");
+		expect(rows.dataset.moreAbove).toBeUndefined();
+		fireEvent.scroll(rows, { target: { scrollTop: 30 } });
+		expect(rows.dataset.moreBelow).toBeUndefined();
+		expect(rows.dataset.moreAbove).toBe("true");
+	});
+
 	it("leaves the step without starting an invite when the last server disappears", async () => {
 		useStore.setState({ sshHosts: hosts });
 		render(<MobileConnectivityPage />);
@@ -427,11 +442,17 @@ describe("SSH servers for the next phone", () => {
 		expect(screen.queryByText("hmux_exit_2")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
 		expect(screen.getByText("hmux_exit_2")).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.pair.regenerate") }));
+		await code();
+		expect(hubPairingOffer).toHaveBeenCalledTimes(2);
 	});
 
 	it("describes direct access separately from sessions reached through this computer", () => {
 		expect(english["settings.mobile.pair.servers"]).toBe(
-			"Choose the servers your phone can connect to directly, even when this computer is off. It gets its own SSH key on each one.",
+			"Servers your phone connects to directly",
+		);
+		expect(english["settings.mobile.pair.serversDesc"]).toBe(
+			"This works even when this computer is off. Your phone gets its own SSH key on each one.",
 		);
 		expect(english["settings.mobile.pair.desc"]).toBe(
 			"Once paired, everything from this computer's local sessions to its SSH sessions opens on the phone.",
@@ -444,7 +465,8 @@ describe("SSH servers for the next phone", () => {
 		render(<MobileConnectivityPage />);
 		await openServers();
 		fireEvent.click(screen.getByRole("checkbox", { name: /Lab.*dev@full.example/ }));
-		expect(screen.getByText("이 컴퓨터가 꺼져 있어도 폰이 직접 연결할 서버를 고르세요. 고른 서버마다 폰의 SSH 키가 등록됩니다.")).toBeTruthy();
+		expect(screen.getByRole("heading", { name: "폰이 직접 연결할 서버" })).toBeTruthy();
+		expect(screen.getByText("이 컴퓨터가 꺼져 있어도 연결됩니다. 고른 서버마다 폰의 SSH 키가 등록됩니다.")).toBeTruthy();
 		fireEvent.click(await next());
 		await code();
 		expect(hubPairingOffer.mock.calls[0][4]).toEqual(["abc", "ghi"]);
@@ -461,14 +483,21 @@ describe("SSH servers for the next phone", () => {
 		expect(hubPairingOffer.mock.calls[0][4]).toEqual([]);
 	});
 
-	it("explains the runtime update without retrying with every server", async () => {
+	it.each([
+		"hmux_pairing_update_required",
+		"hmux_independent_install_pairing_capability_unavailable",
+	])("opens updates without retrying with every server on runtime update error %s", async (error) => {
+		const onShowUpdates = vi.fn();
 		useStore.setState({ sshHosts: hosts });
-		hubPairingOffer.mockRejectedValueOnce("hmux_pairing_update_required");
-		render(<MobileConnectivityPage />);
+		hubPairingOffer.mockRejectedValueOnce(error);
+		render(<MobileConnectivityPage onShowUpdates={onShowUpdates} />);
 		const button = await openServers();
 		fireEvent.click(box("Full Host"));
 		fireEvent.click(button);
 		await screen.findByText(t("settings.mobile.pair.updateRuntime"));
+		expect(screen.queryByRole("button", { name: t("settings.mobile.pair.regenerate") })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("settings.nav.storage") }));
+		expect(onShowUpdates).toHaveBeenCalledTimes(1);
 		expect(screen.queryByText(t("settings.mobile.qr.building"))).toBeNull();
 		expect(hubPairingOffer.mock.calls.map((args) => args[4])).toEqual([["abc", "ghi"]]);
 		expect(screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") })).toBeNull();
