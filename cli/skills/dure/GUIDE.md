@@ -1772,8 +1772,8 @@ whose first word is `/name`, is sent without the header and cannot take
 (`dure_send_target_unavailable`): a durable inbox (`--track`, `--to-client`, or `--backend` to a
 terminal agent) and a Chat of a provider other than Claude Code would hand it to
 the agent as a message, and such a provider's terminal may drop it during a turn;
-`dure wait` for the turn, then send it again. Claude Code runs one sent during a
-turn by itself.
+`dure wait` for the turn, then send it again. Claude Code runs one sent during a turn by itself. A terminal takes a long command for pasted text and hands it to the agent as a message, so one over 800 characters (a tab counts as 4) or 3 lines to Claude Code, or over 1,000 characters to Codex,
+is refused with nothing sent (`dure_send_command_too_long`), also with `--no-enter`. Claude Code takes fewer lines in a terminal of under 12 rows, which is not checked. Text after a Codex command that takes none, such as `/compact`, is refused as well. Shorten it, or send the details first as a message.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart
