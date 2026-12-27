@@ -8,9 +8,12 @@ export function useCloudChoice(enabled: boolean, choices: NewAgentChoices, path?
 	const at = enabled && !choices.hostId && cloudProvider(choices.provider)?.decidable ? path : undefined;
 	const [read, setRead] = useState<{ path: string; choice?: CloudChoice }>();
 	const latest = useRef(0);
+	const shown = useRef(at);
+	shown.current = at;
 	const refresh = useCallback(async () => {
+		// Kept by a save that ends after New moved to another project.
+		if (!at || shown.current !== at) return undefined;
 		const request = ++latest.current;
-		if (!at) return undefined;
 		const choice = await readCloudChoice({ kind: "folder", path: at });
 		if (request !== latest.current) return undefined;
 		setRead({ path: at, choice });

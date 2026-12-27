@@ -224,7 +224,7 @@ async fn choose(
     } else if !has_room(own.as_ref()) {
         Some(Why::Room)
     } else {
-        (request.only_if_chosen && !measured(own.as_ref())).then_some(Why::Unmeasured)
+        (request.only_if_chosen && !measured(own.as_ref(), now)).then_some(Why::Unmeasured)
     };
     let profiles = &state.credential_profiles;
     if why.is_none() && profiles.login_signed_out(provider, login, now).await {
@@ -256,8 +256,8 @@ async fn choose(
             .await
         {
             let observed = observe(state, provider, &other, now).await;
-            why =
-                (request.only_if_chosen && !measured(observed.as_ref())).then_some(Why::Unmeasured);
+            why = (request.only_if_chosen && !measured(observed.as_ref(), now))
+                .then_some(Why::Unmeasured);
             taken = (Some(other), observed);
         } else {
             // Named too, so that the start doesn't choose again by other rules.
@@ -405,9 +405,13 @@ fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
     login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
 }
 
-/// Whether a reading says how much of the plan is used.
-fn measured(login: Option<&ProviderLoginObservationV1>) -> bool {
-    login.is_some_and(|login| login.usage.five_hour.is_some() || login.usage.weekly.is_some())
+/// Whether a recent reading says how much of the plan is used.
+fn measured(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
+    login.is_some_and(|ProviderLoginObservationV1 { usage, .. }| {
+        (usage.five_hour.is_some() || usage.weekly.is_some())
+            && (usage.captured_at_ms)
+                .is_some_and(|at| dure_app::ProviderRecoveryUsageV1::is_recent(at, now))
+    })
 }
 
 /// Whether the cloud would see the project as it is here.

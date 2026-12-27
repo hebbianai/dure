@@ -227,6 +227,17 @@ describe("New's account preview", () => {
 				expect(started).toMatchObject({ cloud: true, placeNotice: { place: { setFor: "owner/name" } } });
 			});
 
+			it("keeps a start that New didn't show there so that it can be read again", async () => {
+				const sent = asked({ cloudIfPossible: undefined });
+				fixture.lasting.mockResolvedValue({ ...cloud, executionProfile: home, setFor: "owner/name" });
+				fixture.request.mockRejectedValueOnce(new Error("lost"));
+				await expect(startNewAgent(sent)).rejects.toThrow();
+				expect(readNewAgentAttempt()).toMatchObject({
+					request: { cloudIfPossible: true, cloudSetFor: "owner/name" },
+					prepared: { chosenPlace: { setFor: "owner/name" }, body: { worktree: cloud } },
+				});
+			});
+
 			it("is an ordinary start once the choice is off, and says nothing of it", async () => {
 				const sent = asked({ cloudSetFor: "owner/name", accountChoice: "fixed" });
 				fixture.request.mockResolvedValue(planned(sent, work));

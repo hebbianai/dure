@@ -69,7 +69,8 @@ export interface NewAgentChoices {
 	cloud?: CloudPlace;
 	/** Dure decides at the start: the provider's cloud, or this computer. */
 	cloudIfPossible?: true;
-	/** The repository whose lasting choice, not a pick, is the reason for that. */
+	/** The repository whose lasting choice, not a pick, is the reason for that;
+	 * empty while only the start learned of the choice. */
 	cloudSetFor?: string;
 	/** The person picked where this start runs, so no lasting choice decides. */
 	placeChosen?: true;
@@ -103,7 +104,7 @@ export function changeNewAgentChoices(
 				}
 			: {}),
 		// That pick is gone, so it no longer stands against a lasting choice.
-		...(moved || (providerChanged && current.cloudIfPossible)
+		...(moved || (providerChanged && (current.cloudIfPossible || current.cloud))
 			? { placeChosen: undefined }
 			: {}),
 		...(moved || providerChanged

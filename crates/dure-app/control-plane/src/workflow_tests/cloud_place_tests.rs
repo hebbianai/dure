@@ -246,22 +246,25 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     choose(&["claude", "codex"]);
     // Nobody sent it there, so it never risks paid usage.
     assert_eq!(unnamed(&state, "a", &login).await, why("unmeasured"));
-    let read_usage = |used: f64| {
-        let now = crate::now_ms().unwrap() / 1000;
+    let read_usage = |used: f64, minutes_ago: i64| {
+        let now = crate::now_ms().unwrap() / 1000 - minutes_ago * 60;
         let credits = json!({ "unlimited": false, "balance": "12.5" });
         fs::write(
             home.join("codex-usage-snapshots.json"),
             json!({ "schemaVersion": 1, "snapshots": [{ "credentialId": "acc-test",
                 "capturedAt": now, "attemptedAt": now, "error": null, "rateLimits": [{
-                    "limitId": "codex", "usedPercent": used, "resetsAt": now + 3600,
-                    "usedPercentWeekly": used, "weeklyResetsAt": now + 7200, "credits": credits }] }] })
+                    "limitId": "codex", "usedPercent": used, "resetsAt": now + 18_000,
+                    "usedPercentWeekly": used, "weeklyResetsAt": now + 86_400, "credits": credits }] }] })
             .to_string(),
         )
         .unwrap();
     };
-    read_usage(100.0);
+    read_usage(100.0, 0);
     assert_eq!(unnamed(&state, "a", &login).await, why("room"));
-    read_usage(40.0);
+    // What was left an hour ago may be used by now.
+    read_usage(40.0, 60);
+    assert_eq!(unnamed(&state, "a", &login).await, why("unmeasured"));
+    read_usage(40.0, 0);
     let sent = unnamed(&state, "a", &login).await;
     assert_eq!(sent["kind"], "cloud");
     assert_eq!(sent["setFor"], "owner/name");

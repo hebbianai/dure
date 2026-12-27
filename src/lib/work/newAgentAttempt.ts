@@ -148,7 +148,7 @@ export function readNewAgentAttempt(
 			(request.cloudIfPossible !== undefined && request.cloudIfPossible !== true) ||
 			(request.cloudSetFor !== undefined && typeof request.cloudSetFor !== "string") ||
 			(prepared?.chosenPlace !== undefined &&
-				(!chosenPlace || request.cloud !== undefined || request.hostId !== null)) ||
+				(!request.cloudIfPossible || !chosenPlace)) ||
 			!sameCloudPlace(body.worktree, startCloud(request as { cloud?: CloudPlace }, chosenPlace)) ||
 			(request.cloud !== undefined &&
 				(asRecord(request.cloud)?.kind !== "cloud" ||
