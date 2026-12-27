@@ -57,7 +57,7 @@ export function CloudAlwaysSwitch({
 				void change();
 			}}
 		>
-			<span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
+			<span className="flex min-w-0 flex-col pr-6 whitespace-normal [overflow-wrap:anywhere]">
 				<span>
 					<UncutText text={t("work.place.always", { repository })} whole={[repository]} />
 				</span>

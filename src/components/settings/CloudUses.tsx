@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { FilePath } from "@/components/common/FilePath";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
-import { listOf, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { BACKEND_FEATURES, backendSupports } from "@/lib/ipc";
 import { type CloudUseGrant, cloudUseGrants, takeBackCloudUse } from "@/lib/ipc/dureCloudUse";
 import { errorMessage } from "@/lib/payloadGuards";
@@ -46,17 +46,18 @@ export function CloudUses() {
 	};
 	if (grants.length === 0) return null;
 	return (
-		<SettingsSection label={t("settings.cloudUse.title")} className="gap-5">
+		<SettingsSection label={t("settings.cloudUse.title")} className="@container gap-5">
 			<p className="text-xs text-muted-foreground">{t("settings.cloudUse.desc")}</p>
 			{grants.map(({ repository, clouds }) => (
 				<SettingRow
 					key={repository}
 					align="center"
+					wrapsNarrow
 					title={repository}
 					shownTitle={
 						<>
 							<FilePath path={repository} className="font-sans text-sm" />
-							<span className="text-xs font-normal text-muted-foreground"> · {listOf(clouds.map(cloudName))}</span>
+							<span className="text-xs font-normal text-muted-foreground"> · {clouds.map(cloudName).join(", ")}</span>
 						</>
 					}
 				>

@@ -149,7 +149,7 @@ describe("useWorkNew first local Claude Chat download notice (N1)", () => {
 });
 
 describe("useWorkNew with a repository that uses the cloud when possible", () => {
-	const projects = ["cedar", "grove"].map((id) => ({ id, name: id, path: `/work/${id}`, kind: "local" as const }));
+	const projects = ["cedar", "grove"].map((id) => ({ id, name: id, path: `/work/${id}`, kind: "local" as const, isRepo: true }));
 	async function openOn(projectId: string) {
 		useStore.setState({ projects });
 		useStore.getState().setInstalledAgents(["codex"]);
