@@ -119,11 +119,6 @@ export interface WorkItem {
 	readonly pinned: boolean;
 }
 
-/** The request that can be answered on the row or in its conversation. */
-export function workRequest(item: WorkItem): NeedsYouCard | undefined {
-	return item.card ?? item.asksLead;
-}
-
 /** The rows under one heading: the ones the person pinned, one project's,
  * or the rows whose project no computer names. */
 export interface WorkItemGroup {

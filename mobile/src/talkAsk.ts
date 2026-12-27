@@ -21,7 +21,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { accountId } from "./hostAccounts";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
-import { projectWork, type WorkItem, type WorkList, workItems, workRequest } from "./workList";
+import { projectWork, type WorkItem, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
@@ -76,7 +76,7 @@ function failedInTalk({ status, view, failure }: NeedsYouCard): boolean {
 /** What the row's agent asks that its conversation shows, its lead's to
  * answer first or not. */
 function asked(item: WorkItem): NeedsYouCard | undefined {
-	const card = workRequest(item);
+	const card = item.card ?? item.asksLead;
 	return card && asksInTalk(card) ? card : undefined;
 }
 

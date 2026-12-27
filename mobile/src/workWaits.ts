@@ -143,10 +143,16 @@ export function waitsInline(card: NeedsYouCard): boolean {
 }
 
 /** Tells the presses which answers stand this draw, the computers' asks first, so a new
- * answer under the finger holds still a moment (`requestPress.ts`). */
-export function placeWaits(cards: readonly NeedsYouCard[], { keys, folders }: ComputerAsks): void {
+ * answer under the finger holds still a moment (`requestPress.ts`). What waits on a
+ * lead has its card in Talk alone: its opened changes stay, but it is new on
+ * this list once it waits on the person. */
+export function placeWaits(
+	cards: readonly NeedsYouCard[],
+	{ keys, folders }: ComputerAsks,
+	leadsCards: readonly NeedsYouCard[] = [],
+): void {
 	const requests = cards.map(needsYouKey);
-	diffs.keep(requests);
+	diffs.keep([...requests, ...leadsCards.map(needsYouKey)]);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),

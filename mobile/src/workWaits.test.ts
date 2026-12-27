@@ -533,6 +533,33 @@ describe("what waits on the Work list", () => {
 		expect(below.answerApproval).toHaveBeenCalledOnce();
 	});
 
+	it("holds a request that passes from its lead to the person, and nothing while the lead has it", () => {
+		vi.useFakeTimers();
+		const asks = (id: string, waitsForLead?: true) =>
+			session(id, "blocked", { presentation: { approval, waitsForLead } });
+		const cards = () => [...document.querySelectorAll<HTMLElement>(".needs-you__card")];
+		const allow = (card: HTMLElement) => buttonIn(card, t("home.needsYou.approve"));
+
+		draw([asks("mine")]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		// It has no card on this list yet, so the one that stands isn't held.
+		draw([asks("mine"), asks("worker", true)]);
+		expect(cards().map((card) => card.dataset.needsYou)).toEqual(["mine"]);
+		expect(allow(cards()[0]).disabled).toBe(false);
+
+		draw([asks("worker", true)]);
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		const { answerApproval } = draw([asks("worker")]);
+		const [card] = cards();
+		expect(card.dataset.needsYou).toBe("worker");
+		expect(allow(card).disabled).toBe(true);
+		allow(card).click();
+		expect(answerApproval).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+		allow(card).click();
+		expect(answerApproval).toHaveBeenCalledOnce();
+	});
+
 	it("keeps apart two agents' approvals that count to the same id", () => {
 		vi.useFakeTimers();
 		const asks = (id: string, epoch = "t") =>
