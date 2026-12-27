@@ -105,8 +105,9 @@ describe("the conversation on screen", () => {
 			{ displayState: "working", cloudTurnUnconfirmed: true },
 			{ displayState: "exited" },
 		] as const) expect(composer(takes)).toEqual({ composer: true, closed: undefined });
-		// The same screen follows an agent that was started again. One that is
-		// stopped while its chat is open keeps what the person typed.
+		// Opened again from the list, the chat of an agent that was started again
+		// takes messages. One that is stopped while its chat is open keeps what
+		// the person typed.
 		const screens = open();
 		const ended = { displayState: "exited", cloudTurnUnconfirmed: true } as const;
 		expect(drawn(screens, ended).composer).toBe(false);
