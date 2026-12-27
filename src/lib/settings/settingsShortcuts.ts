@@ -166,7 +166,7 @@ interface ShortcutGroupDefinition {
 
 const SHORTCUT_GROUPS = [
 	{
-		group: "Global",
+		group: "settings.shortcuts.group.global",
 		items: [
 			"native-search",
 			"quick-dispatch",
@@ -195,7 +195,7 @@ const SHORTCUT_GROUPS = [
 		items: ["font-inc", "font-dec", "font-reset", "term-find"],
 	},
 	{
-		group: "Pinpoint",
+		group: "settings.shortcuts.group.pinpoint",
 		items: ["pinpoint-self", "pinpoint-browser"],
 	},
 	{

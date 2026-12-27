@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
 	requestPinpointBrowser: vi.fn(),
 	requestNewDesktop: vi.fn(),
 	openBrowserPanelOnDesktop: vi.fn(),
+	openTerminalPanel: vi.fn(),
 	api: undefined as
 		| undefined
 		| {
@@ -25,6 +26,9 @@ vi.mock("@/lib/workspace/desktop/newDesktopActivation", () => ({
 }));
 vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
 	openBrowserPanelOnDesktop: mocks.openBrowserPanelOnDesktop,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminalPanel: mocks.openTerminalPanel,
 }));
 
 import {
@@ -165,6 +169,28 @@ describe("readAppCommandContext Spaces", () => {
 		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
 		expect(useWindowSidebarStore.getState().tab).toBe("automations");
 	});
+
+	it("lists registered SSH hosts for per-host terminal commands", () => {
+		useStore.setState({
+			sshHosts: [
+				{
+					id: "host-prod",
+					name: "prod",
+					host: "prod.example.com",
+					port: 2222,
+					user: "ubuntu",
+					auth: "auto",
+				},
+			],
+		});
+		expect(readAppCommandContext(NO_TEAM).sshHosts).toEqual([
+			{
+				id: "host-prod",
+				name: "prod",
+				address: "ubuntu@prod.example.com:2222",
+			},
+		]);
+	});
 });
 
 describe("runAppCommand", () => {
@@ -243,6 +269,34 @@ describe("runAppCommand", () => {
 		// A Space that closed while the palette was closing is not switched to.
 		runAppCommand({ command: "switch-desktop", spaceId: "desk-gone" });
 		expect(useStore.getState().activeSpaceId).toBe("desk-b");
+		useStore.setState(previous);
+	});
+
+	it("opens an SSH terminal on the active Space for a registered host and ignores missing hosts", () => {
+		const previous = useStore.getState();
+		useStore.setState({
+			activeSpaceId: "desk-7",
+			sshHosts: [
+				{
+					id: "host-prod",
+					name: "prod",
+					host: "prod.example.com",
+					port: 22,
+					user: "ubuntu",
+					auth: "auto",
+				},
+			],
+		});
+		runAppCommand({ command: "open-ssh-terminal", hostId: "host-prod" });
+		expect(mocks.openTerminalPanel).toHaveBeenCalledWith("desk-7", {
+			kind: "ssh",
+			hostId: "host-prod",
+			hostName: "prod",
+		});
+
+		mocks.openTerminalPanel.mockClear();
+		runAppCommand({ command: "open-ssh-terminal", hostId: "host-gone" });
+		expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
 		useStore.setState(previous);
 	});
 });

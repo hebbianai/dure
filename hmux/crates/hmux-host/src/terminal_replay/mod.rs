@@ -2146,6 +2146,9 @@ impl TerminalReplay {
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         self.settle_sent_message(now);
+        if let Some(projection) = self.hold_left_message(now)? {
+            return Ok(Some(projection));
+        }
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }

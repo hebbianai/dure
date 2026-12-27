@@ -55,7 +55,10 @@ vi.mock("@/components/settings/MobileConnectivityPage", () => ({
   ),
 }));
 
-vi.mock("./useBackendsPageState", () => ({ useBackendsPageShown: () => true }));
+const backendsShown = vi.hoisted(() => ({ value: true }));
+vi.mock("./useBackendsPageState", () => ({
+  useBackendsPageShown: () => backendsShown.value,
+}));
 vi.mock("./BackendsPage", () => ({
   BackendsPage: ({ shown }: { shown?: string }) => <div data-testid="shown-server">{shown}</div>,
 }));
@@ -76,6 +79,7 @@ vi.mock("@/components/team/TeamSpaceRoot", () => ({
 
 afterEach(() => {
   cleanup();
+  backendsShown.value = true;
   space.says = undefined;
   space.personal = undefined;
 });
@@ -391,6 +395,44 @@ describe("SettingsDialog", () => {
       ).toBeNull();
     } finally {
       useStore.setState({ uiPrefs: held });
+    }
+  });
+
+  it("shows registered SSH hosts on Servers even when Backends is hidden", () => {
+    backendsShown.value = false;
+    render(<SettingsDialog onClose={vi.fn()} initialPage="servers" />);
+
+    expect(
+      screen.getByRole("heading", { level: 3, name: t("ssh.hosts.title") }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: t("common.addSshHost") }),
+    ).toBeTruthy();
+  });
+
+  it("finds Servers when searching for SSH, port forwarding, or Add SSH host", () => {
+    backendsShown.value = false;
+    for (const query of [
+      "SSH",
+      t("settings.nav.keyword.portForwarding"),
+      t("common.addSshHost"),
+    ]) {
+      render(<SettingsDialog onClose={vi.fn()} />);
+      const input = screen.getByPlaceholderText(
+        t("settings.dialog.search.placeholder"),
+      );
+      fireEvent.change(input, { target: { value: query } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(
+        screen.getByRole("tab", {
+          name: t("settings.nav.servers"),
+          selected: true,
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: t("common.addSshHost") }),
+      ).toBeTruthy();
+      cleanup();
     }
   });
 });
