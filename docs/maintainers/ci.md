@@ -235,7 +235,8 @@ behind but the person's data.
 [The installer's hooks](../../src-tauri/windows/installer-hooks.nsh) make those
 last two work. [Another smoke](../../scripts/qa/windows-update-smoke.mjs)
 installs the last nightly build and updates it to the new one from the app, with
-a terminal open. It answers the update feed's address on its own machine and never
+a terminal open; uninstalling then leaves nothing of either version, only the
+person's own files. It answers the update feed's address on its own machine and never
 reads the public feed. The kept build's own updater does the work, so a change
 that breaks the updater shows one night later. The workflow is not part of
 `Public repository checks`, and the merge queue does not run it. It

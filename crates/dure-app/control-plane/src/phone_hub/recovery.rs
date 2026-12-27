@@ -158,6 +158,7 @@ fn fault_wait(state: &ServiceState, wait: &AgentRecoveryWaitV1, now_ms: i64) -> 
             cause: fault
                 .and_then(|fault| fault.cause)
                 .map(|cause| cause.as_str().to_owned()),
+            attempt_id: None,
         },
     }
 }

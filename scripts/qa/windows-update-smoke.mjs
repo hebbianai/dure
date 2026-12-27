@@ -1,6 +1,7 @@
 // Updates the installed Windows app through its own updater, as a person does,
 // with a terminal open (#1954): the last kept build is offered the new installer,
-// one press installs it, and the new version starts and finds the terminal.
+// one press installs it, and the new version starts and finds the terminal. Then the
+// uninstall leaves nothing of either version.
 //
 //   node scripts/qa/windows-update-smoke.mjs <folder with the kept installer> <folder with the new one>
 //
@@ -23,6 +24,7 @@ import {
   expect,
   hostProgram,
   installedVersion,
+  installFolder,
   installerIn,
   newTerminal,
   powershell,
@@ -42,6 +44,10 @@ if (compareVersions(next.version, kept.version) < 0) {
 }
 const feed = new URL(RELEASE_FEEDS.beta.url);
 const PACKAGE = "/next-setup.exe";
+// A person can install into a folder of their own, with these names in it too.
+const OWN_FILES = ["own.txt", String.raw`plugins\own\own.txt`, String.raw`resources\own.txt`];
+// What an older version shipped and the new one doesn't: a whole folder, and a file in one that stays (#4747).
+const DROPPED_FILES = [String.raw`plugins\beads\dropped.json`, String.raw`resources\hmux-remote\dropped\dropped.txt`];
 const OLD_RUNTIME = "installed before the update";
 const root = path.resolve(import.meta.dirname, "../..");
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), "dure-update-"));
@@ -96,6 +102,10 @@ function installKept(publicKey) {
   fs.writeFileSync(appProgram, program);
   // Tells the runtime of the kept build from the new one, also when nothing in it changed.
   fs.appendFileSync(hostProgram, OLD_RUNTIME);
+  for (const name of [...OWN_FILES, ...DROPPED_FILES]) {
+    fs.mkdirSync(path.dirname(path.join(installFolder, name)), { recursive: true });
+    fs.writeFileSync(path.join(installFolder, name), "not in the new version");
+  }
 }
 
 const appProcess = () => /^dure\.exe \((\d+)\)$/m.exec(runningPrograms().join("\n"))?.[1];
@@ -148,7 +158,7 @@ try {
     await eventually("the same terminal runs another command", async () => (await app.screen()).includes("after-on-Windows_NT"));
   });
   await step("Closed", app.close);
-  await step("Uninstalled, with the updated app's terminal open", uninstall);
+  await step("Uninstalled, with the updated app's terminal open and only the person's files left", () => uninstall(OWN_FILES));
 } catch (error) {
   console.error(`Fetched from the local feed: ${server?.fetched.join(", ") || "nothing"}`);
   console.error(`Running from the install folder: ${runningPrograms().join(", ") || "nothing"}`);

@@ -39,7 +39,7 @@ fn catalog_answer_clock_dates_the_reply_only() {
     );
 }
 
-struct NoSessions;
+pub struct NoSessions;
 
 impl CatalogSource for NoSessions {
     fn catalog(&self) -> HubCatalog {
