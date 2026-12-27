@@ -102,7 +102,9 @@ it("saves the Space's layout with the simulator a request opened there", async (
 
 it("refuses a Space that was replaced while the simulator opened, and leaves no pane", async () => {
 	const api = mountedSpace();
-	const replaced = api.onDidAddPanel(() => unregisterDockview("space-one", api));
+	const replaced = api.onDidAddPanel(() =>
+		unregisterDockview("space-one", api),
+	);
 	await expect(
 		openMobileSimulatorPanelInSpace("space-one"),
 	).rejects.toMatchObject({
