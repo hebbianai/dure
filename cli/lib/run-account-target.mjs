@@ -6,6 +6,11 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { limitResetTime } from "./usage-pace.mjs";
 
+/** Keep the override on every runs switch-account command. The lower-level
+ * runtime switch retry takes only the original transition arguments. */
+export const switchAccountArgs = (account, anyway, ...options) =>
+  ["--account", account, ...options, ...(anyway ? ["--anyway"] : [])];
+
 export async function readSwitchTarget({ providerId, requested, backend, requestBackend }) {
   // A move to the default can still change the account the agent leaves.
   const profiles = requested === "default" && !PROVIDERS[providerId]?.accountsThroughDure ? []
@@ -16,8 +21,7 @@ export async function readSwitchTarget({ providerId, requested, backend, request
   const profile = selectRegisteredAccount(profiles, requested);
   if (!profile) return { error: { code: "account_switch_account_unavailable", message: registeredAccountUnavailableMessage({
     providerId, account: requested, profiles, backendId: backend.profile.id }) } };
-  const label = registeredAccountLabel(profiles, profile);
-  return { profiles, profile, accountLabel: label.includes("@") ? profile.referenceId : label };
+  return { profiles, profile, accountLabel: registeredAccountLabel(profiles, profile) };
 }
 
 /** Observe only the chosen login where supported. A missing reading, including
@@ -35,11 +39,12 @@ export async function switchLimitMessage({ profile, accountLabel, providerId, mo
     account.credentialGeneration === profile.credentialGeneration &&
     (account.referenceId === profile.referenceId || account.aliasReferenceIds.includes(profile.referenceId)))) return;
   const usage = observedLogins(listing.result)?.get(profile.credentialGeneration)?.usage;
-  const limit = fullAccountWindow(usage, model, Date.now());
   // LoginUsageV1 omits paid_usage. Claude extra usage can cover a full
   // general window, but does not clear a model's own weekly limit.
-  if (!limit || (providerId === "claude" && !limit.scope)) return;
+  const limit = fullAccountWindow(usage, model, Date.now(), { requireScopedLimit: providerId === "claude" });
+  if (!limit) return;
+  const label = /\S@\S/u.test(accountLabel) ? profile.referenceId : drawnName(accountLabel);
   const scope = limit.scope ? ` for ${limit.scope}` : "";
-  return `${drawnName(accountLabel)} has used up its ${limit.window} limit${scope} until ${limitResetTime(limit.resetsAtMs)}. ` +
+  return `${label} has used up its ${limit.window} limit${scope} until ${limitResetTime(limit.resetsAtMs)}. ` +
     "To move the agent there all the same, add --anyway.";
 }

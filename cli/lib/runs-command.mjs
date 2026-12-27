@@ -10,6 +10,7 @@ import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -197,9 +198,11 @@ Apply command: it is also the retry after an uncertain response.
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
 Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends, without an app.
-If a recent reading shows the chosen account would stop this agent, the command
-names the limit and its reset before switching. Add --anyway to proceed. A switch
-scheduled with --when-idle can run after the reset and is not blocked.
+A full window counts until it resets. The command names the limit and its reset
+before switching. Add --anyway to proceed.
+Claude's general limits alone never block a switch because extra usage may cover them.
+The check skips switches scheduled for later with --when-idle.
+A stopped agent switches immediately and is checked even with --when-idle.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -356,7 +359,7 @@ const NO_RUNTIME_CODES = Object.freeze({
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
     ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
-    ...(action === "switch-account" ? ["--account", opts.account] : []),
+    ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
     ...(action === "move" ? ["--project", opts.project] : []),

@@ -2,6 +2,7 @@ import { useContext, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
+import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
@@ -25,11 +26,15 @@ export function WorkAccount({ agent, model, suggestion }: WorkAccountProps) {
 		isHmuxPaneBinding(agent.runtimeBinding) &&
 		agent.runtimeBinding.source === "ssh" &&
 		!agentManagerBackendProfileId(agent);
-	return signsInOnItsHost ? (
-		suggestion ? null : <AccountName agent={agent} />
-	) : (
-		<AccountSwitch agent={agent} model={model} suggestion={suggestion} />
-	);
+	if (signsInOnItsHost) return suggestion ? null : <AccountName agent={agent} />;
+	if (suggestion) return <StartAccountSwitch agent={agent} suggestion={suggestion} />;
+	return <AccountSwitch agent={agent} model={model} />;
+}
+
+/** The start notice has no About panel to supply the agent's current model. */
+function StartAccountSwitch({ agent, suggestion }: WorkAccountProps) {
+	const { launch } = useWorkLaunchSelection(agent);
+	return <AccountSwitch agent={agent} suggestion={suggestion} model={launch?.loaded ? launch.model : null} />;
 }
 
 function AccountName({ agent }: { agent: Agent }) {

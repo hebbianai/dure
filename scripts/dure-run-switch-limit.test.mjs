@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { limitResetTime } from "../cli/lib/usage-pace.mjs";
 import table from "../crates/dure-app/testdata/account-switch-limit.json";
-import { runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
+import { refusal, runOf, runtimeOf, sendBackend } from "./fixtures/send-backend.mjs";
 
 const now = 2_000_000_000_000;
 const reset = now + 3_600_000;
@@ -12,7 +12,8 @@ const target = { referenceId: "account-work", credentialGeneration: "generation-
 const code = "account_switch_limit_reached";
 afterEach(() => vi.restoreAllMocks());
 
-async function move({ usage, provider = "claude", model, current, name = "Work", flags = [], generation, replaced }) {
+async function move({ usage, provider = "claude", model, current, name = "Work", flags = [], generation, replaced,
+  stopped, busy, ownFolder }) {
   vi.spyOn(Date, "now").mockReturnValue(now);
   const agentId = "agent-chat";
   const runtime = runtimeOf(agentId, { interactionProfile: "structured_protocol" });
@@ -24,14 +25,21 @@ async function move({ usage, provider = "claude", model, current, name = "Work",
     capabilities: ["account_recovery.login_observation.v1", "agent_runtime.transition.at_rest.v1"],
     runs: [runOf({ agentId, name: "worker", providerId: provider })],
     answers: {
-      "agent_runtime.projection.inspect": () => runtime,
-      "provider_recovery.get": ({ body }) => ({ schemaVersion: 1, selectedAccounts: [], ownConversations: [],
+      "agent_runtime.projection.inspect": () => stopped ? { schemaVersion: 1, agentId, state: "closed", stage: "stopped",
+        operationId: "close-operation", projectionContext: runtime.projectionContext,
+        source: { selectionRevision: 1, interactionProfile: "structured_protocol",
+          launchSelection: { model, effort: null, permissionMode: "default" } } } : runtime,
+      "provider_recovery.get": ({ body }) => ({ schemaVersion: 1, selectedAccounts: [],
+        ownConversations: ownFolder ? [{ ...target, providerId: provider, keptFolder: "old-work" }] : [],
         profiles: replaced && body.observeLogin ? [] : [{ schemaVersion: 1, providerId: provider, ...target }],
         names: [{ ...target, name }],
         logins: body.observeLogin === target.referenceId ? [{ credentialGeneration: generation ?? target.credentialGeneration,
           usage, email: "private@example.invalid" }] : undefined }),
-      "agent_runtime.transition": ({ body }) => ({ schemaVersion: 1, receipt: {
-        ...runtime.receipt, selectionRevision: 2, executionProfile: body.targetExecutionProfile } }),
+      "agent_runtime.transition": ({ body }) => {
+        if (busy) throw refusal("agent_runtime_source_busy");
+        return { schemaVersion: 1, receipt: {
+          ...runtime.receipt, selectionRevision: 2, executionProfile: body.targetExecutionProfile } };
+      },
     },
   });
   const opts = parseRunsOptions(["switch-account", "worker", "--account", target.referenceId, ...flags]);
@@ -40,9 +48,11 @@ async function move({ usage, provider = "claude", model, current, name = "Work",
 }
 
 it.each(table)("checks the target before a switch: $name", async (row) => {
-  const usage = { capturedAtMs: now, weekly: { ...full, usedPercent: row.weekly },
-    fiveHour: { ...full, usedPercent: row.fiveHour, resetsAtMs: reset - 1000 },
-    modelWeekly: [{ ...opus, usedPercent: row.opus }], credits: { balance: row.balance } };
+  const capturedAtMs = now - (row.ageSeconds ?? 0) * 1000;
+  const weeklyReset = reset + (row.weeklyDelaySeconds ?? 0) * 1000;
+  const usage = { capturedAtMs, weekly: { capturedAtMs, usedPercent: row.weekly, resetsAtMs: weeklyReset },
+    fiveHour: { capturedAtMs, usedPercent: row.fiveHour, resetsAtMs: reset - 1000 },
+    modelWeekly: [{ ...opus, capturedAtMs, usedPercent: row.opus }], credits: { balance: row.balance } };
   const { report, text, requests, operations } = await move({ usage, provider: row.provider, model: row.model,
     flags: ["--confirm-restart", "--json"] });
   expect(requests.some(({ body }) => body.observeLogin === target.referenceId)).toBe(true);
@@ -50,7 +60,7 @@ it.each(table)("checks the target before a switch: $name", async (row) => {
     expect(report.accountSwitch.state).toBe("completed");
     return;
   }
-  const until = limitResetTime(row.window === "5h" ? reset - 1000 : reset);
+  const until = limitResetTime(row.window === "5h" ? reset - 1000 : row.scope ? reset : weeklyReset);
   const message = `Work has used up its ${row.window} limit${row.scope ? " for " + row.scope : ""} until ${until}. ` +
     "To move the agent there all the same, add --anyway.";
   expect(text).toBe(message);
@@ -63,12 +73,14 @@ it.each(table)("checks the target before a switch: $name", async (row) => {
 });
 
 it.each([
-  ["missing", null], ["no capture", { weekly: { ...full, capturedAtMs: null } }],
-  ["stale", { capturedAtMs: now, modelWeekly: [{ ...opus, capturedAtMs: now - 1_800_001 }] }],
+  ["missing", null], ["no capture", { weekly: { ...full, capturedAtMs: null } }, "codex"],
+  ["future model reading", { capturedAtMs: now, modelWeekly: [{ ...opus, capturedAtMs: now + 1 }] }],
   ["reset", { modelWeekly: [{ ...opus, resetsAtMs: now }] }],
   ["unknown reset", { modelWeekly: [{ ...opus, resetsAtMs: null }] }],
   ["unlimited", { weekly: full, credits: { unlimited: true } }, "codex"],
   ["unknown Claude extra usage", { weekly: full }],
+  ["a full Claude five hours alone", { fiveHour: full }],
+  ["a full Claude week and another model's limit", { weekly: full, modelWeekly: [{ ...opus, model: "Sonnet" }] }],
   ["another login", { modelWeekly: [opus] }, "claude", "another"],
 ])("allows a switch with %s", async (_, usage, provider, generation) => {
   const { report, requests } = await move({ usage, model: "opus", provider, generation, flags: ["--confirm-restart"] });
@@ -76,12 +88,56 @@ it.each([
   expect(report.accountSwitch.state).toBe("completed");
 });
 
-it("refuses the preview at the freshness boundary without exposing the login name if it is an address", async () => {
+it("refuses the preview without exposing the login name if it is an address", async () => {
   const { text, report } = await move({ name: "private@example.invalid", model: "opus",
     usage: { modelWeekly: [{ ...opus, capturedAtMs: now - 1_800_000 }] } });
   expect(report.error?.code).toBe(code);
   expect(text).toContain(target.referenceId);
   expect(JSON.stringify(report)).not.toContain("private@");
+});
+
+it("keeps a full model window after a newer general reading", async () => {
+  const usage = { capturedAtMs: now, modelWeekly: [{ ...opus, capturedAtMs: now - 1_800_001 }] };
+  const { report } = await move({ model: "opus", usage, flags: ["--confirm-restart"] });
+  expect(report.error?.code).toBe(code);
+});
+
+it("checks a stopped agent immediately even with --when-idle", async () => {
+  const { report, operations } = await move({ stopped: true, model: "opus", usage: { modelWeekly: [opus] },
+    flags: ["--confirm-restart", "--when-idle"] });
+  expect(report.error?.code).toBe(code);
+  expect(operations).not.toContain("agent_runtime.transition");
+});
+
+it.each(["preview", "completed"])("keeps the registered label in the %s", async (state) => {
+  const name = "Research @ West";
+  const { report, text } = await move({ name, flags: state === "preview" ? [] : ["--confirm-restart"] });
+  expect(report.accountSwitch).toMatchObject({ state, accountLabel: name });
+  expect(text).toContain(`account ${name} (${state})`);
+  if (state === "preview") expect(text).toContain(`--account '${name}'`);
+});
+
+it("keeps --anyway in both retries after a busy refusal", async () => {
+  const { report, text } = await move({ busy: true, flags: ["--confirm-restart", "--anyway"] });
+  expect(report.accountSwitch.state).toBe("refused");
+  expect(text).toMatch(/Retry once the session is idle: dure runs switch-account .* --anyway/);
+  expect(text).toMatch(/Or wait and switch as soon as it is idle: dure runs switch-account .* --anyway --when-idle/);
+  expect(report.accountSwitch.continuation.retry).not.toContain("--anyway");
+});
+
+it("keeps --anyway alongside the separate agreement in not_agreed", async () => {
+  const { report, text, operations } = await move({ provider: "antigravity", ownFolder: true,
+    flags: ["--anyway", "--confirm-restart"] });
+  expect(report.accountSwitch.state).toBe("not_agreed");
+  expect(operations).not.toContain("agent_runtime.transition");
+  expect(text).toMatch(/Apply and agree: dure runs switch-account .* --share-conversations --anyway/);
+});
+
+it("keeps --anyway on the exact scheduled retry", async () => {
+  const { report } = await move({ flags: ["--confirm-restart", "--anyway", "--when-idle"] });
+  const { start, retry } = report.accountSwitch.continuation;
+  expect(retry).toEqual(start);
+  expect(retry.filter((arg) => arg === "--anyway")).toHaveLength(1);
 });
 
 it.each(["--anyway", "--when-idle", "current"])("leaves %s alone", async (option) => {
@@ -112,4 +168,14 @@ it("names the selected model's quota group", async () => {
   const { report, text } = await move({ provider: "antigravity", model: "gemini-4-neon", usage });
   expect(report.error?.code).toBe(code);
   expect(text).toContain("5h limit for Gemini Models");
+});
+
+it("ignores a future reading before choosing the last full group window", async () => {
+  const group = "Gemini Models";
+  const usage = { groupWindows: [
+    { ...full, group, window: "5h" },
+    { ...full, group, window: "weekly", capturedAtMs: now + 1, resetsAtMs: reset + 86_400_000 },
+  ] };
+  const { text } = await move({ provider: "antigravity", model: "gemini-4-neon", usage });
+  expect(text).toContain(`5h limit for Gemini Models until ${limitResetTime(reset)}`);
 });

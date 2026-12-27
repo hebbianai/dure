@@ -5,7 +5,6 @@
  * and its check and says how fresh it is. */
 
 import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
-import { USAGE_OBSERVATION_FRESH_FOR_SECONDS } from "../../../cli/lib/contracts/account-switch-limit.mjs";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import {
 	parseLoginUsage,
@@ -14,7 +13,7 @@ import {
 
 /** One freshness rule for an observed usage reading, shared by the usage UI
  * and the usage-limit handoff policy so "fresh" means the same thing in both. */
-export { USAGE_OBSERVATION_FRESH_FOR_SECONDS };
+export const USAGE_OBSERVATION_FRESH_FOR_SECONDS = 30 * 60;
 const FRESH_FOR_SECONDS = USAGE_OBSERVATION_FRESH_FOR_SECONDS;
 
 /** One account's limits as the usage report serves them, read as the

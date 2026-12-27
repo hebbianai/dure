@@ -1,8 +1,5 @@
 import { validAccountLimit } from "./launch-account.mjs";
 
-// The launch candidate's recent() in sqlite/src/provider_recovery_usage.rs.
-export const USAGE_OBSERVATION_FRESH_FOR_SECONDS = 30 * 60;
-
 /** Agy names the model's first family word in exactly one quota group.
  * Shared with Rust through testdata/provider-quota-group-v1.json. */
 export function quotaGroupForModel(model, groups) {
@@ -30,32 +27,33 @@ export function fullGroupWindow(usage, model, nowMs) {
   return last;
 }
 
-/** The latest applicable reset, as in ProviderLoginObservationV1::launch_limit.
- * A newer status line can cover only the general windows. Check each window's
- * own capture time, never the time of the last attempted check. */
-export function fullAccountWindow(usage, model, nowMs) {
+/** As in ProviderLoginObservationV1::launch_limit, use only grows until a
+ * reset. A full window holds however old its reading, and the latest reset
+ * wins. Check each window's own capture time to exclude future readings. */
+export function fullAccountWindow(usage, model, nowMs, { requireScopedLimit = false } = {}) {
   if (!usage) return null;
   let last = null;
+  const observed = (reading) => Number.isSafeInteger(reading?.capturedAtMs) && reading.capturedAtMs <= nowMs;
   const consider = (reading, window, scope) => {
-    if (!Number.isFinite(reading?.usedPercent) || reading.usedPercent < 100) return;
-    const { capturedAtMs, resetsAtMs } = reading;
-    if (!Number.isSafeInteger(capturedAtMs) || capturedAtMs > nowMs ||
-        nowMs - capturedAtMs > USAGE_OBSERVATION_FRESH_FOR_SECONDS * 1000) return;
+    if (!observed(reading) || !Number.isFinite(reading.usedPercent) || reading.usedPercent < 100) return;
+    const { resetsAtMs } = reading;
     const limit = { window, resetsAtMs, ...(scope === undefined ? {} : { scope }) };
-    if (validAccountLimit(limit) && resetsAtMs > nowMs && (!last || resetsAtMs >= last.resetsAtMs)) last = limit;
+    if (validAccountLimit(limit) && resetsAtMs > nowMs && (!last || resetsAtMs > last.resetsAtMs)) last = limit;
   };
   const words = typeof model === "string" ? model.split(/[^a-zA-Z0-9]+/u).map((word) => word.toLowerCase()) : [];
   for (const reading of list(usage.modelWeekly)) {
     const family = typeof reading?.model === "string" && reading.model.match(/[a-zA-Z0-9]+/u)?.[0];
     if (family && words.includes(family.toLowerCase())) consider(reading, "weekly", reading.model);
   }
-  const group = fullGroupWindow(usage, model, nowMs);
+  const group = fullGroupWindow({ quotaGroups: usage.quotaGroups,
+    groupWindows: list(usage.groupWindows).filter(observed) }, model, nowMs);
   if (group) consider(group, group.window, group.group);
-  // Claude's general windows do not say whether extra usage covers them.
-  // A known model limit takes precedence over such a reading.
-  if (!last && !usage.credits?.unlimited && !(usage.credits?.balance > 0)) {
-    consider(usage.fiveHour, "5h");
+  // A general window can extend a known stop even when it cannot prove one
+  // alone. On ties keep the model's name, then prefer the week to five hours.
+  if (requireScopedLimit && !last) return null;
+  if (!usage.credits?.unlimited && !(usage.credits?.balance > 0)) {
     consider(usage.weekly, "weekly");
+    consider(usage.fiveHour, "5h");
   }
   return last;
 }

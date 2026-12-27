@@ -47,15 +47,17 @@ fn account_switch_windows_match_launch_limits() {
             CLAUDE_USAGE_CHECK
         };
         let reset = NOW_S + 3600;
+        let weekly_reset = reset + row["weeklyDelaySeconds"].as_i64().unwrap_or_default();
+        let captured = NOW_S - row["ageSeconds"].as_i64().unwrap_or_default();
         write(
             &home.path().join(cache),
             &json!({"schemaVersion": 1, "snapshots": [{
-                "credentialId": "work", "capturedAt": NOW_S, "attemptedAt": NOW_S,
+                "credentialId": "work", "capturedAt": captured, "attemptedAt": captured,
                 "rateLimits": [{"limitId": "codex", "usedPercent": row["fiveHour"],
                     "resetsAt": reset - 1, "usedPercentWeekly": row["weekly"],
-                    "weeklyResetsAt": reset, "credits": {"balance": row["balance"].to_string()}}],
+                    "weeklyResetsAt": weekly_reset, "credits": {"balance": row["balance"].to_string()}}],
                 "windows": [
-                    {"kind": "weekly", "usedPercent": row["weekly"], "resetsAt": reset},
+                    {"kind": "weekly", "usedPercent": row["weekly"], "resetsAt": weekly_reset},
                     {"kind": "modelWeekly", "model": "Opus", "usedPercent": row["opus"], "resetsAt": reset}
                 ]
             }]}),
@@ -76,6 +78,8 @@ fn account_switch_windows_match_launch_limits() {
         if !limit.is_null() {
             let at = if row["window"] == "5h" {
                 reset - 1
+            } else if row["scope"].is_null() {
+                weekly_reset
             } else {
                 reset
             };

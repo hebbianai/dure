@@ -96,6 +96,7 @@ describe("pane account usage", () => {
 
 		it.each([
 			["all models", "codex", null, 100, 0, "Weekly"],
+			["Claude's general week", "claude", "opus", 100, 24, "Weekly"],
 			["only this model", "claude", "claude-opus-4-1", 24, 100, "Weekly · Opus"],
 			["another model", "claude", "sonnet", 24, 100, null],
 			["room", "claude", "opus", 24, 27, null],
@@ -120,6 +121,23 @@ describe("pane account usage", () => {
 			}
 			fireEvent.click(row);
 			expect(props.onSwitch).toHaveBeenCalledExactlyOnceWith("personal");
+		});
+
+		it("shows the later general reset when Opus will reset first", async () => {
+			const now = Math.floor(Date.now() / 1000);
+			const resetsAt = now + 4 * 86_400;
+			const login = servedLogin("personal", {
+				capturedAt: now,
+				weekly: { usedPercent: 100, resetsAt },
+				modelWeekly: [{ model: "Opus", usedPercent: 100, resetsAt: now + 86_400 }],
+			});
+			usageRecentMock.mockResolvedValue({ ...report(), claudeLogins: [login] });
+			render(<AgentCredentialSwitcher {...props} provider="claude" model="opus" />);
+			openMenu();
+			const row = await screen.findByRole("menuitem", { name: /personal/ });
+			await within(row).findByText(/Full until/);
+			expect(row.textContent).toContain(`Weekly · Full until ${momentLabel(resetsAt * 1000, Date.now())}`);
+			expect(row.textContent).not.toContain("Opus · Full until");
 		});
 
 		it("wraps the remote model's reset time in a narrow menu", async () => {
