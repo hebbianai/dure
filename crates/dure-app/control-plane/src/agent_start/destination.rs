@@ -4,7 +4,9 @@ use super::*;
 use crate::claude_structured_runtime::cloud as claude;
 use crate::managed_structured_runtime::cloud;
 use crate::provider_login_observation::ProviderLoginObservationV1;
-use dure_app::{AgentExecutionProfileV1, AgentSpawnWorktreePolicyV1, ProviderIdV1};
+use dure_app::{
+    AgentExecutionProfileV1, AgentSpawnPreviewIntentV1, AgentSpawnWorktreePolicyV1, ProviderIdV1,
+};
 use dure_source_control::{Budget, GitReader};
 use serde::Serialize;
 use std::time::Duration;
@@ -13,6 +15,8 @@ pub(crate) const CHOOSE_PLACE: &str = "agent_spawn.choose_place";
 
 /// What a login must have left for a task nobody sent there by name.
 const ROOM_PERCENT: f64 = 15.0;
+/// The task is better off here than waiting longer for an answer.
+const CHECKS: Duration = Duration::from_secs(45);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -33,6 +37,9 @@ enum Destination {
     Cloud {
         #[serde(skip_serializing_if = "Option::is_none")]
         environment_id: Option<String>,
+        /// Another login than the one asked with, for the start to take.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        execution_profile: Option<AgentExecutionProfileV1>,
         #[serde(skip_serializing_if = "Option::is_none")]
         left_percent: Option<u8>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,12 +59,19 @@ enum Why {
     Provider,
     /// The project has no repository on GitHub, where the cloud takes it from.
     Repository,
-    /// Git couldn't say what the cloud would see.
+    /// Git couldn't say what the cloud would see, or the checks took too long.
     Unreadable,
     /// The cloud wouldn't see these.
     Unpublished { files: usize, commits: usize },
-    /// Pushed, but not to the branch the cloud starts from.
-    Branch { name: String, commits: usize },
+    /// Git doesn't know which branch GitHub starts from.
+    DefaultBranch,
+    /// Pushed, but this checkout isn't at the branch the cloud starts from:
+    /// it has `ahead` commits of its own and lacks `behind`.
+    Branch {
+        name: String,
+        ahead: usize,
+        behind: usize,
+    },
     /// No cloud task of this project ran with this login yet, so nothing shows
     /// that one of its environments is for this project.
     Unused,
@@ -79,7 +93,8 @@ pub(crate) async fn choose_place(
         .execution_profile
         .validate()
         .map_err(|_| invalid())?;
-    let chosen = match choose(state, &request).await? {
+    let chosen = tokio::time::timeout(CHECKS, choose(state, &request)).await;
+    let chosen = match chosen.unwrap_or(Ok(Err(Why::Unreadable)))? {
         Ok(cloud) => cloud,
         Err(why) => Destination::Here { why },
     };
@@ -103,6 +118,7 @@ async fn choose(
         return Ok(match planned.plan.request.worktree {
             AgentSpawnWorktreePolicyV1::Cloud { environment_id } => Ok(Destination::Cloud {
                 environment_id,
+                execution_profile: None,
                 left_percent: None,
                 resets_at_ms: None,
             }),
@@ -116,9 +132,11 @@ async fn choose(
         return Ok(Err(Why::Repository));
     };
     let root = resolved.project.root().to_path_buf();
+    // Claude's own check compares the checkout with GitHub itself.
+    let starts_from_default = provider.as_str() == "codex";
     let seen = tokio::task::spawn_blocking({
         let root = root.clone();
-        move || published(&root)
+        move || published(&root, starts_from_default)
     })
     .await
     .unwrap_or(Err(Why::Unreadable));
@@ -152,83 +170,99 @@ async fn choose(
         None
     };
     let now = crate::now_ms().map_err(|_| invalid())?;
-    let observe = |login: AgentExecutionProfileV1| async move {
-        state
-            .credential_profiles
-            .observe_profile_login(provider, &login, now)
-            .await
-    };
-    let own = observe(login.clone()).await;
-    let mut left = None;
-    if has_room(own.as_ref(), now) {
-        left = own.and_then(|login| login.week_left(None, now));
-        if provider.as_str() == "claude"
-            && let Err(error) = trusts(state, provider, login, &root).await?
-        {
-            return setup(error);
-        }
-    } else {
-        // Only Claude's start can take another login: a Codex environment
-        // belongs to its own. The start then chooses it by the same order.
-        if provider.as_str() != "claude" || request.account_fixed {
-            return Ok(Err(Why::Room));
-        }
-        let other =
-            crate::agent_spawn_preview::candidate(state, provider, login, None, None, now, None)
-                .await
-                .map(|account| account.execution_profile());
-        let Some(other) = other else {
-            return Ok(Err(Why::Room));
-        };
-        if !has_room(observe(other.clone()).await.as_ref(), now)
-            || trusts(state, provider, &other, &root).await?.is_err()
-        {
-            return Ok(Err(Why::Room));
-        }
+    let own = observe(state, provider, login, now).await;
+    let mut why = (!has_room(own.as_ref())).then_some(Why::Room);
+    if why.is_none() && provider.as_str() == "claude" {
+        why = trust(state, provider, login, &root)
+            .await?
+            .map(|code| Why::Setup { code });
     }
+    let mut taken = (None, own);
+    if let Some(why) = why {
+        // A Codex environment belongs to its own login.
+        if provider.as_str() != "claude"
+            || request.account_fixed
+            || (taken.1.as_ref()).is_some_and(|own| !own.allows_alternative(login))
+        {
+            return Ok(Err(why));
+        }
+        let start = start_as(request, &resolved.project.projection().id)?;
+        let Some(other) =
+            crate::agent_spawn_preview::alternative(state, &start, None, now, &root).await
+        else {
+            return Ok(Err(why));
+        };
+        let observed = observe(state, provider, &other, now).await;
+        if !has_room(observed.as_ref()) {
+            return Ok(Err(why));
+        }
+        taken = (Some(other), observed);
+    }
+    let (execution_profile, observed) = taken;
+    let left = observed.and_then(|login| login.week_left(None, now));
     let (left_percent, resets_at_ms) = left.unzip();
     Ok(Ok(Destination::Cloud {
-        environment_id: environment_id.filter(|id| cloud::validate(provider, Some(id)).is_ok()),
+        environment_id,
+        execution_profile,
         left_percent,
         resets_at_ms: resets_at_ms.flatten(),
     }))
 }
 
-/// Whether Claude sends the folder with this login without asking first.
-async fn trusts(
+async fn observe(
+    state: &ServiceState,
+    provider: &ProviderIdV1,
+    login: &AgentExecutionProfileV1,
+    now: i64,
+) -> Option<ProviderLoginObservationV1> {
+    state
+        .credential_profiles
+        .observe_profile_login(provider, login, now)
+        .await
+}
+
+/// The start as the account choice of a real one sees it.
+fn start_as(
+    request: &Request,
+    project: &str,
+) -> Result<AgentSpawnPreviewIntentV1, BackendDispatchError> {
+    serde_json::from_value(json!({
+        "schemaVersion": 1,
+        "idempotencyKey": request.idempotency_key,
+        "projectId": project,
+        "providerId": request.provider_id,
+        "executionProfile": request.execution_profile,
+        "agentName": "cloud",
+        "worktree": { "kind": "cloud" },
+        "promptDigest": null,
+    }))
+    .map_err(|_| invalid())
+}
+
+/// Why Claude wouldn't send the folder with this login without asking first.
+async fn trust(
     state: &ServiceState,
     provider: &ProviderIdV1,
     login: &AgentExecutionProfileV1,
     root: &Path,
-) -> Result<Result<(), String>, BackendDispatchError> {
+) -> Result<Option<String>, BackendDispatchError> {
     let profile = state
         .credential_profiles
         .resolve(provider, login)
         .await
         .map_err(|error| BackendDispatchError::terminal(error.code()))?;
     let directory = profile.as_ref().map(|profile| profile.directory());
-    Ok(claude::trusted(root, directory)
-        .await
-        .map_err(|error| error.code))
+    let trusted = claude::trusted(root, directory).await;
+    Ok(trusted.err().map(|error| error.code))
 }
 
 /// A login without a reading may be used: nothing says that it is near a limit.
-fn has_room(login: Option<&ProviderLoginObservationV1>, now: i64) -> bool {
-    login.is_none_or(|login| {
-        let near = login
-            .limit_reading()
-            .and_then(|(used, _)| used)
-            .is_some_and(|used| 100.0 - used < ROOM_PERCENT)
-            && login.limit_resets_at_ms().is_none_or(|at| at > now);
-        let week = login.week_left(None, now);
-        login.launch_limit(None, now).is_none()
-            && !near
-            && week.is_none_or(|(left, _)| f64::from(left) >= ROOM_PERCENT)
-    })
+fn has_room(login: Option<&ProviderLoginObservationV1>) -> bool {
+    login.is_none_or(|login| login.has_included_room(ROOM_PERCENT))
 }
 
 /// Whether the cloud would see the project as it is here.
-fn published(root: &Path) -> Result<(), Why> {
+fn published(root: &Path, starts_from_default: bool) -> Result<(), Why> {
     let git = GitReader::new(root, Budget::new(Duration::from_secs(10), 1024 * 1024));
     let read = |arguments: &[&str]| git.read(arguments).map(|out| out.trim().to_owned());
     let count = |arguments: &[&str]| -> Result<usize, Why> {
@@ -255,28 +289,30 @@ fn published(root: &Path) -> Result<(), Why> {
     if files > 0 || commits > 0 {
         return Err(Why::Unpublished { files, commits });
     }
-    let branch = read(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .ok()
-        .into_iter()
-        .chain(["origin/main".into(), "origin/master".into()])
-        .find(|name| {
-            let reference = format!("refs/remotes/{name}");
-            read(&["rev-parse", "--verify", "--quiet", &reference]).is_ok()
-        })
-        .ok_or(Why::Unreadable)?;
-    let ahead = format!("refs/remotes/{branch}..HEAD");
-    match count(&["rev-list", "--count", &ahead])? {
-        0 => Ok(()),
-        commits => Err(Why::Branch {
-            name: branch.trim_start_matches("origin/").to_owned(),
-            commits,
-        }),
+    if !starts_from_default {
+        return Ok(());
     }
+    // Never a guess: the name is what the clone or a later fetch recorded.
+    let branch = read(&["symbolic-ref", "refs/remotes/origin/HEAD"])
+        .ok()
+        .filter(|name| read(&["rev-parse", "--verify", "--quiet", name]).is_ok())
+        .ok_or(Why::DefaultBranch)?;
+    let ahead = count(&["rev-list", "--count", &format!("{branch}..HEAD")])?;
+    let behind = count(&["rev-list", "--count", &format!("HEAD..{branch}")])?;
+    if ahead == 0 && behind == 0 {
+        return Ok(());
+    }
+    Err(Why::Branch {
+        name: branch.trim_start_matches("refs/remotes/origin/").to_owned(),
+        ahead,
+        behind,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_provider_profile::login_usage::{ModelUsageWindowV1, UsageWindowV1};
 
     fn git(root: &Path, arguments: &[&str]) {
         let done = std::process::Command::new("git")
@@ -308,15 +344,15 @@ mod tests {
     fn a_project_goes_to_the_cloud_only_as_the_cloud_would_see_it() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
-        assert_eq!(published(root), Err(Why::Repository), "no repository");
+        assert_eq!(published(root, true), Err(Why::Repository), "no repository");
         git(root, &["init", "-q", "-b", "main"]);
         commit(root, "one");
-        assert_eq!(published(root), Err(Why::Repository), "no origin");
+        assert_eq!(published(root, true), Err(Why::Repository), "no origin");
         git(
             root,
             &["remote", "add", "origin", "https://example.com/owner/name"],
         );
-        assert_eq!(published(root), Err(Why::Repository), "not on GitHub");
+        assert_eq!(published(root, true), Err(Why::Repository), "not on GitHub");
         git(
             root,
             &[
@@ -327,36 +363,65 @@ mod tests {
             ],
         );
         let unpublished = |files, commits| Err(Why::Unpublished { files, commits });
-        assert_eq!(published(root), unpublished(0, 1));
+        assert_eq!(published(root, true), unpublished(0, 1));
         git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        assert_eq!(published(root), Ok(()));
+        assert_eq!(published(root, true), Err(Why::DefaultBranch), "no guess");
+        assert_eq!(published(root, false), Ok(()));
+        let default = |name: &str| {
+            let target = format!("refs/remotes/origin/{name}");
+            git(root, &["symbolic-ref", "refs/remotes/origin/HEAD", &target]);
+        };
+        default("main");
+        assert_eq!(published(root, true), Ok(()));
 
         std::fs::write(root.join("one"), "changed").unwrap();
         std::fs::write(root.join("new"), "new").unwrap();
-        assert_eq!(published(root), unpublished(2, 0));
+        assert_eq!(published(root, true), unpublished(2, 0));
         commit(root, "two");
         std::fs::write(root.join("new"), "again").unwrap();
-        assert_eq!(published(root), unpublished(1, 1), "both are said");
+        assert_eq!(published(root, true), unpublished(1, 1), "both are said");
 
         // Pushed to a branch of its own, which the cloud doesn't start from.
         git(root, &["checkout", "-q", "--", "."]);
         git(root, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
-        assert_eq!(
-            published(root),
+        let branch = |name: &str, ahead, behind| {
+            let name = name.into();
             Err(Why::Branch {
-                name: "main".into(),
-                commits: 1
+                name,
+                ahead,
+                behind,
             })
-        );
+        };
+        assert_eq!(published(root, true), branch("main", 1, 0));
         // The repository's own default branch counts, whatever its name.
-        git(
-            root,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/feature",
-            ],
-        );
-        assert_eq!(published(root), Ok(()));
+        default("feature");
+        assert_eq!(published(root, true), Ok(()));
+        // An older checkout isn't what the cloud would work on.
+        git(root, &["checkout", "-q", "--detach", "HEAD~1"]);
+        assert_eq!(published(root, true), branch("feature", 0, 1));
+    }
+
+    #[test]
+    fn paid_usage_and_a_used_up_model_are_no_room() {
+        let observed = |five_hour: f64, model: f64| {
+            let window = |used_percent| UsageWindowV1 {
+                used_percent,
+                resets_at_ms: Some(1),
+                captured_at_ms: 0,
+            };
+            let mut login = ProviderLoginObservationV1::default();
+            login.usage.five_hour = Some(window(five_hour));
+            login.usage.weekly = Some(window(50.0));
+            login.usage.model_weekly = vec![ModelUsageWindowV1 {
+                model: "opus".into(),
+                window: window(model),
+            }];
+            login
+        };
+        assert!(has_room(None), "no reading says nothing");
+        assert!(has_room(Some(&observed(85.0, 85.0))));
+        assert!(!has_room(Some(&observed(100.0, 0.0))));
+        assert!(!has_room(Some(&observed(86.0, 0.0))));
+        assert!(!has_room(Some(&observed(0.0, 100.0))));
     }
 }

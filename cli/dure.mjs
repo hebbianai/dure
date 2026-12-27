@@ -1986,7 +1986,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   let runInterface, executionProfile, place;
   try {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
-    if (opts.cloudIfPossible) place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath });
+    if (opts.cloudIfPossible) ({ executionProfile } = place = await (await import("./lib/run-place.mjs")).chooseRunPlace(opts, { backend, providerId, executionProfile, idempotencyKey, projectPath, deadlineMs }));
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
       runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
@@ -2007,7 +2007,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const { suppliedName, agentName, worktree } = runDestination(opts, { providerId, legacySpawn, idempotencyKey });
   const { report, presentationProject, interactionFallback } = await collectAgentRun({
     explicitName: legacySpawn ? undefined : opts.name, registry: clientRegistry,
-    newAgent: !legacySpawn, appSelected: opts.account === undefined,
+    newAgent: !legacySpawn, appSelected: opts.account === undefined && !place?.destination.executionProfile,
     implicitProject: !opts.projectSpecified && !opts.pathSpecified,
     projectId: opts.project || undefined,
     projectPath,

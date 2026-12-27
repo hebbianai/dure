@@ -70,6 +70,8 @@ async fn codex_cloud_takes_a_task_only_where_it_is_known_to_work() {
     assert_eq!(unpublished["why"]["reason"], "unpublished");
     assert_eq!(unpublished["why"]["files"], 0);
     git(folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let head = "refs/remotes/origin/HEAD";
+    git(folder, &["symbolic-ref", head, "refs/remotes/origin/main"]);
     assert_eq!(place(&state, "a", "codex", &login).await, why("unused"));
 
     let child = apply_registered_child(

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { cloudRunProblem } from "../cli/lib/agent-start-query.mjs";
-import { CHOOSE_PLACE, chooseRunPlace, placeLine } from "../cli/lib/run-place.mjs";
+import { CHOOSE_PLACE, chooseRunPlace, placeLine, placeSaysAccount } from "../cli/lib/run-place.mjs";
 
 const NOW = 1_800_000_000_000;
 const DAY = 24 * 60 * 60 * 1000;
@@ -18,8 +18,8 @@ async function choose(flags, destination, { providerId = "codex", backend = back
   return { opts, choice, asked };
 }
 
-const line = (choice, accountNotice, profile = work) =>
-  placeLine(choice, { receipt: { plan: { request: { executionProfile: profile } } }, accountNotice }, work, NOW);
+const line = (choice, accountNotice, profile = choice.executionProfile) =>
+  placeLine(choice, { receipt: { plan: { request: { executionProfile: profile } } }, accountNotice }, NOW);
 const here = (why) => ({ kind: "here", why });
 
 describe("dure run --cloud-if-possible", () => {
@@ -52,7 +52,12 @@ describe("dure run --cloud-if-possible", () => {
     [{ reason: "unpublished", files: 3, commits: 0 }, "3 changed files aren't pushed, so the cloud wouldn't see them."],
     [{ reason: "unpublished", files: 0, commits: 1 }, "1 commit isn't pushed, so the cloud wouldn't see it."],
     [{ reason: "unpublished", files: 1, commits: 2 }, "1 changed file and 2 commits aren't pushed, so the cloud wouldn't see them."],
-    [{ reason: "branch", name: "main", commits: 2 }, "the cloud starts from main, which doesn't have 2 commits of this checkout."],
+    [{ reason: "branch", name: "main", ahead: 2, behind: 0 }, "the cloud starts from main, which doesn't have 2 commits of this checkout."],
+    [{ reason: "branch", name: "main", ahead: 1, behind: 3 },
+      "the cloud starts from main, which doesn't have 1 commit of this checkout and has 3 commits that this checkout doesn't have."],
+    [{ reason: "default_branch" }, "Git doesn't know which branch the cloud starts from. For the next time, run git remote set-head origin --auto."],
+    [{ reason: "setup", code: "cloud_cli_old" }, "Codex CLI on the backend's computer is too old for Codex Cloud. Update it to 0.179.0 or later."],
+    [{ reason: "setup", code: "cloud_newer" }, "Codex Cloud isn't set up for this project yet.\nThe check ended with cloud_newer."],
     [{ reason: "room" }, "no Codex account that can run this project in the cloud has room."],
     [{ reason: "unused" }, "Codex Cloud isn't set up for this project yet, as far as Dure knows."],
     [{ reason: "setup", code: "cloud_sign_in" }, "Codex Cloud isn't set up for this project yet.\nCodex Cloud couldn't start this task: Codex needs a ChatGPT sign-in"],
@@ -81,6 +86,33 @@ describe("dure run --cloud-if-possible", () => {
     for (const { opts, asked } of [options, lead, provider, old]) {
       expect(asked).toEqual([]);
       expect(opts.cloud).toBeUndefined();
+    }
+  });
+
+  it("starts on the account the backend found when the selected one can't run the task there", async () => {
+    const home = { ...work, reference_id: "home" };
+    const { choice } = await choose([], { kind: "cloud", executionProfile: home, leftPercent: 60 }, { providerId: "claude" });
+    expect(choice.executionProfile).toEqual(home);
+    expect(line(choice)).toBe("Dure chose Claude's cloud, account “home”: 60% left this week.");
+  });
+
+  it("runs here when the check fails", async () => {
+    const opts = parseOpts(["--project", "dure", "--cloud-if-possible", "Do it"], { run: true });
+    const requestBackend = vi.fn(async (_profile, { operation }) => {
+      if (operation === "agent_spawn.choose_place") throw new Error("timeout");
+      return { result: { schemaVersion: 1, projects: [] } };
+    });
+    const choice = await chooseRunPlace(opts, { backend: backendWith(), requestBackend, providerId: "codex",
+      executionProfile: work, idempotencyKey: "key-1" });
+    expect(opts.cloud).toBeUndefined();
+    expect(choice.executionProfile).toEqual(work);
+    expect(line(choice)).toBe("Dure chose this computer: Dure couldn't check whether the cloud can run it.");
+  });
+
+  it("leaves the account to its own line where the place line doesn't name it", () => {
+    for (const [kind, reason, said] of [["cloud", "planned", true], ["cloud", "first", true], ["cloud", "limit", false],
+      ["here", "first", true], ["here", "planned", false], ["here", "limit", false]]) {
+      expect(placeSaysAccount({ destination: { kind } }, { reason })).toBe(said);
     }
   });
 

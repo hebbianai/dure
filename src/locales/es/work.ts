@@ -116,7 +116,7 @@ export const work: Record<string, string> = {
 	"work.cloud.remote.canceled": "El agente remoto confirmó la cancelación.",
 	"work.cloud.claudeInstall": "Instala o actualiza Claude Code en el backend.",
 	"work.cloud.claudeCheckout": "Usa una copia limpia de main de GitHub con todos los commits de las ramas y etiquetas publicados.",
-	"work.cloud.claudeGitHub": "Comprueba que GitHub CLI pueda leer este repositorio y sus solicitudes de cambios.",
+	"work.cloud.claudeGitHub": "Claude no puede leer este repositorio en GitHub. Inicia sesión en GitHub CLI con una cuenta que pueda leerlo e inténtalo de nuevo.",
 	"work.cloud.claudeTrust": "Claude no confía en esta carpeta y Dure no pudo preguntarte. Inicia un agente de Claude en esta carpeta, no en la nube, y responde si confías en ella. Después vuelve a iniciar el agente en la nube.",
 	"work.cloud.claudeLogin": "Inicia sesión en Claude Code con acceso a sesiones en la nube.",
 	"work.cloud.claudeUnconfirmed": "Claude no confirmó la entrega. Revisa Claude antes de volver a enviar.",
