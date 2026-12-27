@@ -12,6 +12,11 @@ const restingTerminal = {
   scenes: ["work-resting-short", "work-resting-long", "work-resting-short-ko", "work-resting-long-ko"],
 };
 
+const agentUpdate = {
+  page: "scripts/qa/native-conversation-launch.fixture.html",
+  scenes: ["large-update-en", "large-update-ko"],
+};
+
 const backendCommands = {
   page: "scripts/qa/backend-host-setup.fixture.html",
   scenes: ["en", "ko"].flatMap((lang) =>
@@ -126,6 +131,16 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 440, height: 760 },
     about: "The same resting terminal in a narrow Work window",
   },
+  "agent-update-1100": {
+    ...agentUpdate,
+    viewport: { width: 1100, height: 760 },
+    about: "A working terminal agent's update offer in its large window in English and Korean",
+  },
+  "agent-update-720": {
+    ...agentUpdate,
+    viewport: { width: 720, height: 760 },
+    about: "The same large-window update offer at 720px",
+  },
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
     viewport: { width: 900, height: 640 },
@@ -222,6 +237,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 520 },
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
+  },
+  "work-questions": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 900, height: 960 },
+    scenes: ["one", "three", "partly", "sent", "not-taken", "answered", "kept"],
+    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, one of three answered, sent, still open after 5 seconds, answered elsewhere, and kept where only the terminal answers now",
   },
   "work-not-delivered": {
     page: "scripts/qa/work-not-delivered.fixture.html",
