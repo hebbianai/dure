@@ -198,6 +198,33 @@ fn safe_parent(path: &Path) -> Result<(), ApplicationHomeError> {
     Err(ApplicationHomeError::LinkOutsideProfile(path.to_path_buf()))
 }
 
+/// `path` as Windows compares paths, and as the command line does
+/// (`windowsCanonical` in `cli/lib/app-control-location.mjs`): without a
+/// `\\?\` prefix, and in any case, one character for one.
+#[cfg(windows)]
+fn as_compared(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    let share = text
+        .get(..8)
+        .filter(|start| start.eq_ignore_ascii_case(r"\\?\UNC\"));
+    let plain = if share.is_some() {
+        format!(r"\\{}", &text[8..])
+    } else {
+        text.strip_prefix(r"\\?\")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(text)
+            .to_owned()
+    };
+    let upper = |character: char| {
+        let mut upper = character.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) => one,
+            _ => character,
+        }
+    };
+    Some(plain.chars().map(upper).collect())
+}
+
 /// Where the last link on the way to `path` leads, with what follows it.
 #[cfg(windows)]
 fn leads_on(path: &Path) -> Result<Option<PathBuf>, ApplicationHomeError> {
@@ -207,15 +234,10 @@ fn leads_on(path: &Path) -> Result<Option<PathBuf>, ApplicationHomeError> {
         .map_err(|error| ApplicationHomeError::io(path, error))?
         .components()
         .collect();
-    let profile = dirs::home_dir();
-    let is_the_profile = |level: &Path| {
-        profile
-            .as_ref()
-            .is_some_and(|profile| level.as_os_str().eq_ignore_ascii_case(profile))
-    };
+    let profile = dirs::home_dir().and_then(|profile| as_compared(&profile));
     for level in absolute.ancestors() {
         let Some(above) = level.parent() else { break };
-        if is_the_profile(level) {
+        if profile.is_some() && as_compared(level) == profile {
             break;
         }
         match std::fs::symlink_metadata(level) {

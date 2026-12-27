@@ -2,7 +2,7 @@
 //! S4, #1993).
 
 use super::*;
-use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
+use crate::host::remote_box_fixtures::{REMOTE_BOX, rows_of, sessions_reaching};
 use crate::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
 use crate::server::{CatalogSource as _, LocalSessions};

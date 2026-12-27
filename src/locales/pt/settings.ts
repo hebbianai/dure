@@ -15,6 +15,8 @@ export const settings: Record<string, string> = {
 	"settings.nav.keyword.activeAccount": "Conta ativa",
 	"settings.nav.keyword.permissionPrompts": "Confirmações de permissão ignoradas",
 	"settings.nav.keyword.otherAgents": "Outros agentes",
+	"settings.nav.keyword.extensions": "Extensões",
+	"settings.nav.keyword.pluginCatalog": "Catálogo de plugins",
 	"settings.agents.new": "Novos agentes",
 	"settings.agents.permissions": "Permissões para novos agentes",
 	"settings.agents.byProvider": "Por provedor",

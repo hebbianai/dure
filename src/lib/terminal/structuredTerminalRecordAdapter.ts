@@ -5,6 +5,7 @@ import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
 import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { parseStartupGate } from "@/lib/agents/startupGate";
+import { parseTerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
@@ -114,18 +115,21 @@ export async function attachStructuredTerminalRecords(
 	let deliveryStarted = false;
 	let receipt: HmuxStructuredTerminalAttachReceipt;
 	const { access, binding } = request;
-	// Nothing takes the place of a managed shell that ended, so its last lines
-	// stay for as often as its pane is shown. The fence names the generation
-	// that ended: it cannot come back.
-	const managedShell =
+	// Nothing takes the place of a managed shell that ended, or of a shell on a
+	// server, so its last lines stay for as often as its pane is shown. Neither
+	// can come back: the fence names the managed generation that ended, and a
+	// standalone session ends once.
+	const irreplaceable =
 		request.takesExit === true &&
-		binding.runtime === "hmux_managed_v1" &&
-		binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID &&
-		binding.stopFence !== undefined;
+		(binding.runtime === "hmux_standalone_v1"
+			? isRemoteHmuxPaneBinding(binding)
+			: binding.runtime === "hmux_managed_v1" &&
+				binding.workspaceId === HMUX_LOCAL_SHELL_WORKSPACE_ID &&
+				binding.stopFence !== undefined);
 	const unseen = () =>
-		managedShell || access !== "writer" || request.onScreen?.() === false;
+		irreplaceable || access !== "writer" || request.onScreen?.() === false;
 	const endKey =
-		(managedShell || binding.runtime === "hmux_standalone_v1") &&
+		(irreplaceable || binding.runtime === "hmux_standalone_v1") &&
 		(access === "hidden" || access === "alerts" || access === "writer")
 			? structuredTerminalAttachmentKey(binding)
 			: undefined;
@@ -620,6 +624,7 @@ export function validateAgentRuntimeState(
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
 	const inputReason = parseInputReason(value, heldPrompts);
+	const turnFailure = parseTerminalTurnFailure(value);
 	return {
 		terminalEpoch: value.terminalEpoch,
 		revision: value.revision,
@@ -654,6 +659,7 @@ export function validateAgentRuntimeState(
 		...(heldPrompts ? { heldPrompts } : {}),
 		...(startupGate ? { startupGate } : {}),
 		...(inputReason ? { inputReason } : {}),
+		...(turnFailure ? { turnFailure } : {}),
 	};
 }
 

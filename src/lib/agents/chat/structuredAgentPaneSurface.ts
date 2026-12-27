@@ -15,6 +15,7 @@ import {
 	AGENT_RUNTIME_REPAIR_STEPS,
 	type AgentRuntimeRepairPresentationV1,
 } from "@/lib/agents/agentRuntimeRepair";
+import type { FailureLimit } from "@/lib/agents/chat/turnFailureReason";
 import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	type DureAgentRuntimeSourceStopPolicyV1,
@@ -46,9 +47,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	readonly signInDirectory: string | null;
 	/** The failure was already answered by a move to another account. */
 	readonly answered: boolean;
-	/** The one model whose own limit the latest failed turn reached; the
-	 * account has room for others (#4493). */
-	readonly limitedModel?: string;
+	/** The limit that stopped the latest failed turn (#4493). */
+	readonly limit?: FailureLimit;
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
@@ -233,6 +233,17 @@ function identifier(value: unknown): value is string {
 	return boundedText(value, ID_LIMIT) && value.length > 0;
 }
 
+function failureLimit(value: unknown): value is FailureLimit {
+	const limit = record(value);
+	return (
+		limit !== null &&
+		limit !== undefined &&
+		hasOnlyKeys(limit, ["model", "resetsAtMs"]) &&
+		(limit.model === undefined || identifier(limit.model)) &&
+		(limit.resetsAtMs === undefined || nonNegativeInteger(limit.resetsAtMs))
+	);
+}
+
 function nullableText(value: unknown, limit = TEXT_LIMIT): boolean {
 	return value === null || boundedText(value, limit);
 }
@@ -249,7 +260,7 @@ function parseRecovery(
 			"signIn",
 			"signInDirectory",
 			"answered",
-			"limitedModel",
+			"limit",
 			"continuesAtMs",
 			"held",
 			"moves",
@@ -260,7 +271,7 @@ function parseRecovery(
 		!nullableText(candidate.signIn) ||
 		!nullableText(candidate.signInDirectory, ID_LIMIT) ||
 		typeof candidate.answered !== "boolean" ||
-		(candidate.limitedModel !== undefined && !identifier(candidate.limitedModel)) ||
+		(candidate.limit !== undefined && !failureLimit(candidate.limit)) ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -283,8 +294,8 @@ function parseRecovery(
 		signIn: candidate.signIn as string | null,
 		signInDirectory: candidate.signInDirectory as string | null,
 		answered: candidate.answered,
-		...(candidate.limitedModel !== undefined && {
-			limitedModel: candidate.limitedModel as string,
+		...(candidate.limit !== undefined && {
+			limit: candidate.limit as FailureLimit,
 		}),
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,

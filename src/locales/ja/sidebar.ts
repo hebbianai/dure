@@ -41,7 +41,7 @@ export const sidebar: Record<string, string> = {
 	"sidebar.plugins.settingsTitle": "プラグイン設定",
 	"sidebar.plugins.sourcePolicyUnavailable": "プラグインの配布元ポリシーを利用できません。",
 	"sidebar.plugins.unavailable": "このプラグインは利用できません。",
-	"sidebar.rail.settings": "設定（SSH・ターミナル・MCP・プラグイン）",
+	"sidebar.rail.settings": "設定",
 	"sidebar.rail.updatesNeedAction": "対応が必要なアップデートは {count} 件です",
 	"sidebar.rail.updatesNeedAction.one": "対応が必要なアップデートは 1 件です",
 	"sidebar.rail.hideSidebar": "サイドバーを隠す",

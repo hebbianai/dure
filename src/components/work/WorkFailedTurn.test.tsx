@@ -11,14 +11,17 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { useStore } from "@/store";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
@@ -563,4 +566,156 @@ it("knows the model of an agent on the provider's default from what its session 
 	}, agent, true);
 	expect(await screen.findByText(opusLimit)).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+});
+
+it("says when the limit of the model the provider named resets, for an agent whose own isn't known", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: null }));
+	anotherAccount();
+	const full = modelFull("acc-team");
+	usage = [full, modelFull("acc-spare", 10)];
+	const fixture = chatComposerSessionFixture("claude");
+	const { page } = lostConnection(fixture);
+	const [cause, last] = page.rows;
+	const words = { type: "error" as const, code: "provider_assistant_error", message: "You've hit your Opus limit" };
+	failed("usage_limit", {
+		page: {
+			...page,
+			latestFailure: { itemId: "failed-1", createdAtMs: 12_006, reason: "usage_limit", userInput: "Review the login" },
+			rows: [{ ...cause, item: { ...cause.item, body: words } }, last],
+		},
+	}, agent, true);
+	const resetsAtMs = full.usage.modelWeekly[0].resetsAtMs;
+	const resets = await screen.findByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }));
+	expect(resets.getAttribute("title")).toBe(words.message);
+	expect(screen.getByText(opusLimit)).toBeTruthy();
+});
+
+const terminal = managedAgentFixture({
+	id: "chatty",
+	provider: "claude",
+	projectId: "p-api",
+	sessionId: "s-chatty",
+	credentialId: "acc-team",
+	runtimeBinding: managedBindingFixture({ sessionId: "s-chatty" }),
+});
+
+/** One on a server without a backend: its own terminal there changes its account. */
+const onItsHost: Agent = {
+	...terminal,
+	sessionKind: "ssh",
+	runtimeBinding: {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "ssh",
+		hostId: "h-1",
+		sessionId: "s-chatty",
+		workspaceId: "workspace-1",
+		createIdempotencyKey: "create-1",
+		commandBridgeNonce: "nonce-ssh",
+	},
+};
+
+/** The conversation of an agent in its terminal whose Host says why its last
+ * turn failed. */
+function failedInTerminal(turnFailure: TerminalTurnFailure | undefined, workBeside: boolean, failedAtMs: number, shown: Agent = terminal, line = <p>the line</p>) {
+	useStore.setState({
+		agents: [shown],
+		sessionAgentRuntimeState: {
+			"s-chatty": {
+				terminalEpoch: "epoch-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "error",
+				attentionId: `failed-${failedAtMs}`,
+				attentionSinceUnixMs: failedAtMs,
+				source: "provider_event",
+				...(turnFailure && { turnFailure }),
+			},
+		},
+	});
+	useAgentAttention.setState({ displayStates: { chatty: "error" } });
+	return render(
+		<WorkConversationArea rowKey="row" sideOpen={workBeside} openWork={workBeside ? undefined : openWork}>
+			<WorkAgentAsks agent={shown} line={line} />
+		</WorkConversationArea>,
+	);
+}
+
+it.each([
+	{ beside: false, failedAtMs: 13_001 },
+	{ beside: true, failedAtMs: 13_002 },
+])("switches an agent in its terminal in one press too, with the work beside: $beside", async ({ beside, failedAtMs }) => {
+	calls.move.mockReturnValue(new Promise(() => {}));
+	anotherAccount();
+	failedInTerminal("rate_limit", beside, failedAtMs);
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.rateLimit"));
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-spare");
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+});
+
+it("keeps the line of an agent in its terminal whose Host gives no reason, or whose account Work can't change", () => {
+	failedInTerminal(undefined, true, 13_003);
+	expect(screen.getByText("the line")).toBeTruthy();
+	cleanup();
+	failedInTerminal("rate_limit", true, 13_004, onItsHost);
+	expect(screen.getByText("the line")).toBeTruthy();
+});
+
+it("tells a terminal agent to go on after a real failure, never at a limit, whoever changes its account", () => {
+	const goesOn = () => screen.queryByRole("button", { name: goOn }) !== null;
+	const line = <AgentWaitBar display="error" stop={{ sinceMs: 5 }} />;
+	for (const [shown, reason, offered] of [
+		[terminal, "provider_error", true],
+		[terminal, undefined, true],
+		[terminal, "usage_limit", false],
+		[terminal, "rate_limit", false],
+		[onItsHost, "usage_limit", false],
+		[onItsHost, "provider_error", true],
+	] as const) {
+		failedInTerminal(reason, false, 13_007, shown, line);
+		expect(goesOn(), `${reason}`).toBe(offered);
+		cleanup();
+	}
+});
+
+it("says when the full account resets", async () => {
+	const resetsAtMs = Date.now() + 60_000;
+	anotherAccount();
+	const full = read("acc-team", 100);
+	usage = [{ ...full, usage: { ...full.usage, weekly: { usedPercent: 100, resetsAtMs, capturedAtMs: Date.now() } } }, read("acc-spare", 20)];
+	failedInTerminal("rate_limit", true, 13_005);
+	const resets = await screen.findByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }));
+	expect(resets).toBeTruthy();
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+});
+
+it("drops the reset once it has passed", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		const resetsAtMs = Date.now() + 60_000;
+		anotherAccount();
+		const full = read("acc-team", 100);
+		usage = [{ ...full, usage: { ...full.usage, weekly: { usedPercent: 100, resetsAtMs, capturedAtMs: Date.now() } } }, read("acc-spare", 20)];
+		failedInTerminal("rate_limit", true, 13_006);
+		const line = t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) });
+		expect(await screen.findByText(line)).toBeTruthy();
+		await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+		expect(screen.queryByText(line)).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("takes the colour of what waits for the person at a limit, and red for a real failure", () => {
+	const tone = () => document.querySelector("[data-tone]")?.getAttribute("data-tone");
+	failed("usage_limit");
+	expect(tone()).toBe("attention");
+	cleanup();
+	failed("provider_error");
+	expect(tone()).toBe("danger");
 });

@@ -9,7 +9,7 @@ import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfi
 import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
 // The same destinations serve the sidebar, search and links from older clients.
-export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "usage"
+export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "plugins" | "usage"
   | "terminal" | "shortcuts" | "notifications" | "mobile" | "workspaces"
   | "servers" | "backends" | "environments" | "appearance" | "general"
   | "storage" | "updates" | "privacy" | "macos";
@@ -57,6 +57,15 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("common.provider"), t("common.update"), "notify", "CLI", "provider"), ...at("install", t("settings.nav.keyword.otherAgents"), t("settings.providers.install.title"), t("common.install"))],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
+        plugins: [
+          t("common.plugin"),
+          t("sidebar.plugins.settingsTitle"),
+          t("settings.nav.keyword.extensions"),
+          t("settings.nav.keyword.pluginCatalog"),
+          "Plugins",
+          "Extensions",
+          "Plugin catalog",
+        ],
         usage: [...labels("stats"), ...usageProviders(accounts, usage).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
           t("settings.stats.usage.overviewLabel"), t("settings.stats.tokens.compositionTitle"), t("settings.nav.rings")],
       }),
