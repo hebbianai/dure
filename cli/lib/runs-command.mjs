@@ -820,7 +820,7 @@ function runsReportText(report, nowMs) {
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "follow-checks") return formatFollowChecks(report, reference.name);
   if (report.action === "handover" && report.state === "uncertain")
-    return "The new conversation started, but its handover may not have arrived.";
+    return "The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.";
   if (report.action === "handover" || report.action === "compact") return report.state === "waiting"
     ? "Starts when the agent finishes its current turn."
     : report.action === "handover" ? "Writing a handover…" : "Compacting";

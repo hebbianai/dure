@@ -6942,7 +6942,7 @@ it("reports a retained handover without requesting another restart", async () =>
   const opts = parseRunsOptions(["handover", f.entry.name, "--backend", "local", "--json"]);
   const report = await collectRunsCommand({ ...f, opts, requestBackend });
   expect(report).toMatchObject({ ok: true, action: "handover", state: "uncertain" });
-  expect(formatRunsCommand(report)).toBe("The new conversation started, but its handover may not have arrived.");
+  expect(formatRunsCommand(report)).toBe("The new conversation started, but its handover may not have arrived. Open the agent in Dure to send it again or to dismiss it.");
   for (const action of ["handover", "compact"])
     expect(RUNS_HELP).toContain(`dure runs ${action} <agent> [--backend ID] [--json]`);
 });
