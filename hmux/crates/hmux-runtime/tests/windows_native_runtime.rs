@@ -1186,7 +1186,9 @@ fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows(
         .expect_err("another brief cannot take the held one's place");
     assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
     assert_eq!(other.delivery_state(), "not_written");
-    wait_for_fresh_prompt(&fixture, hmux_client::FreshPromptProjection::HELD);
+    // This program is no agent the Host knows by its process. Until it
+    // reports, there is no state that could say what became of the brief.
+    assert!(published_state(&fixture).is_none());
 
     person_types(&fixture, "\r");
     std::thread::sleep(Duration::from_secs(1));
