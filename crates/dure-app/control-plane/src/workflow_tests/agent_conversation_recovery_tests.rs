@@ -2433,6 +2433,47 @@ async fn a_stop_asked_of_a_provider_that_has_none_keeps_nothing_from_its_turn() 
     assert_eq!(steered, ["do the docs instead"]);
 }
 
+/// A client reads whether the running turn can be stopped from the provider's
+/// own answer, beside the page: only a provider without a Stop is told of
+/// (#4082).
+#[tokio::test]
+async fn a_read_says_when_the_provider_has_no_stop() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    provider_takes_a_message(&state, &binding, true).await;
+    let read = async || {
+        crate::child_result_notices::serve(
+            &state,
+            crate::agent_conversation_api::READ_OPERATION,
+            &json!({
+                "schemaVersion": 1,
+                "interactionSessionId": binding.interaction_session_id,
+                "direction": "tail",
+                "cursor": null,
+                "limit": 1,
+            }),
+            crate::agent_conversation_api::ReadForm::V10,
+            None,
+        )
+        .await
+        .expect("a read is the conversation's to answer")
+        .expect("reads")
+    };
+
+    let with_a_stop = read().await;
+    runtime.commands.cannot_stop.store(true, Ordering::SeqCst);
+    let without = read().await;
+    for task in loops {
+        task.abort();
+    }
+
+    assert_eq!(with_a_stop.get("stops"), None);
+    assert_eq!(without["stops"], json!(false));
+    assert_eq!(
+        without["read"]["page"]["activeTurn"]["turnId"],
+        "turn-taken"
+    );
+}
+
 /// A Resume whose launch fails has replaced the runtime all the same, and
 /// that replacement queued the message again. It waits there through the
 /// failed launches, and the Resume that holds gives it to the provider:

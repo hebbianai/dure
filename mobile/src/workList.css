@@ -380,6 +380,43 @@
   -webkit-line-clamp: 2;
 }
 
+.work-row--failed-start .work-row__words {
+  display: block;
+}
+
+.failed-start .pair-button[data-remove] {
+  color: var(--destructive);
+}
+
+/* In line with the tray sheet's title, as the session info sheet's lines are. */
+.failed-start__said {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.failed-start__reason {
+  margin: 0;
+  color: var(--foreground);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.work-row--folder-declined .work-row__words,
+.failed-start__reason--muted {
+  color: var(--muted-foreground);
+}
+
+.failed-start__away {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 /* The desktop Work row's unread mark (#2970): a dot, a number past one, in
    the colour of what waits for the person, at the line's end. */
 .work-row__unread {

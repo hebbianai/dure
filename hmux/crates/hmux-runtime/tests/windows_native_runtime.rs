@@ -20,8 +20,10 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedCreateFailureDisposition,
     ManagedSessionAttacher, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopQuiescenceFence, ObserverAttachOptions, ProcessDescriptor, ProviderStateEnvironment,
-    SessionLifecycle, SessionSelector, StandaloneSessionCreator, probe_local_process_generation,
+    ReportWait, SessionLifecycle, SessionSelector, StandaloneSessionCreator,
+    probe_local_process_generation,
 };
+use hmux_client::{FreshAgentPromptDelivery, TerminalAgentPromptError};
 use hmux_host::local_discovery::{DiscoveryRoot, LocalEndpoint, LocalEndpointKind};
 use hmux_runtime_contract::{
     MANAGED_CREATE_BROKER_SUBCOMMAND, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
@@ -484,8 +486,8 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
     controller.detach().unwrap();
     wait_for_snapshot(reused.session(), INPUT_MARKER, (25, 90));
 
-    let reporter =
-        ManagedAgentStateReporter::new(runtime, state.path()).with_discovery_root(&discovery_root);
+    let reporter = ManagedAgentStateReporter::new(runtime, state.path(), ReportWait::Patient)
+        .with_discovery_root(&discovery_root);
     let report_waiting = || AgentStateReport {
         progress: None,
         identity_only: false,
@@ -783,7 +785,7 @@ impl WindowsAgentPromptFixture {
 
     fn report_waiting(&self, conversation_id: &str) {
         let descriptor = self.created.session().descriptor();
-        let reported = ManagedAgentStateReporter::new(self.runtime, &self.cwd)
+        let reported = ManagedAgentStateReporter::new(self.runtime, &self.cwd, ReportWait::Patient)
             .with_discovery_root(&self.discovery_root)
             .report_agent_state(
                 ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id)
@@ -1051,6 +1053,137 @@ fn concurrent_managed_fresh_agent_prompts_produce_one_windows_conpty_write() {
     assert_eq!(received[1], "DRAIN");
 
     fixture.stop("atomic-fresh-agent-prompt");
+}
+
+/// The brief sent with its hold, as a new agent's launch sends it, giving the
+/// start one second.
+fn send_or_hold(
+    fixture: &WindowsAgentPromptFixture,
+    line: &str,
+) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
+    let mut surface = fixture.surface();
+    let delivery = surface.send_or_hold_fresh_agent_prompt_confirmed(
+        windows_agent_prompt_capture_command(line),
+        Duration::from_secs(1),
+    );
+    surface.detach().unwrap();
+    delivery
+}
+
+/// What the person types in the session's terminal, written as its own input.
+fn person_types(fixture: &WindowsAgentPromptFixture, keys: &str) {
+    let descriptor = fixture.created.session().descriptor();
+    let mut person = ManagedSessionAttacher::new(fixture.runtime, &fixture.cwd)
+        .with_discovery_root(&fixture.discovery_root)
+        .attach(
+            ManagedAttachRequest::new(&descriptor.session_id, &descriptor.workspace_id).unwrap(),
+        )
+        .unwrap();
+    send_shell_command(&mut person, keys.as_bytes());
+    person.detach().unwrap();
+}
+
+/// A provider that has not reported itself ready, as Claude Code behind its
+/// folder-trust question: the Host holds the brief past the sender's wait,
+/// answers a repeat of it as held and refuses another brief. The person's
+/// Enter answers the question, and the provider's first report has the held
+/// brief typed, once.
+#[test]
+fn a_held_brief_outlasts_its_wait_and_is_typed_once_after_the_dialog_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-dialog");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    assert!(
+        matches!(
+            send_or_hold(&fixture, "BRIEF").unwrap(),
+            FreshAgentPromptDelivery::Held(_)
+        ),
+        "the same brief sent again is the held one"
+    );
+    let other = send_or_hold(&fixture, "ANOTHER_BRIEF")
+        .expect_err("another brief cannot take the held one's place");
+    assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(other.delivery_state(), "not_written");
+
+    person_types(&fixture, "\r");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(
+        !fixture.received_prompt.exists(),
+        "nothing is typed into the dialog"
+    );
+
+    fixture.report_waiting("windows-conversation-held-dialog");
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(1)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["BRIEF"]
+    );
+    // Longer than a held brief's writer goes without looking at the Host.
+    std::thread::sleep(Duration::from_secs(1));
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("DRAIN")),
+    );
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["BRIEF", "DRAIN"],
+        "the brief is typed once"
+    );
+    fixture.stop("held-dialog");
+}
+
+/// A prompt the person submits before the agent reported anything takes the
+/// agent's first turn: the held brief is dropped, never typed after it.
+#[test]
+fn the_persons_own_prompt_ends_a_held_brief_untyped_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-person");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("MY_OWN")),
+    );
+    fixture.wait_for_captured_prompt_lines(1);
+
+    fixture.report_waiting("windows-conversation-held-person");
+    std::thread::sleep(Duration::from_secs(1));
+    let again = send_or_hold(&fixture, "BRIEF").expect_err("the brief's one attempt is over");
+    assert_eq!(again.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(again.delivery_state(), "not_written");
+    person_types(
+        &fixture,
+        &format!("{}\r\n", windows_agent_prompt_capture_command("DRAIN")),
+    );
+    assert_eq!(
+        fixture
+            .wait_for_captured_prompt_lines(2)
+            .lines()
+            .collect::<Vec<_>>(),
+        ["MY_OWN", "DRAIN"]
+    );
+    fixture.stop("held-person");
+}
+
+/// The session's end lets the held brief go: its writer does not keep the
+/// Host from stopping, and nothing is typed on the way out.
+#[test]
+fn a_held_brief_goes_untyped_when_its_session_ends_on_windows() {
+    let fixture = WindowsAgentPromptFixture::new("held-stop");
+    assert!(matches!(
+        send_or_hold(&fixture, "BRIEF").unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    fixture.stop("held-stop");
+    assert!(!fixture.received_prompt.exists());
 }
 
 #[test]

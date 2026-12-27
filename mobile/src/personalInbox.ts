@@ -9,6 +9,7 @@
  * was. "Forget" clears it with the rest (`phoneForget.ts`).
  */
 
+import { record } from "@/lib/team/client/wireReaders";
 import { readHostAnswer } from "@/lib/team/client/contract";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { firstMessageTime, type RecentSource } from "@/lib/team/recentConversations";
@@ -95,6 +96,20 @@ export interface PersonalInbox {
 	 *  having nothing: the computers sheet's (#2824). */
 	reach(): readonly PlaceReach[];
 	dispose(): void;
+}
+
+/** The failure belongs to the live answer only, never to the saved list. */
+function keptAnswer(answer: unknown): unknown {
+	const doc = record(answer);
+	const page = record(doc?.with);
+	if (!page || !Array.isArray(page.items)) return answer;
+	const items = page.items.map((item: unknown) => {
+		const row = record(item);
+		if (!row || !("failedStart" in row)) return item;
+		const { failedStart: _start, ...rest } = row;
+		return rest;
+	});
+	return { ...doc, with: { ...page, items } };
 }
 
 function readRows(answer: unknown): readonly TeamRecentConversation[] | undefined {
@@ -190,8 +205,14 @@ export function createPersonalInbox(options: {
 			entry.away = !rows;
 			if (rows) {
 				const readAtMs = now();
-				entry.kept = { readAtMs, answer };
-				entry.rows = rows.map((row) => firstMessageTime(entry.rows, row, readAtMs));
+				entry.kept = { readAtMs, answer: keptAnswer(answer) };
+				entry.rows = rows.map((row) => {
+					if (row.failedStart === null) {
+						const prior = entry.rows.find((before) => before.conversation === row.conversation);
+						row = { ...row, failedStart: prior?.failedStart };
+					}
+					return firstMessageTime(entry.rows, row, readAtMs);
+				});
 				keep();
 			}
 			options.changed(id);

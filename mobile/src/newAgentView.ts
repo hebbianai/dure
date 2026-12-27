@@ -46,7 +46,7 @@ export { opensOnNew } from "./newAgentFollow";
 export interface NewAgentPorts {
 	storage: Storage;
 	computers(): readonly NewComputer[];
-	refresh(): Promise<void>;
+	refresh(failedStartHub?: string): Promise<void>;
 	offer(
 		hubId: string,
 		input: {
@@ -383,6 +383,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			notice = undefined;
 		} else {
 			notice = startNotice(result.receipt, computer()?.label ?? "");
+			// The first conversation on a computer has no watch yet.
+			if (result.receipt && !awaitsStart(notice)) void ports.refresh(hubId);
 		}
 	}
 	async function editAfterRefusal(): Promise<void> {

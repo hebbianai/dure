@@ -616,7 +616,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const paintComposer = () => {
     fitInput();
     send.disabled = !canSend(input.value);
-    stop.hidden = !timeline?.turn || fallback !== undefined;
+    stop.hidden = !timeline?.turn || timeline.turn.cannot_stop === true || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
     composerNote.textContent = notice ? noticeText(notice) : "";

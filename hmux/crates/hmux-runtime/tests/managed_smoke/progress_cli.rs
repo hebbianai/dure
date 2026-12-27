@@ -43,8 +43,12 @@ fn list_and_inspect_preserve_the_same_host_progress() {
         turn_failure: None,
         resolved_startup_gate: None,
     };
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), state.path())
-        .with_discovery_root(&discovery);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        state.path(),
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery);
     assert_eq!(
         reporter
             .report_agent_state(
@@ -188,8 +192,12 @@ fn list_and_inspect_report_how_long_a_quiet_agent_has_been_idle() {
         ))
         .unwrap();
     let descriptor = created.session().descriptor().clone();
-    let reporter = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), state.path())
-        .with_discovery_root(&discovery);
+    let reporter = ManagedAgentStateReporter::new(
+        env!("CARGO_BIN_EXE_hmux-runtime"),
+        state.path(),
+        ReportWait::Patient,
+    )
+    .with_discovery_root(&discovery);
     assert!(matches!(
         reporter
             .report_agent_state(
@@ -342,7 +350,7 @@ fn list_and_inspect_report_the_load_of_the_provider_process_tree() {
             vec![
                 "/bin/sh".into(),
                 "-c".into(),
-                format!("{busy} & {busy} & sleep 30"),
+                format!("{busy} & {busy} & sleep 120"),
             ],
         ))
         .unwrap();

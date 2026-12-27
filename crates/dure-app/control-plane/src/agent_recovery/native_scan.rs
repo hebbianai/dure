@@ -46,6 +46,9 @@ pub(crate) struct NativeFailures {
     /// The Agents of this pass whose provider reports its quotas per group
     /// of models.
     quota_groups: BTreeSet<AgentIdV1>,
+    /// The other Agents of this pass recovery may move, whose dialog may be
+    /// their provider's limit (#2662).
+    dialogs: BTreeSet<AgentIdV1>,
     limits: LimitEpisodes,
     watches: Arc<TargetWatches>,
 }
@@ -63,6 +66,7 @@ impl NativeFailures {
             watched: BTreeSet::new(),
             unchanged_watched: BTreeSet::new(),
             quota_groups: BTreeSet::new(),
+            dialogs: BTreeSet::new(),
             limits,
             watches,
         }
@@ -89,6 +93,8 @@ impl HostReader for NativeFailures {
         }
         if agent.reads_quota_groups {
             self.quota_groups.insert(agent.agent_id.clone());
+        } else if agent.recovery_candidate {
+            self.dialogs.insert(agent.agent_id.clone());
         }
         // An unfinished attempt is the owner's until it settles, and is only
         // probed while the owner waits for its Host to change.
@@ -112,16 +118,23 @@ impl HostReader for NativeFailures {
             }
             return;
         }
+        // An episode only a usage reading, or the provider's own records,
+        // make a limit: agy's error with no reason, or another provider's
+        // dialog, which the owner reads once, and again on a newer reading.
         let untyped = if self.quota_groups.contains(&reading.agent_id) {
-            let untyped = reading.runtime.settled_untyped_error();
+            reading.runtime.settled_untyped_error()
+        } else if self.dialogs.contains(&reading.agent_id) {
+            reading.runtime.terminal_dialog()
+        } else {
+            None
+        };
+        if self.quota_groups.contains(&reading.agent_id) || self.dialogs.contains(&reading.agent_id)
+        {
             self.limits.saw(
                 &reading.agent_id,
                 untyped.map(|attention_id| (reading.terminal_epoch(), attention_id)),
             );
-            untyped
-        } else {
-            None
-        };
+        }
         let Some(attention_id) =
             recoverable_failure(&reading.runtime).or_else(|| untyped.map(str::to_owned))
         else {
@@ -143,6 +156,7 @@ impl HostReader for NativeFailures {
         let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
         self.quota_groups.clear();
+        self.dialogs.clear();
         for agent_id in self.watches.finish(&unchanged, complete) {
             let _ = self.wake.send(agent_id);
         }

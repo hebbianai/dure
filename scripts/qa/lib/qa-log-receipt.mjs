@@ -19,11 +19,12 @@ export function findQaLogReceipt(log, name, proof) {
 }
 
 /** Read only a bounded tail of the run's QA log and select its exact receipt.
+ * It looks at least once, however late a busy machine lets it begin.
  * With `failedName`, a receipt of that name for the same proof ends the wait
  * at once with the probe's own report. */
 export async function waitForQaLogReceipt(name, proof, { logPath = resolveQaLogPath(), timeoutMs = 120_000, failedName } = {}) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  do {
     let log = "";
     try {
       const descriptor = fs.openSync(logPath, "r");
@@ -41,6 +42,6 @@ export async function waitForQaLogReceipt(name, proof, { logPath = resolveQaLogP
     const receipt = findQaLogReceipt(log, name, proof);
     if (receipt) return receipt;
     await delay(100);
-  }
+  } while (Date.now() < deadline);
   throw new Error(`No ${name} receipt for ${proof}`);
 }

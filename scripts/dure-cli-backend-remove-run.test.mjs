@@ -389,6 +389,9 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
         // The process of this test lives on; the one that died doesn't.
         writeFileSync(there.at(name), JSON.stringify({ ...lock, pid: 2 ** 22 + 1 }));
       }
+      for (const name of readdirSync(there.home, { recursive: true }).map(String).filter((path) => path.endsWith(".claude.json.lock"))) {
+        fs.utimesSync(there.at(name), 1, 1); // It died a while ago.
+      }
       let plan = await computer.plan();
       if (plan.refusal?.code === "backend_remove_backend_silent") {
         // As it says: dure backend update starts it again.
@@ -406,6 +409,13 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
           const lock = join(there.installRoot, ".mutation-lock");
           expect(ended.message).toContain(`delete the folder ${lock}, then try again`);
           rmSync(lock, { recursive: true });
+          ended = await computer.again();
+        }
+        const claudes = join(there.home, ".claude.json.lock");
+        if (ended.kind === undefined && fs.existsSync(claudes)) {
+          // It died holding Claude's lock, which only Claude or a person removes.
+          expect(ended.message).toContain(`delete the folder ${claudes}, then try again`);
+          fs.rmdirSync(claudes);
           ended = await computer.again();
         }
         expect([at, ended.kind, ended.message]).toEqual([at, "dure.backend.remove.done", undefined]);

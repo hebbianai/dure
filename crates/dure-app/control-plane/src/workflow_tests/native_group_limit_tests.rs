@@ -230,7 +230,7 @@ impl Agy {
 }
 
 /// What the store holds for each of the Agent's attempts, as written.
-async fn stored_records(state: &ServiceState) -> Vec<Value> {
+pub(super) async fn stored_records(state: &ServiceState) -> Vec<Value> {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -251,7 +251,10 @@ async fn stored_records(state: &ServiceState) -> Vec<Value> {
 
 /// Runs `body` while another connection holds the store's write lock, so
 /// any write `body` starts waits and fails instead of passing unseen.
-async fn without_writes<T>(state: &ServiceState, body: impl std::future::Future<Output = T>) -> T {
+pub(super) async fn without_writes<T>(
+    state: &ServiceState,
+    body: impl std::future::Future<Output = T>,
+) -> T {
     let pool = sqlx::SqlitePool::connect_with(
         sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
     )
@@ -280,7 +283,7 @@ fn now_and_an_hour() -> (i64, i64) {
     (now_s, now_s + 60 * 60)
 }
 
-const NOBODY: [&str; 0] = [];
+pub(super) const NOBODY: [&str; 0] = [];
 
 #[tokio::test]
 async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {

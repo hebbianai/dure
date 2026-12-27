@@ -2,6 +2,7 @@ import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { BackendCommandMessages } from "@/components/settings/BackendCommandMessages";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import { BackendRecoverySummary } from "@/components/settings/BackendRecoverySummary";
 import {
@@ -88,7 +89,7 @@ export function BackendsPage({
 	/** Navigates to Settings → Accounts focused on this backend and provider. */
 	onOpenAccounts?: (backendId: string, provider?: Provider) => void;
 }) {
-	const { rows, backends, settled, appVersion } = useBackendsPageState();
+	const { rows, backends, catalog, phones, settled, appVersion } = useBackendsPageState();
 	// Once, when the rows are final: they go on changing while the person does
 	// something else here, such as setting that backend up.
 	const sentTo = shown !== undefined && settled ? rowOf(shown, rows) : undefined;
@@ -187,6 +188,17 @@ export function BackendsPage({
 											onChanged={reload}
 										/>
 									</>
+								)}
+								{/* One switch for every Host of the backend, so only
+								    while the profiles that say so can be read. */}
+								{phones.length > 0 && catalog.kind === "read" && row.backend.kind !== "gone" && (
+									<BackendCommandMessages
+										profileId={row.backend.profileId}
+										known={catalog.profiles}
+										rows={rows}
+										nameOf={nameOf}
+										phones={phones}
+									/>
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}

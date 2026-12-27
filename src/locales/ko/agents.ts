@@ -934,6 +934,8 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.needsBackend": "이 컴퓨터에 더 새로운 Dure 백엔드가 필요합니다.",
 	"agents.update.cardBodyOneServer": "{server}에 Dure {version} 버전이 설치됐지만, 이 에이전트는 그 전에 시작해 아직 그 수정 사항이 없습니다.",
 	"agents.update.cardBodyReleases": "새 Dure가 설치됐지만, 이 에이전트들은 그 전에 시작해 아직 그 수정 사항이 없습니다.",
+	"agents.update.cardLocalNetworkOne": "다시 시작할 때까지 macOS가 이 에이전트의 로컬 네트워크 접속을 막을 수 있습니다.",
+	"agents.update.cardLocalNetworkMany": "다시 시작할 때까지 macOS가 이 Mac 에이전트들의 로컬 네트워크 접속을 막을 수 있습니다.",
 	"agents.update.lineReleases": "각 에이전트는 쉬는 때에 하나씩, 실행 중인 곳에 설치된 Dure로 다시 시작해 같은 대화를 이어 갑니다. 계정, 모델, 권한은 그대로입니다.",
 	"agents.update.doneLineReleases": "이제 모두 최신 상태입니다.",
 	"agents.update.settings.elsewhereDone": "다른 곳의 에이전트는 최신 상태입니다.",

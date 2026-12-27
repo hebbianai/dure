@@ -170,6 +170,7 @@ vi.mock(import("@/lib/workspace/dock/terminalOpen"), async (importOriginal) => (
 }));
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", () => ({
 	useWorkspaceRuntimeDesktopId: () => "desktop-1",
+	useWorkspaceRuntimeActive: () => true,
 }));
 vi.mock("@/components/agents/useAgentPaneAttentionAck", () => ({
 	useAgentPaneAttentionAck: vi.fn(),

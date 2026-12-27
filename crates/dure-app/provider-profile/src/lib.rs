@@ -13,6 +13,7 @@ mod account_servers_tests;
 pub mod amp_login;
 mod antigravity_trust;
 pub mod claude_account_settings;
+mod claude_file_lock;
 pub mod claude_login;
 pub mod claude_memory;
 mod claude_permission_mode;
@@ -202,6 +203,8 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
     if let Err(error) = antigravity_trust::release(dure_home, folder) {
         refused.push(error);
     }
+    // One wait for all of Claude's files: a person can have many accounts.
+    let deadline = Instant::now() + claude_shared_state::TRUST_WAIT;
     // Codex's accounts follow the person's home, which the app writes itself.
     let records = WORKSPACE_TRUST_RECORDS
         .iter()
@@ -220,7 +223,12 @@ pub fn trust_project(dure_home: &Path, platform_home: &Path, folder: &Path) -> R
             None
         };
         for file in record.files(&platform_home, &accounts) {
-            if let Err(error) = (record.trust)(&file, folder) {
+            let written = if record.provider == "claude" {
+                claude_shared_state::trust_folder_until(&file, folder, deadline)
+            } else {
+                (record.trust)(&file, folder)
+            };
+            if let Err(error) = written {
                 refused.push(format!("{}: {error}", file.display()));
             }
         }
@@ -384,7 +392,7 @@ use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const CODEX_SHARED_DIRECTORIES: &[&str] = &[
     "attachments",
@@ -1089,6 +1097,30 @@ impl Drop for ProfileLock {
 }
 
 fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, String> {
+    let file = open_profile_lock(account_root, profile_name)?;
+    file.lock_exclusive().map_err(profile_lock_failed)?;
+    Ok(ProfileLock { file })
+}
+
+/// [`lock_profile`] for a caller that has until `deadline`.
+fn lock_profile_until(
+    account_root: &Path,
+    profile_name: &str,
+    deadline: Instant,
+) -> Result<ProfileLock, String> {
+    let file = open_profile_lock(account_root, profile_name)?;
+    trust_file::lock_until(&file, deadline).map_err(profile_lock_failed)?;
+    Ok(ProfileLock { file })
+}
+
+fn profile_lock_failed(error: std::io::Error) -> String {
+    typed_error(
+        "credential_overlay_lock_failed",
+        format!("lock profile: {error}"),
+    )
+}
+
+fn open_profile_lock(account_root: &Path, profile_name: &str) -> Result<File, String> {
     let lock_directory = account_root.join(".overlay-locks");
     match std::fs::symlink_metadata(&lock_directory) {
         Ok(metadata) => {
@@ -1185,13 +1217,7 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
                 )
             })?;
     }
-    file.lock_exclusive().map_err(|error| {
-        typed_error(
-            "credential_overlay_lock_failed",
-            format!("lock profile: {error}"),
-        )
-    })?;
-    Ok(ProfileLock { file })
+    Ok(file)
 }
 
 #[derive(Debug)]

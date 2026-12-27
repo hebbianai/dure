@@ -6,7 +6,7 @@ use hmux_client::{
     ManagedCreateRequest, ManagedSessionCreator, ManagedSessionStopper,
     ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
     ManagedStopRequest, ObserverAttachOptions, PermissionMode, ProviderConversationIdentitySeed,
-    SessionDescriptor, SessionLifecycle, SessionSelector,
+    ReportWait, SessionDescriptor, SessionLifecycle, SessionSelector,
 };
 use std::path::Path;
 use std::process::Command;
@@ -78,7 +78,7 @@ fn old_host_exact_some_local_fixture() {
                 "codex",
                 PermissionMode::Default,
                 &cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -211,7 +211,7 @@ fn create_old_host(
                 "codex",
                 PermissionMode::Default,
                 cwd,
-                vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                vec!["/bin/sh".into(), "-c".into(), "sleep 120".into()],
                 24,
                 80,
             )
@@ -322,7 +322,8 @@ fn report_activity(
     descriptor: &SessionDescriptor,
     activity: AgentRuntimeActivity,
 ) {
-    let reporter = ManagedAgentStateReporter::new(runtime, cwd).with_discovery_root(discovery_root);
+    let reporter = ManagedAgentStateReporter::new(runtime, cwd, ReportWait::Patient)
+        .with_discovery_root(discovery_root);
     assert!(matches!(
         reporter
             .report_agent_state(

@@ -1268,10 +1268,15 @@ async fn observe_native_failure(
     if policy.is_none() && !reads_quota_groups {
         return Ok(NativeObservationV1::Nothing);
     }
+    // Claude shows its limit in a dialog no hook reports (#2662). Only a
+    // move answers it, so it is read only with recovery on.
+    let reads_limit_dialog = policy.is_some()
+        && dure_provider_profile::transcript::writes_limit_messages(selection.provider_id.as_str());
+    let reads_usage = reads_quota_groups || reads_limit_dialog;
     let model = selection.model.as_ref().map(|model| model.as_str());
     // The stamp is taken before the reading, so a reading written in between
     // reads as newer at the next pass.
-    let (stamp, reading) = if reads_quota_groups {
+    let (stamp, reading) = if reads_usage {
         (
             state
                 .credential_profiles
@@ -1291,7 +1296,7 @@ async fn observe_native_failure(
     // An episode a reading decided for good, or on the account's latest
     // reading, needs no look at its Host: the pass forgets the decision as
     // soon as it sees the episode end.
-    if reads_quota_groups
+    if reads_usage
         && state.native_limits.unchanged(
             agent_id,
             reading
@@ -1309,11 +1314,11 @@ async fn observe_native_failure(
     let Some(attention_id) = inspection.attention_id() else {
         return Ok(NativeObservationV1::Nothing);
     };
-    let (reason, group) = match inspection.settled_turn_failure() {
-        Some(reason) => (reason, None),
+    let (reason, group, at_dialog) = match inspection.settled_turn_failure() {
+        Some(reason) => (reason, None, false),
         None if reads_quota_groups && inspection.settled_untyped_error() => {
             match group_limit(reading.as_ref(), model, observed_at_ms) {
-                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up)),
+                Ok(used_up) => (AgentTurnFailureReasonV1::UsageLimit, Some(used_up), false),
                 Err(decision) => {
                     state.native_limits.decide(
                         agent_id,
@@ -1325,6 +1330,36 @@ async fn observe_native_failure(
                     return Ok(NativeObservationV1::Nothing);
                 }
             }
+        }
+        None if reads_limit_dialog && inspection.terminal_dialog() == Some(attention_id) => {
+            let unread_since = state.native_limits.unread_since(
+                agent_id,
+                &inspection.terminal_epoch,
+                attention_id,
+            );
+            let read = limit_dialog(
+                state,
+                &source,
+                &authority,
+                &inspection,
+                reading.as_ref(),
+                observed_at_ms,
+                unread_since,
+            )
+            .await;
+            if let Err(decision) = read {
+                state.native_limits.decide(
+                    agent_id,
+                    &inspection.terminal_epoch,
+                    attention_id,
+                    decision,
+                    stamp,
+                );
+                return Ok(NativeObservationV1::Nothing);
+            }
+            // The attempt owns the episode now.
+            state.native_limits.forget(agent_id);
+            (AgentTurnFailureReasonV1::UsageLimit, None, true)
         }
         None => return Ok(NativeObservationV1::Nothing),
     };
@@ -1358,7 +1393,10 @@ async fn observe_native_failure(
     // login's recorded limit windows do; other observations keep their
     // stored shape. A signed-out login has no reset to wait for. A group's
     // limit always keeps the reset that made it one.
-    let continues_after_reset = policy.continue_after_reset
+    // Claude's limit dialog holds its terminal's keys, so nothing is typed
+    // there: with no account to move to, the person answers it.
+    let continues_after_reset = !at_dialog
+        && policy.continue_after_reset
         && reason.account_recovery_cause() == Some(AccountRecoveryCauseV1::Limit);
     let turn_completed_count = continues_after_reset
         .then(|| inspection.turn_completed_count())
@@ -1415,6 +1453,58 @@ async fn observe_native_failure(
     })
 }
 
+/// How long after its first look recovery still looks for Claude's limit
+/// message at a dialog that showed without one.
+const LIMIT_MESSAGE_WAIT_MS: i64 = 10_000;
+
+/// Whether the dialog Claude shows, which the Host knows only as a dialog,
+/// is its limit's (#2662): Claude's limit message is the conversation's
+/// latest word since its latest turn, and the account's latest reading says
+/// a window that keeps the model it runs waiting is used up, as the switch
+/// that moves it reads it. Claude writes its message apart from the dialog,
+/// so a look that finds none, or cannot read the records, decides nothing
+/// yet: only a look at least [`LIMIT_MESSAGE_WAIT_MS`] after the first one
+/// (`unread_since`) that still finds none makes the dialog never a limit. One
+/// the reading does not find used up waits for a newer reading.
+async fn limit_dialog(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    inspection: &HmuxSessionInspection,
+    reading: Option<&crate::provider_login_observation::ProviderLoginObservationV1>,
+    observed_at_ms: i64,
+    unread_since: Option<i64>,
+) -> Result<(), LimitDecisionV1> {
+    let first_looked_at_ms = unread_since.unwrap_or(observed_at_ms);
+    let unread = if observed_at_ms.saturating_sub(first_looked_at_ms) >= LIMIT_MESSAGE_WAIT_MS {
+        LimitDecisionV1::NeverALimit
+    } else {
+        LimitDecisionV1::Unread { first_looked_at_ms }
+    };
+    let conversation =
+        agent_runtime_transition_apply::native_source_conversation(authority, inspection)
+            .ok_or(unread)?;
+    agent_runtime_transition_apply::limit_message(state, source, &conversation)
+        .await
+        .ok_or(unread)?;
+    let reading = reading.ok_or(LimitDecisionV1::Undecided { read_at_ms: None })?;
+    if agent_runtime_transition_apply::native::reading_keeps_waiting(
+        state,
+        reading,
+        source,
+        Some(&conversation),
+        observed_at_ms,
+    )
+    .await
+    {
+        Ok(())
+    } else {
+        Err(LimitDecisionV1::Undecided {
+            read_at_ms: reading.usage.captured_at_ms,
+        })
+    }
+}
+
 /// What the account's latest usage reading says of an error with no reason
 /// (#1925): the agent's group used up, with when it runs again, or else how
 /// the episode stays decided. A reading taken before the error counts while
@@ -1427,7 +1517,7 @@ fn group_limit(
     observed_at_ms: i64,
 ) -> Result<crate::provider_login_observation::UsedUpGroupV1, LimitDecisionV1> {
     if model.and_then(dure_app::quota_family_word).is_none() {
-        return Err(LimitDecisionV1::NoGroup);
+        return Err(LimitDecisionV1::NeverALimit);
     }
     let Some(reading) = reading else {
         return Err(LimitDecisionV1::Undecided { read_at_ms: None });
@@ -1482,7 +1572,8 @@ fn note_group_limit(
 /// same episode, settled on the same typed reason. A provider that reports
 /// its quotas per group of models settles a group's limit on an error with
 /// no reason, which a usage reading made a usage limit, so for its usage
-/// limit the same episode's error with no reason counts too.
+/// limit the same episode's error with no reason counts too. So does the
+/// same episode's dialog for a limit recovery read from Claude's dialog.
 fn shows_failure(
     inspection: &HmuxSessionInspection,
     provider_id: &ProviderIdV1,
@@ -1491,7 +1582,22 @@ fn shows_failure(
     inspection.terminal_epoch == failure.terminal_epoch
         && inspection.attention_id() == Some(failure.attention_id.as_str())
         && (inspection.settled_turn_failure() == Some(failure.reason)
-            || settles_group_limit(inspection, provider_id, failure))
+            || settles_group_limit(inspection, provider_id, failure)
+            || shows_limit_dialog(inspection, provider_id, failure))
+}
+
+/// The Host waits on the dialog Claude shows at its limit (#2662), for a
+/// usage limit with no reset to wait for: a dialog holds the terminal's
+/// keys, so recovery only moves such an agent, and never types there.
+fn shows_limit_dialog(
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> bool {
+    failure.reason == AgentTurnFailureReasonV1::UsageLimit
+        && failure.limit_resets_at_ms.is_none()
+        && dure_provider_profile::transcript::writes_limit_messages(provider_id.as_str())
+        && inspection.terminal_dialog().is_some()
 }
 
 /// The Host shows the error with no reason a group's limit ends a turn on,
