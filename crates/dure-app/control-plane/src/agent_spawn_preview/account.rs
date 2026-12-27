@@ -60,6 +60,7 @@ pub(crate) struct Launch<'a> {
 pub(super) async fn choose(
     state: &ServiceState,
     request: &mut AgentSpawnPreviewIntentV1,
+    names_account: bool,
     choice: Choice,
     existing: Option<&AgentSpawnJournalReceiptV1>,
     root: &std::path::Path,
@@ -98,7 +99,14 @@ pub(super) async fn choose(
         .observe_profile_login(&request.provider_id, source, now)
         .await?;
     let Some(limit) = login.launch_limit(model, now) else {
-        if choice != Choice::Automatic || existing.is_some() {
+        // The system login can't be listed. A start that names it keeps it,
+        // and one that names no account takes a listed one.
+        let system = matches!(source, AgentExecutionProfileV1::ProviderDefault);
+        if choice != Choice::Automatic
+            || existing.is_some()
+            || (system && names_account)
+            || !login.allows_alternative(source)
+        {
             return None;
         }
         let (profile, notice) = first(state, request, model, now, root).await?;
@@ -129,8 +137,8 @@ pub(super) async fn choose(
     })
 }
 
-/// The account to take first while the one the request names has room, when
-/// that is another one. The agent stays as selected without a week to say why.
+/// The account to take first while the request's own has room, when that is
+/// another one. The agent stays as selected without a week to say why.
 async fn first(
     state: &ServiceState,
     request: &AgentSpawnPreviewIntentV1,
@@ -138,10 +146,6 @@ async fn first(
     now: i64,
     root: &std::path::Path,
 ) -> Option<(AgentExecutionProfileV1, Notice)> {
-    let source = &request.execution_profile;
-    if matches!(source, AgentExecutionProfileV1::ProviderDefault) {
-        return None;
-    }
     let choice = chosen(state, request, model, now, root, true);
     let limit = std::time::Duration::from_millis(650);
     let profile = tokio::time::timeout(limit, choice).await.ok()??;
@@ -241,17 +245,25 @@ pub(crate) async fn candidate(
     };
     let excluded = &mut pool.set_aside.unusable;
     excluded.extend(pool.set_aside.other_organization);
+    let own = &pool.own;
+    let stays = |profile: &dure_app::ProviderCredentialProfileV1| {
+        profile.is_login(source) || own.contains(profile)
+    };
     // The store leaves out the login an agent comes from. One that may stay
     // comes from none.
     let leaves = if may_stay {
+        // A system login on none of the listed accounts isn't weighed: the
+        // start named none, so it takes a listed one.
+        let weighed =
+            !own.is_empty() || !matches!(source, AgentExecutionProfileV1::ProviderDefault);
         let known = pool.rooms.iter().any(|room| {
-            room.usage.profile.is_login(source)
+            stays(&room.usage.profile)
                 && dure_app::ProviderRecoveryUsageV1::is_recent(room.usage.observed_at_ms, now)
         });
-        if !known {
+        if weighed && !known {
             return None;
         }
-        excluded.retain(|profile| !profile.is_login(source));
+        excluded.retain(|profile| !stays(profile));
         &AgentExecutionProfileV1::ProviderDefault
     } else {
         source
@@ -269,7 +281,7 @@ pub(crate) async fn candidate(
         .await
         .ok()?
     {
-        if may_stay && account.profile.is_login(source) {
+        if may_stay && stays(&account.profile) {
             return None;
         }
         let target = account.execution_profile();

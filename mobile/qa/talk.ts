@@ -28,6 +28,7 @@
  *   reason (#4416); `missed-again`: after a tap; `missed-refused`: the computer
  *   didn't take it;
  * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `account`: a new agent whose account Dure chose, with a long name for `&long`;
  * - `receipts`: answered, read and sent messages beside a delivery wait;
  * - `asks-approval`: the agent asks for an approval the phone answers, above
  *   the box (#3113); `asks-terminal`: one only its terminal answers;
@@ -215,6 +216,7 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		held(3, "Can you check why the login test fails on main?"),
 		held(1, "Try signing in from two windows at once."),
 	],
+	account: () => [me(1, "Describe the changes since the last release."), agent(0, "I am reading them.")],
 	receipts: () => [
 		me(8, "Please check the phone layout."),
 		me(7, "Use the narrow screen too."),
@@ -552,6 +554,8 @@ const view = createTalkView({
 		takeBack: async () => ({ result: "taken_back" }),
 	} } : {}),
 	...(asks ? { asks } : {}),
+	...(scene === "account" ? { launch: { seq: seq - 1, notice: { reason: "first", leftPercent: 43, resetsAtMs: now + 21.5 * 60 * MINUTE,
+		name: query.has("long") ? "client-project-shared-account" : "Home" } } } : {}),
 	computer,
 	...(scene === "server" ? { files: false } : {}),
 	...(scene === "choice-update" ? { unanswered: () => ({ why: "talk.question.update" }) } : {}),

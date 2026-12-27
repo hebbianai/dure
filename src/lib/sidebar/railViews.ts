@@ -80,12 +80,6 @@ export const RAIL_VIEWS = [
 		keywords: ["automations", "schedules"],
 		tier: "pro",
 	},
-	{
-		id: "extension",
-		rule: "more",
-		label: () => t("common.plugin"),
-		keywords: ["plugins", "extensions"],
-	},
 ] as const satisfies readonly RailViewDescriptor[];
 
 export type RailViewId = (typeof RAIL_VIEWS)[number]["id"];
@@ -172,9 +166,6 @@ export function withRailViewMark(
 	return { ...marks, [id]: mark };
 }
 
-/** The bundled GitHub plugin, which needs no per-workspace enabling gate. */
-export const GITHUB_PLUGIN_ID = "dure.github";
-
 /** Persisted schema version where `"shown"` marks only come from explicit pins.
  * Earlier versions recorded automatic pins from pre-marks installs, content
  * rules, and opening views from More (#4620). */
@@ -184,6 +175,7 @@ export const RAIL_VIEWS_EXPLICIT_VERSION = 2;
 const RETIRED_RAIL_VIEW_IDS: ReadonlySet<string> = new Set([
 	"ssh",
 	"recovery",
+	"extension",
 ]);
 
 /**
