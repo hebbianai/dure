@@ -130,10 +130,10 @@ account as the agent's current login, and a target that fails to start, then
 tries the next allowed account; each account is tried at most once per attempt.
 Recovery tries logins with fresh readings before those with unknown usage.
 Within each group it prefers an account the lead isn’t using, if another agent
-started this Run. A login where another model's own weekly limit is used up
-comes first for an agent whose model has none. It then picks the login whose
-week ends soonest for what is left, and spreads agents that move together; a
-login with little left comes later. Without weekly limits it picks the login
+started this Run and that account has real room. A login where another model's
+own weekly limit is used up comes first for an agent whose model has none. It
+then picks the login whose week ends soonest for what is left, and spreads
+agents that move together; a login with little left comes later. Without weekly limits it picks the login
 with the most headroom. Ties go by prior use by an agent and then policy order.
 A failed or uncertain attempt is retained. Reading status never resends work.
 For a manual same-conversation account change (Claude or Codex), use

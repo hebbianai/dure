@@ -310,30 +310,28 @@ struct UsableAccount<'a> {
 }
 
 impl UsableAccount<'_> {
-    /// Lower comes first, field by field: a known reading, real room, real
-    /// room also once shared with the `arrivals` its reading doesn't show yet,
-    /// a login the lead isn't using, one whose other model is used up, and
+    /// Lower comes first, field by field: a known reading, real room, a login
+    /// the lead isn't using, real room also once shared with the `arrivals`
+    /// its reading doesn't show yet, one whose other model is used up, and
     /// then the most room lost per hour. Where the shared room is too small,
-    /// only its size counts. Without weekly windows only the use counts, as an
-    /// equally long week for all.
+    /// only its size counts. Without weeks only the use counts.
     fn rank(&self, shared: bool, arrivals: usize, now: i64) -> (bool, [bool; 4], f64) {
         const HOUR_MS: f64 = 60.0 * 60.0 * 1000.0;
-        const WEEK_HOURS: f64 = ProviderAccountWeekV1::LENGTH_MS as f64 / HOUR_MS;
         if self.used.is_infinite() {
-            return (true, [false, false, shared, true], 0.0);
+            return (true, [false, shared, false, true], 0.0);
         }
         let room = 100.0 - self.used;
         let Some((week, _)) = self.week else {
-            return (false, [false, false, shared, true], -room / WEEK_HOURS);
+            return (false, [false, shared, false, true], -room);
         };
         let share = room / (arrivals + 1) as f64;
         if share < REAL_ROOM_PERCENT {
             let little = room < REAL_ROOM_PERCENT;
-            return (false, [little, true, shared, true], -share);
+            return (false, [little, shared, true, true], -share);
         }
         let hours = (week.ends_at_ms.saturating_sub(now) as f64 / HOUR_MS).max(1.0);
         let keeps = !week.spares_other_model;
-        (false, [false, false, shared, keeps], -share / hours)
+        (false, [false, shared, false, keeps], -share / hours)
     }
 }
 
@@ -348,12 +346,13 @@ impl UsableAccounts<'_> {
         self.0.is_empty()
     }
 
-    /// Adds what a look at the pool found for the Agent's model. It never
-    /// makes an account's use known that the store doesn't know.
-    pub(crate) fn with_rooms(mut self, rooms: &[ProviderAccountRoomV1], now: i64) -> Self {
+    /// Adds what a look at the pool found for the Agent's model, however old:
+    /// a window's use only grows until its reset. It never makes an account's
+    /// use known that the store doesn't know.
+    pub(crate) fn with_rooms(mut self, rooms: &[ProviderAccountRoomV1]) -> Self {
         for entry in &mut self.0 {
             if entry.used.is_finite()
-                && let Some(room) = recent_room(rooms, entry.account, now)
+                && let Some(room) = room_of(rooms, entry.account)
             {
                 entry.used = entry.used.max(room.usage.used_percent.unwrap_or(0.0));
                 entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
@@ -367,7 +366,7 @@ impl UsableAccounts<'_> {
     /// history. Without a `run` the choice is for a group that moves
     /// together, so agents that arrive don't change it halfway.
     pub(crate) async fn best_on(
-        self,
+        mut self,
         connection: &mut SqliteConnection,
         run: Option<Run<'_>>,
         now: i64,
@@ -379,6 +378,19 @@ impl UsableAccounts<'_> {
         };
         let provider = &first.profile.provider_id;
         let oldest_reading = self.0.iter().filter_map(|entry| Some(entry.week?.1)).min();
+        // Beside accounts with a week, one whose week isn't known has a whole one.
+        let whole_week = oldest_reading.map(|read_at| {
+            let ends_at_ms = now + ProviderAccountWeekV1::LENGTH_MS;
+            let spares_other_model = false;
+            let week = ProviderAccountWeekV1 {
+                ends_at_ms,
+                spares_other_model,
+            };
+            (week, read_at)
+        });
+        for entry in &mut self.0 {
+            entry.week = entry.week.or(whole_week);
+        }
         let arrivals = match (&run, oldest_reading) {
             (Some(run), Some(since)) => {
                 Arrivals::read_on(connection, provider, since, run.agent()).await?
@@ -427,22 +439,20 @@ impl UsableAccounts<'_> {
     }
 }
 
-/// The room a recent look found for `account`.
-fn recent_room<'a>(
+/// The room a look found for `account`.
+fn room_of<'a>(
     rooms: &'a [ProviderAccountRoomV1],
     account: &ProviderRecoveryAccountV1,
-    now: i64,
 ) -> Option<&'a ProviderAccountRoomV1> {
     rooms
         .iter()
         .find(|room| room.usage.profile == account.profile)
-        .filter(|room| recent(room.usage.observed_at_ms, now))
 }
 
-/// Agents that took a login since a reading (?2) of it, and those a recovery
-/// is about to move there: a start as planned, and each Agent's selection,
-/// unless its last change kept the account, such as one of the model. Their
-/// work isn't in the reading yet.
+/// Agents that took a login since a reading (?2) of it, whose work isn't in
+/// the reading yet: as first selected, as moved from another login, as a start
+/// planned, and as a recovery is about to move them. A change that keeps the
+/// login, such as one of the model or a restart, is none.
 const ARRIVED: &str = r#"
 SELECT agent_id,
        json_extract(selection_json, '$.executionProfile.reference_id') AS reference_id,
@@ -450,12 +460,19 @@ SELECT agent_id,
            AS credential_generation,
        updated_at_ms AS at_ms
 FROM agent_runtime_selections
-WHERE provider_id = ?1 AND updated_at_ms > ?2
-  AND NOT EXISTS (
-      SELECT 1 FROM agent_runtime_transitions AS changed
-      WHERE changed.operation_id = selected_by_operation_id
-        AND json_extract(changed.record_json, '$.intent.source.executionProfile')
-            = json_extract(changed.record_json, '$.intent.targetExecutionProfile'))
+WHERE provider_id = ?1 AND revision = 1 AND updated_at_ms > ?2
+UNION ALL
+SELECT transition.agent_id,
+       json_extract(transition.record_json, '$.intent.targetExecutionProfile.reference_id'),
+       json_extract(transition.record_json,
+           '$.intent.targetExecutionProfile.credential_generation'),
+       transition.created_at_ms
+FROM agent_runtime_transitions AS transition
+JOIN agents ON agents.agent_id = transition.agent_id
+WHERE agents.provider_id = ?1 AND transition.created_at_ms > ?2
+  AND transition.state NOT IN ('source_retained', 'superseded')
+  AND json_extract(transition.record_json, '$.intent.targetExecutionProfile')
+      IS NOT json_extract(transition.record_json, '$.intent.source.executionProfile')
 UNION ALL
 SELECT json_extract(receipt_json, '$.plan.agentId'),
        json_extract(receipt_json, '$.plan.request.executionProfile.reference_id'),
@@ -640,12 +657,12 @@ impl crate::SqliteDomainStore {
         let open = open_accounts_on(&mut connection, &policy.accounts, now).await?;
         let mut candidates = open.usable_from(&login, excluded);
         candidates.0.retain_mut(|entry| {
-            let Some(room) = recent_room(rooms, entry.account, now) else {
+            let Some(room) = room_of(rooms, entry.account) else {
                 return false;
             };
             entry.used = room.usage.used_percent.unwrap_or(f64::INFINITY);
             entry.week = room.week.map(|week| (week, room.usage.observed_at_ms));
-            entry.used < 100.0
+            recent(room.usage.observed_at_ms, now) && entry.used < 100.0
         });
         candidates
             .best_on(&mut connection, launch.map(Run::Launch), now)

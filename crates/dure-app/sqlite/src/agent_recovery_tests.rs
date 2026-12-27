@@ -813,7 +813,7 @@ async fn ranked(
         .await
         .unwrap()
         .usable_from(&source, &[])
-        .with_rooms(rooms, now)
+        .with_rooms(rooms)
         .best_on(&mut connection, agent.map(Run::Agent), now)
         .await
         .unwrap()
@@ -847,6 +847,7 @@ async fn the_week_that_would_be_lost_first_is_used_first() {
             (95.0, spares(22)),
             b,
         ),
+        ("one week unknown", (90.0, week(100)), (98.0, None), b),
         ("no weeks", (30.0, None), (20.0, None), c),
         ("no weeks, little room", (99.0, None), (98.0, None), c),
     ] {
@@ -945,6 +946,35 @@ async fn an_account_a_recovery_is_about_to_use_counts_as_taken() {
         ranked(&store, &rooms, Some(&attempt.source.agent_id), now).await,
         b.profile.reference_id
     );
+}
+
+/// A move counts from when it began until the account's next reading. What
+/// changes the selection later but keeps the login, such as a restart, doesn't
+/// count.
+#[tokio::test]
+async fn a_move_counts_until_the_next_reading_and_a_restart_never_does() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("moved.sqlite")).await;
+    let accounts = policy().accounts;
+    let [b, c] = [&accounts[1], &accounts[2]];
+    let attempt = prepare(&store).await;
+    switch(&store, &attempt, &attempt.attempt_id).await;
+    for change in [
+        "DELETE FROM agent_recoveries",
+        "UPDATE agent_runtime_selections SET updated_at_ms = 10000",
+    ] {
+        sqlx::query(change).execute(&store.pool).await.unwrap();
+    }
+    let other = AgentIdV1::new("another-agent").unwrap();
+    let week = Some((100, false));
+    for (read_at, expected) in [(305, c), (320, b)] {
+        let rooms = [room(b, 10.0, week, read_at), room(c, 20.0, week, read_at)];
+        assert_eq!(
+            ranked(&store, &rooms, Some(&other), read_at).await,
+            expected.profile.reference_id,
+            "{read_at}"
+        );
+    }
 }
 
 #[tokio::test]

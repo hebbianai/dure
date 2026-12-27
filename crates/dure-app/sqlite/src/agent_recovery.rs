@@ -1051,7 +1051,7 @@ async fn reselect_on(
             )
             .await?
             .usable_from(&login, &skipped)
-            .with_rooms(rooms, observed_at_ms)
+            .with_rooms(rooms)
             .best_on(connection, Some(Run::Agent(&agent_id)), observed_at_ms)
             .await?
         }
