@@ -455,6 +455,25 @@ describe("dispatchCliDesktopPaneRequest", () => {
 			"pane.move",
 		);
 	});
+	it("makes no move and shows no Space when another window took the request", async () => {
+		const deps = dependencies({ claim: vi.fn(async () => false) });
+		await dispatchCliDesktopPaneRequest(
+			{
+				reqId: "move",
+				action: "pane.move",
+				params: {
+					targetPanelId: "pane",
+					fromSpaceId: "source",
+					spaceId: "target",
+				},
+			},
+			deps,
+		);
+		expect(deps.claim).toHaveBeenCalledExactlyOnceWith("move");
+		expect(deps.movePanel).not.toHaveBeenCalled();
+		expect(deps.showSpace).not.toHaveBeenCalled();
+		expect(deps.complete).not.toHaveBeenCalled();
+	});
 	it.each([
 		{},
 		{ targetPanelId: "pane", spaceId: "target" },

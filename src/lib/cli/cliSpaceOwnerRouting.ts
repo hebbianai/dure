@@ -33,7 +33,9 @@ const SPACE_OWNER_COLLECTION_TIMEOUT_MS = 500;
 /** How long a Space's own window may take to show it before a request for
  * that Space is answered without it. The app gives a request five seconds to
  * be claimed (`REQUEST_TIMEOUT` in src-tauri/src/server.rs), and the windows
- * are asked who shows the Space before that. */
+ * are asked who shows the Space before that. A move waits as long for the
+ * window of the Space its pane went to, although it is claimed by then: one
+ * limit for a window that opens for a request. */
 const OWN_WINDOW_WAIT_MS = 3_000;
 /** Requests that run only where their Space is shown. A pane is closed, or
  * moved away, from the Space's saved layout as well, so those open no window
