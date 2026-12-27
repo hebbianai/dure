@@ -1,4 +1,3 @@
-import { useCodexSignInNote } from "@/components/agents/CodexSignInNote";
 import {
 	ChevronDown,
 	Clock3,
@@ -90,7 +89,7 @@ interface AgentCredentialSwitcherProps {
 	onManageAccounts?: () => void;
 	/** The account on this computer a failed switch was moving to, and its
 	 * sign-in, offered beside a failure that found it signed out (#2662). */
-	signInTarget?: { name: string; codexHome?: string | null; signIn: () => void };
+	signInTarget?: { name: string; signIn: () => void };
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
@@ -153,7 +152,6 @@ export function AgentCredentialSwitcher({
 	// sign-in under the failure (#2662).
 	const signedOut =
 		signInTarget && targetSignedOutFailure(settled, signInTarget.name);
-	const signInNote = useCodexSignInNote(open && signedOut ? signInTarget?.codexHome : undefined);
 	const failure = missingLogin || signedOut || settled;
 	const named = (account: AccountChoice) => ({
 		id: account.id,
@@ -269,17 +267,12 @@ export function AgentCredentialSwitcher({
 						)}
 						{signedOut && (
 							<>
-								<DropdownMenuItem
-									aria-label={t("agents.chat.recovery.signInTo", { account: signInTarget?.name ?? "" })}
-									aria-describedby={signInNote?.id}
-									onSelect={signInTarget?.signIn}
-								>
+								<DropdownMenuItem onSelect={signInTarget?.signIn}>
 									<LogIn />
 									<span className="text-xs">
 										{t("agents.chat.recovery.signInTo", {
 											account: signInTarget?.name ?? "",
 										})}
-										{signInNote?.line}
 									</span>
 								</DropdownMenuItem>
 								<DropdownMenuSeparator />

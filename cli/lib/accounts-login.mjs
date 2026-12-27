@@ -104,9 +104,9 @@ function loginSettings(home, existing, environment, errorOutput, platformHome) {
   // Auto reads the keyring first even when a file exists. Other stores
   // may also depend on the home path, but say nothing about the keyring.
   const name = process.platform === "darwin" ? "Keychain" :
-    process.platform === "win32" ? "Credential Manager" : "the system keyring";
-  if (store === "keyring") errorOutput?.(`Codex keeps this account's sign-in in ${name}, so canceling signs the account out.`);
-  if (store === "auto") errorOutput?.(`Codex may keep this account's sign-in in ${name}, so canceling may sign the account out.`);
+    process.platform === "win32" ? "Windows Credential Manager" : "the system keyring";
+  if (store === "keyring") errorOutput?.(`Codex keeps this login in ${name}. If you sign in again and cancel, the account is signed out.`);
+  if (store === "auto") errorOutput?.(`Codex may keep this login in ${name}. If you sign in again and cancel, the account may be signed out.`);
 }
 
 /** A named, local accounts add can replace a login before the backend's

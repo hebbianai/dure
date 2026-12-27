@@ -202,16 +202,18 @@ fn claude_login_status(
     }
 }
 
-/// CODEX_HOME 루트의 `auth.json`에서 `tokens.id_token` JWT payload의
-/// 이메일·플랜만 읽는다. 서명 검증은 하지 않는다 — 로컬 파일의 표시용
-/// 파싱일 뿐이다. API 키 로그인(auth.json에 tokens 없음)은 빈 정체성.
-fn codex_identity_at(codex_home: &Path) -> LoginIdentity {
+/// A present login supplies display metadata only. Its absence says
+/// nothing when Codex can keep the login outside this directory.
+fn codex_identity_at(codex_home: &Path, system: &Path) -> LoginIdentity {
     let value: serde_json::Value = match std::fs::read_to_string(codex_home.join("auth.json")) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(value) => value,
             Err(_) => return identity(LoginStatus::Unknown),
         },
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && dure_provider_profile::sign_in::codex_uses_file_store(codex_home, system) =>
+        {
             return identity(LoginStatus::Unauthenticated);
         }
         Err(_) => return identity(LoginStatus::Unknown),
@@ -287,7 +289,18 @@ pub fn account_login_identity(
             let status = claude_login_status(&credential_root, dir, None);
             claude_identity_at(identity_root, status)
         }
-        "codex" => codex_identity_at(&root.unwrap_or_else(|| PathBuf::from(&home).join(".codex"))),
+        "codex" => {
+            let account = dure_app::effective_codex_config_root_v1(
+                dir,
+                false,
+                std::env::var_os("CODEX_HOME").map(Into::into),
+                Some(home.into()),
+            )?;
+            codex_identity_at(
+                &account,
+                Path::new(dure_provider_profile::sign_in::CODEX_SYSTEM_DIRECTORY),
+            )
+        }
         // An account whose login stays in its folder says only whether its
         // login files are there; nothing is read. The person's own login is
         // in the keychain and stays unknown.
@@ -573,7 +586,7 @@ mod tests {
             format!(r#"{{"tokens":{{"id_token":"e30.{payload}.sig","access_token":"secret"}}}}"#),
         )
         .unwrap();
-        let identity = codex_identity_at(dir.path());
+        let identity = codex_identity_at(dir.path(), &dir.path().join("etc/codex"));
         assert_eq!(identity.email.as_deref(), Some("dev@example.com"));
         assert_eq!(identity.plan.as_deref(), Some("pro"));
     }
@@ -590,7 +603,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            codex_identity_at(dir.path()).email.as_deref(),
+            codex_identity_at(dir.path(), &dir.path().join("etc/codex"))
+                .email
+                .as_deref(),
             Some("profile@example.com"),
         );
     }
@@ -600,16 +615,57 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("auth.json"), r#"{"OPENAI_API_KEY":"sk-x"}"#).unwrap();
         assert_eq!(
-            codex_identity_at(dir.path()),
+            codex_identity_at(dir.path(), &dir.path().join("etc/codex")),
             identity(LoginStatus::Authenticated),
         );
+    }
+
+    #[test]
+    fn codex_missing_file_only_proves_sign_out_for_file_storage() {
+        use LoginStatus::{Unauthenticated, Unknown};
+        for (local, system, required, expected) in [
+            (None, None, None, Unauthenticated),
+            (Some("file"), None, None, Unauthenticated),
+            (Some("keyring"), None, None, Unknown),
+            (Some("auto"), None, None, Unknown),
+            (Some("other"), None, None, Unknown),
+            (None, Some("keyring"), None, Unknown),
+            (None, Some("auto"), None, Unknown),
+            (None, Some("file"), None, Unauthenticated),
+            (Some("file"), None, Some("keyring"), Unknown),
+            (None, Some("keyring"), Some("file"), Unauthenticated),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let etc = home.join("etc/codex");
+            std::fs::create_dir_all(&etc).unwrap();
+            for (path, store) in [
+                (home.join("config.toml"), local),
+                (etc.join("config.toml"), system),
+                (etc.join("requirements.toml"), required),
+            ] {
+                if let Some(store) = store {
+                    std::fs::write(path, format!("cli_auth_credentials_store = '{store}'"))
+                        .unwrap();
+                }
+            }
+            let read = || codex_identity_at(home, &etc);
+            assert_eq!(
+                read(),
+                identity(expected),
+                "{local:?} {system:?} {required:?}"
+            );
+            let fixture = serde_json::json!({"OPENAI_API_KEY": dir.path().to_string_lossy()});
+            std::fs::write(home.join("auth.json"), fixture.to_string()).unwrap();
+            assert_eq!(read(), identity(LoginStatus::Authenticated));
+        }
     }
 
     #[test]
     fn codex_missing_credentials_are_unauthenticated() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            codex_identity_at(dir.path()),
+            codex_identity_at(dir.path(), &dir.path().join("etc/codex")),
             identity(LoginStatus::Unauthenticated),
         );
     }

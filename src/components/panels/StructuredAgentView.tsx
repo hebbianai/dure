@@ -42,7 +42,6 @@ import type {
 import {
 	supportsAccounts,
 	supportsStructuredChat,
-	codexSignInHome,
 } from "@/lib/agents/providers";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
@@ -162,9 +161,6 @@ function StructuredAgentViewContent({
 		agentCredentialReferenceId(agent),
 	);
 	const { backend } = accountChoices;
-	const codexHome = !backend && project?.kind !== "ssh"
-		? codexSignInHome(agent.provider, accountChoices.localAccount(agentCredentialReferenceId(agent))?.dir)
-		: undefined;
 	const servers = useAccountServersOffer({
 		agentId: agent.id,
 		provider: agent.provider,
@@ -212,7 +208,6 @@ function StructuredAgentViewContent({
 			: undefined;
 	const signInTarget = failedTarget && {
 		name: failedTarget.name,
-		codexHome: codexSignInHome(agent.provider, failedTarget.dir),
 		signIn: () =>
 			openProviderSignIn(agent.provider, failedTarget.name, failedTarget),
 	};
@@ -238,7 +233,6 @@ function StructuredAgentViewContent({
 			? {
 					...presentation.runtimeRepair,
 					signInLabel: presentation.recovery?.signIn ?? undefined,
-					codexHome,
 					run: (step) => {
 						if (step === "choose_account") setAccountMenuOpen(true);
 						else if (step === "sign_in") runSignIn();
@@ -281,7 +275,6 @@ function StructuredAgentViewContent({
 					? {
 							signIn: {
 								label: presentation.recovery.signIn,
-								codexHome,
 								run: runSignIn,
 							},
 						}

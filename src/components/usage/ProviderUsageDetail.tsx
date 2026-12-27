@@ -1,5 +1,3 @@
-import { codexSignInHome } from "@/lib/agents/providers";
-import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 // Settings → Stats & Usage provider detail: the active account, every
 // registered credential, and the same usage readout as the badge popover,
 // drawn from the shared ProviderUsageView (useProviderUsageState).
@@ -124,7 +122,7 @@ function CredentialRow({
 	const identity = useLoginIdentity(provider, dir);
 	const detail = [identity?.email, identity?.plan].filter(Boolean).join(" · ");
 	return (
-		<div className="flex min-w-0 flex-wrap items-start gap-1">
+		<div className="flex min-w-0 items-start gap-1">
 			<Titled title={active ? undefined : t("usage.account.makeActive")}>
 				<button
 					type="button"
@@ -205,9 +203,6 @@ function CredentialRow({
 				>
 					{t("common.login")}
 				</Button>
-			)}
-			{identity?.status === "unauthenticated" && (
-				<CodexSignInNote home={codexSignInHome(provider, dir)} />
 			)}
 		</div>
 	);

@@ -98,8 +98,34 @@ describe("installUnlistedManagerListing", () => {
 		}
 	});
 
-	it("shares a local login check, backs off on unknown and clears every row on sign-in", async () => {
+	it("does not prompt a child to sign in on an unknown local Codex identity", async () => {
 		const identity = vi.spyOn(ipc, "accountLoginIdentity").mockResolvedValue({ status: "unknown", email: null, plan: null });
+		const h = harness(async (_, scope) => {
+			scope?.child?.absent("unmanaged");
+			return false;
+		});
+		const authority = testDureBackendRouteAuthority("here", "one");
+		const start = async () => ({
+			is: "failed" as const, updatedAtMs: 1,
+			start: { agentId: "child", authority, login: { provider: "codex" } } as FailedStart,
+		});
+		h.at(100);
+		const stop = installUnlistedManagerListing({ ...h.deps, start }, (tell) => {
+			tell(new Map([["child", hint("local")]]));
+		});
+		try {
+			await settle();
+			expect(identity).toHaveBeenCalledOnce();
+			expect(useFailedStarts.getState().starts.size).toBe(0);
+		} finally {
+			stop();
+			identity.mockRestore();
+			useFailedStarts.setState(useFailedStarts.getInitialState(), true);
+		}
+	});
+
+	it("shares a local login check, backs off while signed out and clears every row on sign-in", async () => {
+		const identity = vi.spyOn(ipc, "accountLoginIdentity").mockResolvedValue({ status: "unauthenticated", email: null, plan: null });
 		const h = harness(async (_, scope) => {
 			scope?.child?.absent("unmanaged");
 			return false;

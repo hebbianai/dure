@@ -30,19 +30,24 @@ fn system_store(path: &Path) -> Option<String> {
     Some(read_config(path).ok()?.get(STORE)?.as_str()?.to_owned())
 }
 
-/// Desktop hints only. Sign-in itself still requires trusted account settings.
+/// Observations can follow a config link. Sign-in still requires trusted
+/// account settings. A broken account config proves nothing.
+pub(super) fn observed_store(account: &Path, system: &Path) -> io::Result<String> {
+    let settings = match read_config(&account.join("config.toml")) {
+        Ok(settings) => settings,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => toml::Table::new(),
+        Err(error) => return Err(error),
+    };
+    Ok(configured_store(&settings, system).unwrap_or_else(|| "file".into()))
+}
+
 pub fn sign_in_warning(account: &Path, system: &Path) -> Option<&'static str> {
     if !account.is_dir() {
         return None;
     }
-    let settings = match read_config(&account.join("config.toml")) {
-        Ok(settings) => settings,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return None,
-    };
-    match configured_store(&settings, system).as_deref() {
-        Some("keyring") => Some("keyring"),
-        Some("auto") => Some("auto"),
+    match observed_store(account, system).ok()?.as_str() {
+        "keyring" => Some("keyring"),
+        "auto" => Some("auto"),
         _ => None,
     }
 }

@@ -28,7 +28,6 @@ const checkBehindMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const collectorInstallMock = vi.fn();
 const accountLoginIdentityMock = vi.fn();
-const warningMock = vi.fn(async () => null as "auto" | null);
 const openStartSignIn = vi.fn(async (_action: unknown) => ({ sessionId: "shell-1", ownerId: "owner-1", close: async () => {} }));
 const createAccountDirMock = vi.fn();
 const accountPreflightMock = vi.fn();
@@ -37,7 +36,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ipc")>()),
 	createAccountDir: (...args: unknown[]) => createAccountDirMock(...args),
-	codexSignInWarning: () => warningMock(),
 	usageRecent: (hours: number) => usageRecentMock(hours),
 	usageRefresh: (provider: string) => usageRefreshMock(provider),
 	claudeCollectorStatus: () => collectorStatusMock(),
@@ -169,7 +167,7 @@ function seedAccounts(
 
 beforeEach(() => {
 	checkBehindMock.mockResolvedValue(false);
-	createAccountDirMock.mockResolvedValue({ dir: "/accounts/new-work", created: true });
+	createAccountDirMock.mockResolvedValue("/accounts/new-work");
 	accountPreflightMock.mockResolvedValue(undefined);
 	collectorStatusMock.mockResolvedValue("not_installed");
 	accountLoginIdentityMock.mockResolvedValue({
@@ -890,23 +888,6 @@ describe("UsageBadge", () => {
 		const otherRow = screen.getByRole("menuitemradio", { name: /codex-b/ });
 		fireEvent.click(otherRow);
 		expect(useStore.getState().activeAccounts.codex).toBe("acc-b");
-	});
-
-	it("describes the usage login menu item with its visible Codex warning", async () => {
-		mockUsage({});
-		accountLoginIdentityMock.mockResolvedValue({ status: "unauthenticated", email: null, plan: null });
-		warningMock.mockResolvedValueOnce("auto");
-		seedAccounts([{ id: "acc-kept", provider: "codex", name: "kept" }], { codex: "acc-kept" });
-		render(<UsageBadge />);
-		fireEvent.click(await screen.findByLabelText(CODEX_METER));
-		await openAccountMenu("Codex");
-		const name = t("common.loginWithName", { provider: "Codex", name: "kept" });
-		const item = await screen.findByRole("menuitem", { name });
-		const warning = t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") });
-		const line = await screen.findByText(warning);
-		expect(document.getElementById(item.getAttribute("aria-describedby") ?? "")).toBe(line);
-		expect(screen.getByRole("menuitem", { name, description: warning })).toBe(item);
-		expect(openStartSignIn).not.toHaveBeenCalled();
 	});
 
 	it("로그아웃이 확인된 계정은 기존 provider 로그인 pane을 열 수 있다", async () => {

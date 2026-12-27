@@ -104,8 +104,8 @@ if (END === "crash") process.kill(process.pid, "SIGKILL");
 
 const storeName = process.platform === "darwin" ? "Keychain" : "the system keyring";
 const warnings = {
-  keyring: `Codex keeps this account's sign-in in ${storeName}, so canceling signs the account out.`,
-  auto: `Codex may keep this account's sign-in in ${storeName}, so canceling may sign the account out.`,
+  keyring: `Codex keeps this login in ${storeName}. If you sign in again and cancel, the account is signed out.`,
+  auto: `Codex may keep this login in ${storeName}. If you sign in again and cancel, the account may be signed out.`,
 };
 const setting = (store) => `cli_auth_credentials_store = "${store}"`;
 
@@ -523,7 +523,7 @@ posix("Windows uses ProgramData, ignores legacy managed settings and names Crede
   vi.unstubAllGlobals();
   assert.equal(ok, true);
   assert.deepEqual(events, [
-    "Codex keeps this account's sign-in in Credential Manager, so canceling signs the account out.", "started",
+    "Codex keeps this login in Windows Credential Manager. If you sign in again and cancel, the account is signed out.", "started",
   ]);
 });
 

@@ -439,19 +439,32 @@ pub(crate) fn observe(
             }
         }
         "codex" => {
-            let auth = match location.profile_directory {
-                Some(directory) => directory.join(CODEX_CREDENTIAL_FILE),
-                None => location
-                    .platform_home
-                    .join(".codex")
-                    .join(CODEX_CREDENTIAL_FILE),
-            };
+            let default = location.platform_home.join(".codex");
+            let home = location.profile_directory.unwrap_or(&default);
+            let auth = home.join(CODEX_CREDENTIAL_FILE);
+            let mut usage = reading.usage;
+            // Older checks called every missing file a sign-out. Do not
+            // repeat that verdict in recovery or in the CLI's check details.
+            if usage
+                .last_check
+                .as_ref()
+                .and_then(|check| check.error.as_deref())
+                == Some(CODEX_NOT_SIGNED_IN)
+                && !auth.is_file()
+            {
+                #[cfg(test)]
+                let system = home.join("etc/codex");
+                #[cfg(not(test))]
+                let system = dure_provider_profile::sign_in::codex_system_directory();
+                if !dure_provider_profile::sign_in::codex_uses_file_store(home, &system) {
+                    usage.last_check = None;
+                }
+            }
             let signed_in = signed_out.filter(|_| {
-                !reading
-                    .usage
+                usage
                     .last_check
                     .as_ref()
-                    .is_some_and(|check| codex_login_stored_since(check, &auth))
+                    .is_some_and(|check| !codex_login_stored_since(check, &auth))
             });
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
@@ -462,7 +475,7 @@ pub(crate) fn observe(
                 .and_then(|tokens| tokens.get("id_token")?.as_str())
                 .and_then(jwt_claims);
             ProviderLoginObservationV1 {
-                usage: reading.usage,
+                usage,
                 account: text(workspace),
                 organization: organization(
                     provider_id,

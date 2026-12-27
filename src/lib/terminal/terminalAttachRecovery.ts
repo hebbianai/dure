@@ -22,7 +22,6 @@ export interface TerminalAttachWorktreeRecovery {
 export interface TerminalAttachSignInRecovery {
 	/** The pane's account, named in the notice when known. */
 	readonly accountName?: string;
-	readonly codexHome?: string | null;
 	/** Sign the pane's account in again. Absent where the pane cannot. */
 	readonly signIn?: () => void;
 	/** Choose another account for this pane. */

@@ -21,7 +21,6 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 	const { recovery } = useEndedSessionRecovery(agent, {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
-		codexHome: signIn?.codexHome,
 		signIn: () => void (signIn ? signIn.open() : revealAgent(agent.id)),
 		close: () => closeSide(agentKey(profile, agent.id)),
 	});

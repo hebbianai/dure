@@ -6,10 +6,8 @@
 // 없앴다 — 어느 계정이 활성인지는 아래 목록의 "활성" 배지가 이미 말하고,
 // 빈 상태 안내는 카드 본문과 같은 말을 두 번 하고 있었다.
 
-import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
-	EllipsisVertical,
 	ExternalLink,
 	Folder,
 	PenLine,
@@ -19,6 +17,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { useAccountActions } from "@/components/settings/AccountActions";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
@@ -30,12 +29,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
-	DropdownMenu,
-	DropdownMenuContent,
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuSeparator,
-	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { Input } from "@/components/ui/input";
@@ -197,6 +193,7 @@ interface AccountLogin {
 	 * backend observed it; null or absent when that is not known. */
 	signedIn?: boolean | null;
 	onSignIn: () => void;
+	first?: boolean;
 }
 
 /** A row's identity line and trailing slot: who its login is signed in as
@@ -214,37 +211,41 @@ function useAccountLoginParts(
 		usageNote,
 		signedIn,
 		onSignIn,
+		first,
 	}: AccountLogin,
 	active: boolean,
+	items?: ReactNode,
 ): {
 	desc: ReactNode;
 	trailing: ReactNode;
 	usageNote?: AccountLogin["usageNote"];
+	signInNote?: ReactNode;
+	menu?: ReactNode;
 } {
 	const identity = useLoginIdentity(provider, account?.dir);
+	const home = first ? undefined : codexSignInHome(provider, account?.dir);
+	const signedOut = identity?.status === "unauthenticated" || signedIn === false;
+	const actions = useAccountActions(home, signedOut ? undefined : onSignIn, identity?.status === "unknown", items);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
-	if (identity?.status !== "unauthenticated" && signedIn !== false)
+	if (!signedOut)
 		// Hold the line while the identity loads, so the row does not grow.
 		return {
 			desc: identity ? detail : "\u00a0",
 			trailing: usage,
 			usageNote,
+			...actions,
 		};
 	return {
-		desc: (
+		...actions,
+		desc: active ? (
+			<span className="whitespace-normal font-medium text-status-warn">
+				{t("settings.accounts.activeSignedOut")}
+			</span>
+		) : (
 			<>
-				{active ? (
-					<span className="whitespace-normal font-medium text-status-warn">
-						{t("settings.accounts.activeSignedOut")}
-					</span>
-				) : (
-					<>
-						<span className="text-status-warn">{t("agents.status.signedOut")}</span>
-						{detail && ` · ${detail}`}
-					</>
-				)}
-				<CodexSignInNote home={codexSignInHome(provider, account?.dir)} />
+				<span className="text-status-warn">{t("agents.status.signedOut")}</span>
+				{detail && ` · ${detail}`}
 			</>
 		),
 		trailing: (
@@ -294,7 +295,7 @@ function AccountCard({
 	active: boolean;
 	login: AccountLogin;
 }) {
-	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
+	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active);
 	return (
 		<Card className="flex w-full flex-row items-center gap-3 rounded-[11px]">
 			<div className="flex min-w-0 flex-1 flex-col gap-1.5">
@@ -311,6 +312,7 @@ function AccountCard({
 				{desc && (
 					<div className="truncate text-xs text-muted-foreground">{desc}</div>
 				)}
+				{signInNote}
 				{usageNote && (
 					<AccountNote
 						slot="account-usage-note"
@@ -320,6 +322,7 @@ function AccountCard({
 				)}
 			</div>
 			{trailing}
+			{menu}
 		</Card>
 	);
 }
@@ -329,20 +332,20 @@ function AccountRow({
 	active,
 	login,
 	onSelect,
-	menu,
+	items,
 	editor,
 	note,
 }: {
 	active: boolean;
 	login: AccountLogin;
 	onSelect: () => void;
-	menu?: ReactNode;
+	items?: ReactNode;
 	/** A fact about the account under its description. */
 	note?: string;
 	/** 이름 변경 중이면 제목 자리에 대신 렌더된다 */
 	editor?: ReactNode;
 }) {
-	const { desc, trailing, usageNote } = useAccountLoginParts(login, active);
+	const { desc, trailing, usageNote, signInNote, menu } = useAccountLoginParts(login, active, items);
 	return (
 		<div
 			onClick={onSelect}
@@ -383,6 +386,7 @@ function AccountRow({
 						{desc}
 					</div>
 				)}
+				{signInNote}
 				{usageNote && (
 					<AccountNote
 						slot="account-usage-note"
@@ -535,12 +539,16 @@ export function AccountsPage({
 	};
 
 	const terminal = useSignInDialog();
+	const [newAccountId, setNewAccountId] = useState<string>();
 	const signIn = (
 		provider: Provider,
 		name: string,
 		account?: AccountProfile,
 		first = false,
-	) => void terminal.open(providerSignIn(provider, name, account, first));
+	) => {
+		setNewAccountId(first ? account?.id : undefined);
+		void terminal.open(providerSignIn(provider, name, account, first));
+	};
 
 	const loginFor = (
 		provider: Provider,
@@ -551,6 +559,7 @@ export function AccountsPage({
 		account,
 		name,
 		fallback,
+		first: !!account && account.id === newAccountId && !!terminal.dialog,
 		...accountUsage(provider, account?.id, account?.dir),
 		signedIn: account && readings.get(account.id)?.signedIn,
 		onSignIn: () => signIn(provider, name, account),
@@ -582,7 +591,9 @@ export function AccountsPage({
 							),
 					)
 				: name;
-			const { dir, created } = await createAccountDir(provider, folder);
+			const result = await createAccountDir(provider, folder);
+			// A path alone from an older desktop does not prove the folder is new.
+			const { dir, created } = typeof result === "string" ? { dir: result, created: false } : result;
 			const acc = addAccount({ provider, name, dir });
 			setDraft("");
 			setAdding(null);
@@ -791,81 +802,65 @@ export function AccountsPage({
 															/>
 														) : undefined
 													}
-													menu={
-														<DropdownMenu>
-															<DropdownMenuTrigger
-																className="text-muted-foreground hover:text-foreground"
-																title={t("settings.accounts.actionsMenu")}
+													items={
+														<>
+															{/* The profile folder: a value to check or open,
+															    not a line every row needs. */}
+															<DropdownMenuLabel
+																data-selectable
+																title={a.dir}
+																className="truncate text-meta font-normal text-muted-foreground"
 															>
-																<EllipsisVertical className="size-3.5" />
-															</DropdownMenuTrigger>
-															{/* 포털은 <html>의 .dark를 상속한다(useRootDarkClass).
-															    w-auto: 기본값이 트리거(14px 아이콘) 폭을 상속해 항목이 줄바꿈된다. */}
-															<DropdownMenuContent
-																align="end"
-																/* 닫힐 때 Radix가 포커스를 트리거로 되돌리면 이름 변경
-																   인풋의 autoFocus를 뺏어가 blur가 아예 발생하지 않는다. */
-																onCloseAutoFocus={(e) => e.preventDefault()}
-																className="w-auto max-w-80 min-w-56"
+																{a.dir}
+															</DropdownMenuLabel>
+															<DropdownMenuItem
+																onSelect={() => {
+																	void revealItemInDir(a.dir).catch(() =>
+																		showToast(t("common.openFailedPathMissing")),
+																	);
+																}}
 															>
-																{/* The profile folder: a value to check or open,
-																    not a line every row needs. */}
-																<DropdownMenuLabel
-																	data-selectable
-																	title={a.dir}
-																	className="truncate text-meta font-normal text-muted-foreground"
-																>
-																	{a.dir}
-																</DropdownMenuLabel>
+																<Folder />
+																{t("settings.storage.revealInFolder")}
+															</DropdownMenuItem>
+															<DropdownMenuSeparator />
+															<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
+																<PenLine />
+																{t("settings.accounts.rename")}
+															</DropdownMenuItem>
+															{PROVIDERS[provider].accountUrl && (
 																<DropdownMenuItem
 																	onSelect={() => {
-																		void revealItemInDir(a.dir).catch(() =>
-																			showToast(t("common.openFailedPathMissing")),
-																		);
+																		const url =
+																			PROVIDERS[provider].accountUrl;
+																		if (url) openUrl(url).catch(() => {});
 																	}}
 																>
-																	<Folder />
-																	{t("settings.storage.revealInFolder")}
+																	<ExternalLink />
+																	{t("settings.accounts.openAccountPage")}
 																</DropdownMenuItem>
-																<DropdownMenuSeparator />
-																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
-																	<PenLine />
-																	{t("settings.accounts.rename")}
-																</DropdownMenuItem>
-																{PROVIDERS[provider].accountUrl && (
+															)}
+															{/* A login the backend still lists for the CLI
+															    would come back on the next sync, unless
+															    removing it also removes it there. */}
+															{(PROVIDERS[provider].accountsThroughDure ||
+																!registryKeeps(a, registry)) && (
+																<>
+																	<DropdownMenuSeparator />
 																	<DropdownMenuItem
-																		onSelect={() => {
-																			const url =
-																				PROVIDERS[provider].accountUrl;
-																			if (url) openUrl(url).catch(() => {});
-																		}}
+																		variant="destructive"
+																		onSelect={() => setConfirmingRemoveId(a.id)}
 																	>
-																		<ExternalLink />
-																		{t("settings.accounts.openAccountPage")}
+																		<Trash2 />
+																		{t(
+																			PROVIDERS[provider].accountsThroughDure
+																				? "settings.accounts.removeAccount"
+																				: "settings.accounts.removeFromApp",
+																		)}
 																	</DropdownMenuItem>
-																)}
-																{/* A login the backend still lists for the CLI
-																    would come back on the next sync, unless
-																    removing it also removes it there. */}
-																{(PROVIDERS[provider].accountsThroughDure ||
-																	!registryKeeps(a, registry)) && (
-																	<>
-																		<DropdownMenuSeparator />
-																		<DropdownMenuItem
-																			variant="destructive"
-																			onSelect={() => setConfirmingRemoveId(a.id)}
-																		>
-																			<Trash2 />
-																			{t(
-																				PROVIDERS[provider].accountsThroughDure
-																					? "settings.accounts.removeAccount"
-																					: "settings.accounts.removeFromApp",
-																			)}
-																		</DropdownMenuItem>
-																	</>
-																)}
-															</DropdownMenuContent>
-														</DropdownMenu>
+																</>
+															)}
+														</>
 													}
 												/>
 												)}

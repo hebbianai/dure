@@ -648,13 +648,14 @@ describe("AccountsPage sign-in state", () => {
 		expect(openStartSignIn.mock.calls[0][0]).toMatchObject({ command: expect.stringContaining("DURE_CODEX_FIRST_LOGIN=1") });
 		expect(codexSignInWarning).not.toHaveBeenCalledWith("/accounts/codex-new");
 		expect(screen.queryByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
-		expect(screen.queryByText(/canceling/)).toBeNull();
+		expect(screen.queryByText(t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") }))).toBeNull();
+		expect(screen.queryByText(/If you sign in again and cancel/)).toBeNull();
 	});
 
 	it.each([
 		["linux", "keyring", "the system keyring"],
 		["macos", "keyring", "Keychain"],
-		["windows", "auto", "Credential Manager"],
+		["windows", "auto", "Windows Credential Manager"],
 		["linux", null, ""],
 	] as const)("warns before signing in again on %s with %s", async (platform, store, name) => {
 		setDesktopPlatform(platform);
@@ -663,18 +664,68 @@ describe("AccountsPage sign-in state", () => {
 		try {
 			useStore.setState({ accounts: [{ id: "work", provider: "codex", name: "Work", dir }] });
 			signOut(`codex|${dir}`);
-			vi.mocked(codexSignInWarning).mockResolvedValue(store);
+			vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? store : null);
 			render(<AccountsPage />);
 			await screen.findByRole("button", { name: signInTitle("codex", "Work") });
 			await waitFor(() => expect(codexSignInWarning).toHaveBeenCalledWith(dir));
 			if (store) {
-				const text = store === "auto" ? /Codex may keep .*canceling may sign the account out/ :
-					/Codex keeps .*canceling signs the account out/;
-				expect((await screen.findByText(text)).textContent).toContain(name);
-			} else expect(screen.queryByText(/canceling/)).toBeNull();
+				const text = store === "auto"
+					? `Codex may keep this login in ${name}. If you sign in again and cancel, the account may be signed out.`
+					: `Codex keeps this login in ${name}. If you sign in again and cancel, the account is signed out.`;
+				expect(await screen.findByText(text)).toBeTruthy();
+			} else expect(screen.queryByText(/If you sign in again and cancel/)).toBeNull();
 			expect(openStartSignIn).not.toHaveBeenCalled();
 		} finally {
 			setLang("ko");
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it.each(["unknown", "authenticated"] as const)("shows the keyring note without prompting an %s login", async (status) => {
+		const dir = "/accounts/codex-kept";
+		setDesktopPlatform("linux");
+		useStore.setState({ accounts: [{ id: "kept", provider: "codex", name: "Kept", dir }] });
+		accountLoginIdentityMock.mockResolvedValue(login(status));
+		vi.mocked(codexSignInWarning).mockImplementation(async (home) => home === dir ? "keyring" : null);
+		try {
+			render(<AccountsPage />);
+			const account = screen.getByRole("radio", { name: /Kept/ });
+			const row = within(account);
+			const store = t("agents.signIn.systemKeyring");
+			const reserved = account.querySelector("[data-reserve]");
+			expect(reserved?.getAttribute("data-reserve")).toBe(t("agents.signIn.codexAuto", { store }));
+			expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+			const line = await row.findByText(t("agents.signIn.codexKeyring", { store }));
+			expect(line.parentElement).toBe(reserved);
+			expect(reserved?.getAttribute("aria-hidden")).toBe("false");
+			expect(row.queryByText(t("agents.status.signedOut"))).toBeNull();
+			expect(row.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
+			expect(row.queryByRole("button", { name: signInTitle("codex", "Kept") })).toBeNull();
+			expect(openStartSignIn).not.toHaveBeenCalled();
+			fireEvent.pointerDown(row.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("common.login") }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledWith({
+				kind: "command", command: expect.stringContaining(dir),
+			}));
+		} finally {
+			vi.mocked(codexSignInWarning).mockResolvedValue(null);
+		}
+	});
+
+	it("keeps the default Codex login reachable without calling it signed out", async () => {
+		accountLoginIdentityMock.mockResolvedValue(login("unknown"));
+		vi.mocked(codexSignInWarning).mockResolvedValue("auto");
+		setDesktopPlatform("linux");
+		try {
+			render(<AccountsPage />);
+			expect(await screen.findByText(t("agents.signIn.codexAuto", { store: t("agents.signIn.systemKeyring") }))).toBeTruthy();
+			expect(screen.queryByText(t("settings.accounts.activeSignedOut"))).toBeNull();
+			fireEvent.pointerDown(screen.getByTitle(t("settings.accounts.actionsMenu")), { button: 0, ctrlKey: false });
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("common.login") }));
+			await waitFor(() => expect(openStartSignIn).toHaveBeenCalledWith({
+				kind: "command", command: providerLoginCmd("codex"),
+			}));
+		} finally {
 			vi.mocked(codexSignInWarning).mockResolvedValue(null);
 		}
 	});

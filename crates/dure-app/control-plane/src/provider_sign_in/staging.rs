@@ -33,13 +33,7 @@ fn settings(account: &Path) -> io::Result<CodexSignIn> {
     #[cfg(test)]
     let system = account.join("etc/codex");
     #[cfg(not(test))]
-    let system = {
-        #[cfg(debug_assertions)]
-        if let Some(dir) = std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR") {
-            return codex_sign_in(account, Path::new(&dir));
-        }
-        PathBuf::from(dure_provider_profile::sign_in::CODEX_SYSTEM_DIRECTORY)
-    };
+    let system = dure_provider_profile::sign_in::codex_system_directory();
     codex_sign_in(account, &system)
 }
 

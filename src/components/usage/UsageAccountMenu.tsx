@@ -1,5 +1,3 @@
-import { codexSignInHome } from "@/lib/agents/providers";
-import { useCodexSignInNote } from "@/components/agents/CodexSignInNote";
 import { ChevronDown } from "lucide-react";
 import { useSignInDialog } from "@/components/agents/useSignInDialog";
 import { Button } from "@/components/ui/button";
@@ -53,7 +51,6 @@ function AccountItem({
 }) {
 	const identity = useLoginIdentity(provider, profile.dir);
 	const loggedOut = identity?.status === "unauthenticated";
-	const signInNote = useCodexSignInNote(loggedOut ? codexSignInHome(provider, profile.dir) : undefined);
 	const label = identity?.email ?? profile.name;
 	const usageDescription = accountMenuLimitDescription(limit);
 	const content = (
@@ -67,13 +64,11 @@ function AccountItem({
 		return (
 			<DropdownMenuItem
 				aria-label={signInTitle(provider, profile.name)}
-				aria-describedby={signInNote?.id}
 				data-slot={`${provider}-subscription-usage`}
 				onSelect={onLogin}
-				className="flex-wrap pl-6"
+				className="pl-6"
 			>
 				{content}
-				{signInNote?.line}
 			</DropdownMenuItem>
 		);
 	return (

@@ -16,7 +16,6 @@ export function useWorkStartSignIn(start: FailedStart, profile: string) {
 	const onSignedIn = () => useFailedStarts.getState().signedIn(start);
 	return {
 		label: target.label,
-		codexHome: target.codexHome,
 		open: () => place({ ...target, onSignedIn }, async () => {
 			await confirmStartLogin(start);
 			const { accounts, sshHosts } = useStore.getState();

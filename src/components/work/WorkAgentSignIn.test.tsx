@@ -13,7 +13,6 @@ import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
-import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -31,14 +30,12 @@ const calls = vi.hoisted(() => ({
 	reveal: vi.fn(),
 	session: vi.fn<() => AgentChatSessionView>(),
 	identity: vi.fn(),
-	warning: vi.fn(),
 	remote: vi.fn(),
 }));
 vi.mock("@/lib/hmux/remote/remoteHmuxTerminalSession", () => ({ createRemoteHmuxShellSession: calls.remote }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
 	accountLoginIdentity: calls.identity,
-	codexSignInWarning: calls.warning,
 }));
 vi.mock("@/lib/workspace/dock/standaloneShellTerminal", () => ({ createHmuxStandaloneShellSession: calls.local }));
 vi.mock("@/lib/ipc/hmux", async (original) => {
@@ -144,19 +141,6 @@ afterEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useWorkSideStore.setState({ byRow: new Map() });
 	vi.resetAllMocks();
-});
-
-it("warns at an ended Codex agent's sign-in before a terminal opens", async () => {
-	const agent = { ...ended, provider: "codex" as const };
-	const dir = "/accounts/codex-team";
-	useStore.setState({ agents: [agent], accounts: [{ id: "acc-team", provider: "codex", name: "Team", dir }] });
-	setDesktopPlatform("linux");
-	calls.warning.mockResolvedValue("keyring");
-	show(agent);
-	await signInButton();
-	await waitFor(() => expect(calls.warning).toHaveBeenCalledWith(dir));
-	expect(await screen.findByText(t("agents.signIn.codexKeyring", { store: t("agents.signIn.systemKeyring") }))).toBeTruthy();
-	expect(calls.local).not.toHaveBeenCalled();
 });
 
 it("signs an ended agent's own login in beside its conversation, and opens no Space (#4173)", async () => {

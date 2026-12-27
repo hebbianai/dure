@@ -791,6 +791,21 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
+    // An older check could also have found no file for a keyring login.
+    let system = out.join("etc/codex");
+    fs::create_dir_all(&system).unwrap();
+    for store in ["keyring", "auto", "other"] {
+        fs::write(
+            system.join("config.toml"),
+            format!("cli_auth_credentials_store = '{store}'"),
+        )
+        .unwrap();
+        let unknown = observe_at(Some(&out), &["acc-out"]);
+        assert_eq!(unknown.signed_in, None);
+        assert_eq!(unknown.usage.last_check, None);
+        assert_eq!(unknown.usage.weekly, signed_out.usage.weekly);
+    }
+    fs::remove_file(system.join("config.toml")).unwrap();
     // The check found no credential, so one stored now is a sign-in since,
     // however old a copy it is.
     write(&out.join("auth.json"), &json!({"tokens": {}}));

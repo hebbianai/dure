@@ -1,4 +1,3 @@
-import { codexSignInHome } from "@/lib/agents/providers";
 import { observeBackendLogins } from "@/lib/agents/backendLoginRegistry";
 import { loginAccount } from "@/lib/agents/agentLaunchCredential";
 import { chatSignIn, chatSignInLabel, signInTitle, type ChatSignIn } from "@/lib/agents/chat/chatSignIn";
@@ -55,7 +54,6 @@ export function startSignIn(
 	return {
 		action,
 		label: chatSignInLabel(provider, named, remote ? server : undefined),
-		codexHome: remote ? undefined : codexSignInHome(provider, account?.dir),
 		title: signInTitle(provider, referenceId ? named.name : undefined, remote ? server : undefined),
 		login: { profileId: profile, provider, server, account: named.name },
 	};
@@ -83,8 +81,9 @@ export async function childNeedsSignIn(
 	}
 	const account = referenceId ? loginAccount(provider, referenceId, accounts, false) : undefined;
 	const identity = await accountLoginIdentity(provider, account?.dir).catch(() => undefined);
-	// An unknown local identity cannot confirm that the sign-in worked.
-	return identity?.status !== "authenticated";
+	// An unavailable reader leaves the failed Run alone. An explicit
+	// unknown (e.g. a keyring login) is no reason to prompt for sign-in.
+	return !identity || identity.status === "unauthenticated";
 }
 
 const END_ATTEMPTS = 6;

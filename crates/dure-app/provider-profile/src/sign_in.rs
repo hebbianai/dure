@@ -16,6 +16,20 @@ pub struct CodexFileSettings {
 
 pub const CODEX_SYSTEM_DIRECTORY: &str = "/etc/codex";
 
+/// Only a file-only store makes a missing auth.json proof of sign-out.
+pub fn codex_uses_file_store(account: &Path, system: &Path) -> bool {
+    store::observed_store(account, system).is_ok_and(|store| store == "file")
+}
+
+/// The same system layers for staged sign-in and read-only observations.
+pub fn codex_system_directory() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("DURE_TEST_CODEX_SYSTEM_DIR") {
+        return dir.into();
+    }
+    PathBuf::from(CODEX_SYSTEM_DIRECTORY)
+}
+
 /// Only file storage can safely change homes. Auto reads the keyring first,
 /// even with a login file. Unknown stores stay in the original home too.
 pub enum CodexSignIn {

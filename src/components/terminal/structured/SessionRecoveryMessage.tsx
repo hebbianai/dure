@@ -1,4 +1,3 @@
-import { CodexSignInNote } from "@/components/agents/CodexSignInNote";
 import type { ReactNode } from "react";
 import {
 	CopyFailureDetailsButton,
@@ -70,7 +69,6 @@ export interface SessionRecoveryAction {
 export function SessionRecoveryMessage({
 	placement,
 	copy,
-	codexHome,
 	instead,
 	actions,
 	details,
@@ -79,7 +77,6 @@ export function SessionRecoveryMessage({
 }: {
 	placement: SessionMessagePlacement;
 	copy: SessionRecoveryCopy;
-	codexHome?: string | null;
 	/** Where the conversation goes on, or what became of the last attempt; it
 	 * stands in for the reason. */
 	instead?: ReactNode;
@@ -91,7 +88,7 @@ export function SessionRecoveryMessage({
 	return (
 		<SessionMessage
 			placement={placement}
-			text={<>{instead ?? copy[placement]}<CodexSignInNote home={codexHome} /></>}
+			text={instead ?? copy[placement]}
 			actions={
 				<>
 					{actions.map(({ name, label, run }) => (
