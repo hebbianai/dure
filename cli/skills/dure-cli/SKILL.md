@@ -167,7 +167,7 @@ carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 SSH). Only the person answers it, in the agent's pane in the app: never press a
 key there for them, also when asked to. Once the folder is trusted Dure types
 the held brief, so never send it again. A Host that
-cannot hold the brief (a Windows Host, or a remote Host older than the hold)
+cannot hold the brief (one older than the hold)
 writes nothing instead: the receipt ends `retry_required` with the same error,
 so retry the Run once the folder is trusted. A Claude Run
 that is not ready within the delivery's wait for another reason, such as a

@@ -417,7 +417,7 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 the person answers it, in the agent's pane in the app; once the folder is trusted
 Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
-already trusts that folder. On a Host that cannot hold the brief (Windows, or a remote Host older
+already trusts that folder. On a Host that cannot hold the brief (one older
 than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
