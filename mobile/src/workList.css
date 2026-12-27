@@ -403,6 +403,11 @@
   overflow-wrap: anywhere;
 }
 
+.work-row--folder-declined .work-row__words,
+.failed-start__reason--muted {
+  color: var(--muted-foreground);
+}
+
 .failed-start__away {
   margin: 0;
   padding: 0 4px;

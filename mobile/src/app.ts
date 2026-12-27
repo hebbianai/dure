@@ -2283,7 +2283,7 @@ export function startApp(root: HTMLElement): () => void {
   });
 
   const remover = createAgentRemover({
-    gate: homeGate, newActionId, describeError, report, refresh: refreshWork, onRefusal: (banner) => setState({ banner }),
+    gate: homeGate, newActionId, describeError, report, refresh: refreshWork, hideRemoved: home.hideRemoved, onRefusal: (banner) => setState({ banner }),
     finish: (removed) => {
       const { removeConfirm: target, screen } = state;
       const shown = (screen.kind === "agent-chat" || screen.kind === "terminal") && screen.session.session_id === target?.sessionId;

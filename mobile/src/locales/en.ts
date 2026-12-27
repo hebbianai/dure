@@ -7,6 +7,7 @@ export const en: Record<string, string> = {
   "new.errorDetails": "Error details",
   "agents.quickDispatch.claudeChanged": "Claude's program on {host} was changed after Dure installed it, so Dure won't run it. To download it again, delete this folder there and start again:\n{folder}",
   "agents.quickDispatch.claudeRoom": "Claude's chat runtime needs {needed} MB in the home folder on {host}, but only {free} MB is free.",
+  "agents.startFailure.folderNotTrusted": "The agent didn't start, because its folder wasn't trusted.",
   "agents.startFailure.general": "The agent couldn't start.",
   "agents.startFailure.worktree": "The worktree couldn't be created.",
   "agents.startFailure.branchOpen": "The worktree couldn't be created: the branch {branch} is already open in another worktree.",

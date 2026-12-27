@@ -77,6 +77,26 @@ describe("Work sections", () => {
 		});
 	});
 
+	it("hides only the declined start and message the person removed", () => {
+		const declined = (at: number, seq = 1): WorkConversationRow => ({
+			key: "local\na", waits: true, startWaits: true,
+			direct: {
+				key: "talk", source: { profile: "local" }, conversation: "dm", kind: "dm", with: [],
+				newest: { seq, atMs: 5, text: "hello", files: 0, author: "me" }, unread: 0, lastReadSeq: 1,
+				failedStart: { stage: "folder_not_trusted", startFailedAtMs: at },
+			},
+		});
+		const first = declined(10);
+		const choices = changeRow(noChoices, first, { operation: "hide" });
+		expect(rowChoices(first, choices).hidden).toBe(true);
+		expect(rowChoices(declined(11), choices).hidden).toBe(false);
+		expect(rowChoices(declined(10, 2), choices).hidden).toBe(false);
+		expect(rowChoices({ ...first, direct: { ...first.direct!, asking: 1 } }, choices).hidden).toBe(false);
+		const cached = { ...first, startWaits: false, direct: { ...first.direct!, failedStart: undefined } };
+		expect(rowChoices(cached, choices).hidden).toBe(true);
+		expect(rowChoices({ ...cached, agent: agent("a", "web").agent }, choices).hidden).toBe(false);
+	});
+
 	it("keeps the last hidden row reachable and surfaces a request without hiding the agent", () => {
 		const a = row("local\na");
 		const choices = changeRow(noChoices, a, { operation: "hide" });

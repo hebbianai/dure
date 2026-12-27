@@ -5,6 +5,7 @@
  * (`app.ts`); wider, it is the sidebar beside it.
  */
 
+import type { WorkListChoices } from "@/lib/work/workSections";
 import type { CensusFailure, CensusRow } from "./census";
 import { quietNotice } from "./hubQuiet";
 import type { UnreadHubs } from "./hubs";
@@ -91,6 +92,7 @@ export interface CensusModel {
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
   readonly notSent?: ReadonlySet<string>;
+  readonly choices?: WorkListChoices;
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;

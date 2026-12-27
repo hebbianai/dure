@@ -38,7 +38,7 @@ import { type RowAgentNow, rowAgentNow } from "@/lib/work/rowAgentNow";
 import { moment } from "@/lib/team/client/wireReaders";
 import { messageWaitsOn, needsPersonOnWork } from "@/lib/work/workNeedsPerson";
 import { collectActiveLeadKeys, isFinishedWorkRow, quietAt, type WorkFinishFacts } from "@/lib/work/finishedAgents";
-import { leadsFirst, noChoices, organizeWorkRows, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
+import { changeRow, leadsFirst, noChoices, organizeWorkRows, rowChoices, type WorkListChoices, type WorkRowProject } from "@/lib/work/workSections";
 import { opensFromWork, type UnifiedSource } from "./allSessions";
 import type { RecentFailedStart } from "@/lib/team/teamModel";
 import type { CensusModel } from "./censusView";
@@ -92,6 +92,8 @@ export interface FailedStart extends RecentFailedStart {
 	readonly reachable: boolean;
 	/** The phone can remove it: not one on a server, which the desktop does. */
 	readonly removable: boolean;
+	/** The choice to apply only if this exact removal is confirmed. */
+	readonly hideOnRemove?: WorkListChoices["hidden"];
 }
 
 /** One row of the list. */
@@ -183,6 +185,7 @@ function workList(
 	{ first, now = Date.now() }: WorkListOptions,
 	notSent: CensusModel["notSent"],
 	held?: HeldAccounts["hubs"],
+	choices: WorkListChoices = noChoices,
 ): WorkList {
 	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
 	// Agent IDs belong to a place. A conversation elsewhere must not take
@@ -262,7 +265,10 @@ function workList(
 		const view = agent?.view;
 		const failedStart = starts.get(row.key)?.failed;
 		if (failedStart) {
-			itemOf.set(row, { key: row.key, failedStart, waits: true, pinned: false, atMs: failedStart.startFailedAtMs });
+			const start = failedStart.stage === "folder_not_trusted" && rowChoices(row, choices).canHide
+				? { ...failedStart, hideOnRemove: changeRow(noChoices, row, { operation: "hide" }).hidden }
+				: failedStart;
+			itemOf.set(row, { key: row.key, failedStart: start, waits: true, pinned: false, atMs: failedStart.startFailedAtMs });
 			continue;
 		}
 		const talk = direct && talks.get(direct.key);
@@ -295,13 +301,14 @@ function workList(
 		return name ? { id: name, name } : undefined;
 	};
 	const { finished, nextFinish } = settled.size
-		? quietWorkRows(list.rows, noChoices, states, { nowMs: now, turns: settled })
+		? quietWorkRows(list.rows, choices, states, { nowMs: now, turns: settled })
 		: { finished: [], nextFinish: undefined };
 	const quiet = new Set(finished);
 	const organized = organizeWorkRows(quiet.size ? {
 		rows: list.rows.filter((row) => !quiet.has(row)),
 		every: list.every.filter((row) => !quiet.has(row)),
-	} : list, noChoices, projectOf);
+	} : list, choices, projectOf);
+	for (const row of organized.hidden) itemOf.delete(row);
 	if (finished.length) organized.groups.push({ key: FINISHED_GROUP, section: false, ...leadsFirst(finished) });
 	let top = items(organized.urgent);
 	let groups = organized.groups.map(
@@ -527,7 +534,7 @@ export function workScopes(list: WorkList): {
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys and the folders that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures" | "notSent">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said" | "chatPending" | "chatFailures" | "notSent" | "choices">,
 	options: WorkListOptions = {},
 ): {
 	readonly rows: readonly HomeRow[];
@@ -538,7 +545,7 @@ export function projectWork(
 	const { rows } = homeRows(model);
 	return {
 		rows,
-		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs),
+		list: workList(rows, model.said ?? [], openRequests(rows, model.chatPending, model.chatFailures), options, model.notSent, model.held?.hubs, model.choices),
 		keys: keyAskCards(model.hubs),
 		folders: folderCards(model.hubs),
 	};

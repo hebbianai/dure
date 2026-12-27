@@ -33,6 +33,7 @@ pub(crate) const RECENT_AGENT_START: &str = r#"
     SELECT CASE WHEN json_valid(r.receipt_json) AND r.plan_token = e.plan_token
         AND r.planned_agent_id = e.agent_id
         AND r.state = json_extract(r.receipt_json, '$.state')
+        AND (r.state != 'failed' OR json_type(r.receipt_json, '$.terminalCode') = 'text')
         AND r.updated_at_ms = json_extract(r.receipt_json, '$.updatedAtMs')
         AND r.last_sequence = json_extract(r.receipt_json, '$.lastSequence')
         AND r.operation_id = json_extract(r.receipt_json, '$.operationId')
