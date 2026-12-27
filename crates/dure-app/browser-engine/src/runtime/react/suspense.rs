@@ -289,10 +289,10 @@ fn build_actionable_blocker(s: &Suspender) -> ActionableBlocker {
     let kind = classify_blocker(s, source_frame.as_ref());
     let suggestion = suggest_blocker_fix(kind);
     let mut actionability = kind.actionability();
-    if let Some(ref frame) = source_frame {
-        if !is_frameworkish_path(&frame.1) {
-            actionability += 8;
-        }
+    if let Some(ref frame) = source_frame
+        && !is_frameworkish_path(&frame.1)
+    {
+        actionability += 8;
     }
     if s.owner_name.is_some() || s.awaiter_name.is_some() {
         actionability += 4;
@@ -354,10 +354,10 @@ fn classify_blocker(s: &Suspender, source_frame: Option<&StackFrame>) -> Blocker
     if name.starts_with("use") {
         return BlockerKind::ClientHook;
     }
-    if let Some(frame) = source_frame {
-        if is_frameworkish_path(&frame.1) {
-            return BlockerKind::Framework;
-        }
+    if let Some(frame) = source_frame
+        && is_frameworkish_path(&frame.1)
+    {
+        return BlockerKind::Framework;
     }
     BlockerKind::Unknown
 }
@@ -477,10 +477,10 @@ fn build_root_causes(holes: &[BoundaryInsight]) -> Vec<RootCauseGroup> {
 fn collect_files_to_read(holes: &[BoundaryInsight], root_causes: &[RootCauseGroup]) -> Vec<String> {
     let mut counts: HashMap<String, i32> = HashMap::new();
     let mut add = |f: Option<&str>| {
-        if let Some(path) = f {
-            if !path.is_empty() {
-                *counts.entry(path.to_string()).or_insert(0) += 1;
-            }
+        if let Some(path) = f
+            && !path.is_empty()
+        {
+            *counts.entry(path.to_string()).or_insert(0) += 1;
         }
     };
     for hole in holes {
@@ -523,16 +523,16 @@ fn format_report(report: &AnalysisReport, only_dynamic: bool) -> String {
 
     if !report.holes.is_empty() {
         lines.push("## Summary".to_string());
-        if let Some(top) = report.holes.first() {
-            if let Some(blocker) = &top.primary_blocker {
-                lines.push(format!(
-                    "- Top actionable hole: {} - {} ({})",
-                    top.name.clone().unwrap_or_else(|| "(unnamed)".into()),
-                    blocker.name,
-                    blocker.kind.label()
-                ));
-                lines.push(format!("- Suggested next step: {}", top.recommendation));
-            }
+        if let Some(top) = report.holes.first()
+            && let Some(blocker) = &top.primary_blocker
+        {
+            lines.push(format!(
+                "- Top actionable hole: {} - {} ({})",
+                top.name.clone().unwrap_or_else(|| "(unnamed)".into()),
+                blocker.name,
+                blocker.kind.label()
+            ));
+            lines.push(format!("- Suggested next step: {}", top.recommendation));
         }
         if let Some(root) = report.root_causes.first() {
             lines.push(format!(

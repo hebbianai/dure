@@ -48,11 +48,11 @@ pub(super) fn observe_frame(
     if let Some(url) = frame["url"]
         .as_str()
         .and_then(|url| reqwest::Url::parse(url).ok())
+        && matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
     {
-        if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() {
-            host.storage_origin_observed(page, url.origin().ascii_serialization())
-                .map_err(|_| "browser_frame_invalid")?;
-        }
+        host.storage_origin_observed(page, url.origin().ascii_serialization())
+            .map_err(|_| "browser_frame_invalid")?;
     }
     Ok(())
 }

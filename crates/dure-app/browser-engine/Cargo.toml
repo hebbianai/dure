@@ -2,7 +2,8 @@
 name = "dure-browser-engine"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# File::try_lock and File::unlock for native claims.
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "The pinned native browser engine's processes, connection and operations for the Dure backend"

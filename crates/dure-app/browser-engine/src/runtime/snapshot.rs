@@ -89,10 +89,8 @@ pub(super) async fn observe(
         }
         if let Some(cursor) = cursor {
             line.push_str(&format!(" {} [{}]", cursor.kind, cursor.hints.join(", ")));
-            if promoted {
-                if let Some(checked) = &cursor.checked {
-                    line.push_str(&format!(" [checked={checked}]"));
-                }
+            if promoted && let Some(checked) = &cursor.checked {
+                line.push_str(&format!(" [checked={checked}]"));
             }
         }
         if let Some(value) = node.get("value").and_then(|value| value.get("value")) {

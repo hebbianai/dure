@@ -5,7 +5,6 @@ use hmux_client::ProcessDescriptor;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
 use std::ops::Deref;
-use std::os::fd::AsRawFd;
 
 pub(super) const LAUNCH: &str = "native-launch.json";
 pub(super) const RESTART: &str = "native-recovery.json";
@@ -47,17 +46,14 @@ pub(super) fn unconfirmed(reason: impl std::fmt::Debug) -> BrowserEngineError {
 pub(super) fn lock(file: &File, busy: &'static str) -> Result<(), BrowserEngineError> {
     // An OS lock complements the durable name. It fences live owners and
     // concurrent recovery; losing it alone never proves writer retirement.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        Ok(())
-    } else {
-        Err(BrowserEngineError::before(busy))
-    }
+    file.try_lock()
+        .map_err(|_| BrowserEngineError::before(busy))
 }
 
-/// A file whose exclusive `flock` ends when this guard drops.
+/// A file whose exclusive lock ends when this guard drops.
 ///
-/// The lock belongs to the open file description, which a child spawned by any
-/// backend thread shares until it execs. Closing this handle alone would leave
+/// On Unix the lock belongs to the open file description. A child spawned by
+/// any backend thread shares it until exec. Closing this handle alone would leave
 /// the lock with that child, and the next caller would see a busy state nobody
 /// holds, so dropping the guard releases it explicitly. A backend crash skips
 /// this and the kernel still releases the lock when the descriptor closes.
@@ -86,34 +82,34 @@ impl Deref for LockedFile {
 
 impl Drop for LockedFile {
     fn drop(&mut self) {
-        // SAFETY: this guard owns the open descriptor.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        let _ = self.0.unlock();
     }
 }
 
-pub(super) fn same_file(file: &File, path: &Path) -> Result<(), BrowserEngineError> {
-    let owned = file.metadata().map_err(unconfirmed)?;
-    let current = fs::symlink_metadata(path).map_err(unconfirmed)?;
-    if !owned.is_file()
-        || owned.uid() != unsafe { libc::geteuid() }
-        || owned.mode() & 0o077 != 0
-        || owned.nlink() != 1
-        || !current.is_file()
-        || owned.dev() != current.dev()
-        || owned.ino() != current.ino()
+/// Recheck the name without following a replacement link.
+pub(super) fn named_file(file: &File, path: &Path) -> std::io::Result<Entry> {
+    let owned = Entry::of(file)?;
+    let current = Entry::at(path)?;
+    if !owned.metadata().is_file()
+        || !current.metadata().is_file()
+        || current.is_link()
+        || owned.id() != current.id()
     {
+        return Err(std::io::Error::other("profile claim changed"));
+    }
+    Ok(owned)
+}
+
+pub(super) fn same_file(file: &File, path: &Path) -> Result<(), BrowserEngineError> {
+    let owned = named_file(file, path).map_err(unconfirmed)?;
+    if !owned.owner_only() || owned.links() != 1 {
         return Err(unconfirmed("claim identity changed"));
     }
     Ok(())
 }
 
 pub(super) fn open(path: &Path) -> Result<Option<File>, BrowserEngineError> {
-    match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-    {
+    match open_without_following(path, OpenOptions::new().read(true).write(true)) {
         Ok(file) => {
             same_file(&file, path)?;
             Ok(Some(file))
@@ -142,15 +138,13 @@ pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Browse
 
 pub(super) fn publish(path: &Path, value: &impl Serialize) -> Result<(), BrowserEngineError> {
     let parent = path.parent().expect("private profile directory");
-    let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(unconfirmed)?;
+    let mut staged = stage_file(parent).map_err(unconfirmed)?;
     staged
         .write_all(&serde_json::to_vec(value).map_err(unconfirmed)?)
         .map_err(unconfirmed)?;
     staged.as_file().sync_all().map_err(unconfirmed)?;
     staged.persist(path).map_err(unconfirmed)?;
-    File::open(parent)
-        .and_then(|root| root.sync_all())
-        .map_err(unconfirmed)
+    sync_directory(parent).map_err(unconfirmed)
 }
 
 pub(super) fn clear_records(root: &Path) -> Result<(), BrowserEngineError> {
@@ -175,5 +169,5 @@ pub(super) fn writers_retired(
     let process = launch
         .process
         .ok_or_else(|| unconfirmed("launch publication incomplete"))?;
-    hmux_client::local_process_session_is_stably_empty(&process).map_err(unconfirmed)
+    session::writers_retired(&process)
 }

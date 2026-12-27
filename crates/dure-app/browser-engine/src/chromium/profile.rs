@@ -2,13 +2,20 @@
 //! A claim is never PID/liveness evidence and never authorizes adopting a browser.
 use super::*;
 use dure_app::BrowserProfileIdV1;
+use dure_private_files::{Entry, open_without_following};
+use hmux_host::local_discovery::private_storage::sync_directory;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
 mod evidence;
 mod recovery;
 mod retirement;
+#[cfg(unix)]
+#[path = "profile/session/unix.rs"]
+pub(super) mod session;
+#[cfg(windows)]
+#[path = "profile/session/windows.rs"]
+pub(super) mod session;
 #[cfg(test)]
 pub use recovery::RecoveryState;
 pub use recovery::{recover_storage, recovery_status};
@@ -16,6 +23,10 @@ pub use retirement::retire_storage;
 
 fn storage_unavailable(_: impl std::fmt::Debug) -> BrowserEngineError {
     BrowserEngineError::before("browser_profile_storage_unavailable")
+}
+
+fn stage_file(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new().make_in(parent, crate::storage::create_read_write)
 }
 
 fn storage_root(directory: &Path, id: &BrowserProfileIdV1) -> Result<PathBuf, BrowserEngineError> {
@@ -45,14 +56,14 @@ impl ProfileClaim {
         id: &BrowserProfileIdV1,
         instance: &BrowserInstanceId,
     ) -> Result<Self, BrowserEngineError> {
-        let boot = hmux_client::local_boot_identity().map_err(evidence::unconfirmed)?;
+        let boot = session::boot_identity()?;
         let owner = hmux_client::exact_local_process_generation(std::process::id())
             .map_err(evidence::unconfirmed)?;
         let root = storage_root(directory, id)?;
         let path = root.join("native-claim.json");
         // Publish the complete immutable record atomically. A backend crash
         // cannot leave an empty claim that no future recovery can interpret.
-        let mut staged = tempfile::NamedTempFile::new_in(&root).map_err(storage_unavailable)?;
+        let mut staged = stage_file(&root).map_err(storage_unavailable)?;
         staged.write_all(json!({"schemaVersion":2,"profileId":id,"instanceId":instance,"owner":owner,"boot":boot}).to_string().as_bytes()).map_err(storage_unavailable)?;
         staged.as_file().sync_all().map_err(storage_unavailable)?;
         evidence::lock(staged.as_file(), evidence::RECOVERY_BUSY)?;
@@ -74,9 +85,7 @@ impl ProfileClaim {
             started: false,
             released: false,
         };
-        File::open(&root)
-            .and_then(|file| file.sync_all())
-            .map_err(storage_unavailable)?;
+        sync_directory(&root).map_err(storage_unavailable)?;
         evidence::clear_records(&root)?;
         let profile = dure_private_files::ensure_owner_subdirectory(&root, "profile")
             .map_err(storage_unavailable)?;
@@ -87,8 +96,7 @@ impl ProfileClaim {
         let preferences = default.join("Preferences");
         // Existing Chromium preferences are its own persisted state. Initialize
         // only once; never replace cookies, settings or the whole Preferences file.
-        let mut staged = tempfile::NamedTempFile::new_in(&default)
-            .map_err(|_| BrowserEngineError::before("browser_profile_storage_unavailable"))?;
+        let mut staged = stage_file(&default).map_err(storage_unavailable)?;
         staged
             .write_all(
                 json!({"download":{"default_directory":downloads,"prompt_for_download":false}})
@@ -128,12 +136,7 @@ impl ProfileClaim {
     }
 
     pub(super) fn record_writer(&self, child: &Child) -> Result<(), BrowserEngineError> {
-        let process = hmux_client::exact_local_process_generation(child.id())
-            .map_err(evidence::unconfirmed)?;
-        // SAFETY: the spawned child must own the session installed by pre_exec.
-        if unsafe { libc::getsid(child.id() as libc::pid_t) } != child.id() as libc::pid_t {
-            return Err(evidence::unconfirmed("browser session ownership changed"));
-        }
+        let process = session::writer(child)?;
         evidence::publish(
             &self.path.with_file_name(evidence::LAUNCH),
             &evidence::Launch {
@@ -163,20 +166,15 @@ impl ProfileClaim {
         if self.released {
             return Ok(());
         }
-        evidence::same_file(&self.file, &self.path)
-            .map_err(|_| BrowserEngineError::after("browser_profile_retirement_unconfirmed"))?;
-        evidence::clear_records(self.path.parent().expect("claim parent"))?;
-        let result = (|| {
-            let owned = self.file.metadata()?;
-            let current = fs::symlink_metadata(&self.path)?;
-            if owned.dev() != current.dev() || owned.ino() != current.ino() || !current.is_file() {
-                return Err(std::io::Error::other("profile claim changed"));
-            }
-            fs::remove_file(&self.path)?;
-            File::open(self.path.parent().expect("profile claim parent"))?.sync_all()?;
-            Ok::<_, std::io::Error>(())
-        })();
-        result.map_err(|_| BrowserEngineError::after("browser_profile_retirement_unconfirmed"))?;
+        fn failed(_: impl std::fmt::Debug) -> BrowserEngineError {
+            BrowserEngineError::after("browser_profile_retirement_unconfirmed")
+        }
+        let root = self.path.parent().expect("claim parent");
+        evidence::same_file(&self.file, &self.path).map_err(failed)?;
+        evidence::clear_records(root)?;
+        evidence::named_file(&self.file, &self.path).map_err(failed)?;
+        fs::remove_file(&self.path).map_err(failed)?;
+        sync_directory(root).map_err(failed)?;
         self.released = true;
         Ok(())
     }

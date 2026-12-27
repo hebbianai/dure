@@ -132,11 +132,11 @@ impl BrowserRuntime {
         let (execution, permit) = {
             let mut host = self.host.lock().await;
             let permit = host.begin_action(caller, authority, action.references())?;
-            if let Some(label) = action.new_page_label() {
-                if let Err(error) = host.reserve_creation_label(&permit, label.clone()) {
-                    host.finish_action(permit, BrowserActionOutcome::RejectedBeforeDispatch)?;
-                    return Err(error.into());
-                }
+            if let Some(label) = action.new_page_label()
+                && let Err(error) = host.reserve_creation_label(&permit, label.clone())
+            {
+                host.finish_action(permit, BrowserActionOutcome::RejectedBeforeDispatch)?;
+                return Err(error.into());
             }
             let instance = host.instance_for_page(&authority.page.page_id)?.clone();
             let execution = match self.execution_for_instance(&instance) {

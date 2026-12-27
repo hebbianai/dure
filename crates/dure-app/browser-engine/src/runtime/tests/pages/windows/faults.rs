@@ -77,10 +77,12 @@ async fn lost_creation(method: &'static str, cancel: bool) {
                 if exited && peer_phase == BrowserResourcePhase::Closed {
                     break Ok::<_,BrowserRuntimeError>((phase,peer_phase,true,json!([])));
                 }
-                if !exited && phase == BrowserResourcePhase::OutcomeUnknown && peer_phase == BrowserResourcePhase::Ready {
-                    if let Ok(contexts) = contexts(&peer).await {
-                        if contexts == json!([]) { break Ok((phase,peer_phase,false,contexts)); }
-                    }
+                if !exited && phase == BrowserResourcePhase::OutcomeUnknown
+                    && peer_phase == BrowserResourcePhase::Ready
+                    && let Ok(contexts) = contexts(&peer).await
+                    && contexts == json!([])
+                {
+                    break Ok((phase,peer_phase,false,contexts));
                 }
                 tokio::task::yield_now().await;
             }

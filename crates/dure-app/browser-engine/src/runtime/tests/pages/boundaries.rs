@@ -257,12 +257,10 @@ async fn reject_native_creation(
             }
             message = chrome.next() => {
                 let Some(Ok(message)) = message else { break; };
-                if effect.is_some() {
-                    if let Ok(text) = message.to_text() {
-                        let response: Value = serde_json::from_str(text).unwrap();
-                        if intercepted.as_ref().is_some_and(|id| response["id"] == *id) {
-                            let _ = effect.take().unwrap().send(response);
-                        }
+                if effect.is_some() && let Ok(text) = message.to_text() {
+                    let response: Value = serde_json::from_str(text).unwrap();
+                    if intercepted.as_ref().is_some_and(|id| response["id"] == *id) {
+                        let _ = effect.take().unwrap().send(response);
                     }
                 }
                 if client.send(message).await.is_err() { break; }

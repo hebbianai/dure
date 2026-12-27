@@ -304,16 +304,14 @@ pub(super) async fn lose_reply(
             }
             message = chrome.next() => {
                 let Some(Ok(message)) = message else { break; };
-                if effect.is_some() {
-                    if let Ok(text) = message.to_text() {
-                        let response: Value = serde_json::from_str(text).unwrap();
-                        if intercepted.as_ref().is_some_and(|id| response["id"]==*id) {
-                            assert!(response.get("result").is_some(), "{response}");
-                            let _ = effect.take().unwrap().send(response);
-                            // Lose only this real reply. Keep target events and all
-                            // later traffic on the same retained source connection.
-                            continue;
-                        }
+                if effect.is_some() && let Ok(text) = message.to_text() {
+                    let response: Value = serde_json::from_str(text).unwrap();
+                    if intercepted.as_ref().is_some_and(|id| response["id"]==*id) {
+                        assert!(response.get("result").is_some(), "{response}");
+                        let _ = effect.take().unwrap().send(response);
+                        // Lose only this real reply. Keep target events and all
+                        // later traffic on the same retained source connection.
+                        continue;
                     }
                 }
                 if client.send(message).await.is_err() { break; }

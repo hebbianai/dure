@@ -121,11 +121,10 @@ impl BrowserRuntime {
             if let BrowserProfileAction::Create {
                 label: Some(label), ..
             } = &action
+                && let Err(error) = host.reserve_creation_label(&permit, label.clone())
             {
-                if let Err(error) = host.reserve_creation_label(&permit, label.clone()) {
-                    host.finish_action(permit, BrowserActionOutcome::RejectedBeforeDispatch)?;
-                    return Err(error.into());
-                }
+                host.finish_action(permit, BrowserActionOutcome::RejectedBeforeDispatch)?;
+                return Err(error.into());
             }
             let instance = host.instance_for_page(&authority.page.page_id)?.clone();
             let execution = match self.execution_for_instance(&instance) {

@@ -141,27 +141,22 @@ pub(super) async fn run(
         result.data_loss = complete["dataLossOccurred"]
             .as_bool()
             .ok_or("browser_trace_completion_invalid")?;
-        if let Some(stream) = handle.as_deref() {
-            if result.error.is_none()
-                && *requested.borrow() != Finish::Retire
-                && requested.has_changed().is_ok()
-            {
-                let bytes = super::super::stream::read(&mut cdp, &session, stream)
-                    .await
-                    .map_err(|error| match error {
-                        super::super::stream::StreamError::Transport(code) => code,
-                        super::super::stream::StreamError::Invalid => {
-                            "browser_trace_stream_invalid"
-                        }
-                        super::super::stream::StreamError::Limit => "browser_trace_byte_limit",
-                        super::super::stream::StreamError::Stalled => {
-                            "browser_trace_stream_stalled"
-                        }
-                    })?;
-                let value: Value = serde_json::from_slice(&bytes)
-                    .map_err(|_| "browser_trace_stream_json_invalid")?;
-                document.append(&value["traceEvents"])?;
-            }
+        if let Some(stream) = handle.as_deref()
+            && result.error.is_none()
+            && *requested.borrow() != Finish::Retire
+            && requested.has_changed().is_ok()
+        {
+            let bytes = super::super::stream::read(&mut cdp, &session, stream)
+                .await
+                .map_err(|error| match error {
+                    super::super::stream::StreamError::Transport(code) => code,
+                    super::super::stream::StreamError::Invalid => "browser_trace_stream_invalid",
+                    super::super::stream::StreamError::Limit => "browser_trace_byte_limit",
+                    super::super::stream::StreamError::Stalled => "browser_trace_stream_stalled",
+                })?;
+            let value: Value =
+                serde_json::from_slice(&bytes).map_err(|_| "browser_trace_stream_json_invalid")?;
+            document.append(&value["traceEvents"])?;
         }
         Ok::<_, &'static str>(())
     })

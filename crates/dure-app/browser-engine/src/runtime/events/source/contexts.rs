@@ -67,15 +67,14 @@ impl Source {
         context: &PageCreationContext,
     ) -> Result<(), &'static str> {
         let monitor = self.resource(resource)?;
-        if let PageCreationContext::Existing(context) = context {
-            if !Arc::ptr_eq(&context.resource, resource)
+        if let PageCreationContext::Existing(context) = context
+            && (!Arc::ptr_eq(&context.resource, resource)
                 || context
                     .id
                     .as_ref()
-                    .is_some_and(|id| !monitor.private_contexts.contains(id))
-            {
-                return Err("browser_storage_context_not_owned");
-            }
+                    .is_some_and(|id| !monitor.private_contexts.contains(id)))
+        {
+            return Err("browser_storage_context_not_owned");
         }
         Ok(())
     }
@@ -194,10 +193,10 @@ impl Source {
             .as_array()
             .ok_or("browser_storage_context_invalid")?
         {
-            if info["type"] == "page" {
-                if let Some(id) = info.get("browserContextId") {
-                    live.insert(context_id(id)?.to_owned());
-                }
+            if info["type"] == "page"
+                && let Some(id) = info.get("browserContextId")
+            {
+                live.insert(context_id(id)?.to_owned());
             }
         }
         let retired: Vec<_> = self
