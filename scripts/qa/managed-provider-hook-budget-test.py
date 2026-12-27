@@ -96,7 +96,7 @@ sys.stdout.buffer.write(len(reply).to_bytes(4, 'big') + reply)
     QUESTION = {
         "hook_event_name": "PermissionRequest", "session_id": "conversation-question",
         "tool_name": "AskUserQuestion", "tool_input": {"questions": [{
-            "question": "어느 것?", "options": [{"label": "하나"}, {"label": "둘"}],
+            "question": "Où déployer ?", "options": [{"label": "Zürich"}, {"label": "東京"}],
         }]},
     }
 
