@@ -12,6 +12,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { providerDefaultRemoteLoginCmd } from "@/lib/agents/providers";
 import type { BackendSignInActions } from "@/components/agents/useBackendSignIn";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
@@ -73,6 +74,7 @@ const mocks = vi.hoisted(() => ({
 	followApprovedPlan: vi.fn(),
 	resumeRuntimeRepair: vi.fn(async () => {}),
 	openCommand: vi.fn(),
+	noteProviderSignedIn: vi.fn(),
 	openProviderSignIn: vi.fn(() => true),
 	openTerminal: vi.fn(async () => {}),
 	runSignIn: vi.fn(),
@@ -230,6 +232,7 @@ vi.mock(import("@/lib/agents/backendSignIn"), async (importOriginal) => ({
 }));
 vi.mock("@/lib/agents/providerSignIn", () => ({
 	openProviderSignIn: mocks.openProviderSignIn,
+	noteProviderSignedIn: mocks.noteProviderSignedIn,
 }));
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
 	AgentCredentialSwitcher: (props: Record<string, unknown>) => {
@@ -840,6 +843,14 @@ describe("StructuredAgentPanel mount", () => {
 			await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
 				code: "client_chat_pane_action_unavailable",
 			});
+
+			// Only a sign-in that worked is noted for its login.
+			await act(async () => void (await run({ kind: "sign_in" })));
+			const { onExit } = mocks.openCommand.mock.lastCall![1];
+			onExit({ exitCode: 1 });
+			expect(mocks.noteProviderSignedIn).not.toHaveBeenCalled();
+			onExit({ exitCode: 0 });
+			expect(mocks.noteProviderSignedIn).toHaveBeenCalledOnce();
 		} finally {
 			act(() => useStore.setState({ agentRuntimeRepair: {} }));
 		}
@@ -2272,6 +2283,28 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			/>,
 		);
 		await waitFor(() => expect(mocks.chatProps?.recovery).toMatchObject({ limit: { model: "Sol" } }));
+	});
+
+	it("says the backend's reset of the failure on screen, here and in its large window (#4740)", async () => {
+		const id = "agent-backend-reset";
+		const resetsAtMs = Date.now() + 90 * 3_600_000;
+		const listed = (attentionId: string) =>
+			act(() =>
+				useAgentAttention.setState({
+					chatLimits: { [id]: { agentId: id, terminalEpoch: "interaction-1:timeline-1", attentionId, resetsAtMs } },
+				}),
+			);
+		const limit = () => (mocks.chatProps?.recovery as { limit?: { resetsAtMs?: number } } | undefined)?.limit;
+		renderPinned(switchCredentialMock(), id);
+		await act(async () => {});
+		listed("an-older-failure");
+		expect(limit()?.resetsAtMs).toBeUndefined();
+		listed(failedTurnPage.latestFailure.itemId);
+		expect(limit()).toMatchObject({ resetsAtMs });
+		expect(mocks.published?.surface.presentation.recovery?.limit).toMatchObject({ resetsAtMs });
+		// It stays while the backend can't be asked.
+		act(() => useAgentAttention.setState({ chatLimits: {} }));
+		expect(limit()).toMatchObject({ resetsAtMs });
 	});
 
     it.each(["prepared", "accepted", "uncertain"] as const)("reads a shared %s delivery as answered, offering nothing more", async (outcome) => {

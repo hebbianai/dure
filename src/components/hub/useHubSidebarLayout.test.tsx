@@ -8,6 +8,7 @@ import type { ProviderConversationRecord } from "@/lib/agents/providerConversati
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { offerModel } from "@/lib/hub/modelOffers";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -826,9 +827,10 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		const sent = () => lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs;
 		const facts = { waits: {}, signedOutSwitches: {}, unknown: {} };
 		const resetsAtMs = 1_700_000_900_000;
+		const limit = { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs };
 		act(() => {
 			useAgentAttention.setState({ displayStates: { [agent.id]: "error" } });
-			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: resetsAtMs } });
+			useAgentAttention.getState().setRecoveryFacts({ ...facts, chatLimits: { [agent.id]: limit } });
 		});
 		expect(sent()).toBe(resetsAtMs);
 		expect(useAgentAttention.getState().recoveryLimits).toEqual({});
@@ -837,7 +839,32 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(sent()).toBeUndefined();
 		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "error" } }));
 		expect(sent()).toBe(resetsAtMs);
+		// Resting or active limit-reached states still carry the Chat reset time and atLimit (#4724).
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "limit" } }));
+		expect(sent()).toBe(resetsAtMs);
+		expect(lastSent(send).placements["hmux-1"].presentation?.atLimit).toBe(true);
 		act(() => useAgentAttention.getState().setRecoveryFacts(facts));
+		expect(sent()).toBeUndefined();
+	});
+
+	it.each(["error", "limit"] as const)("sends the model a stopped agent can go on with, only while its state says so: %s (#4621)", (stopped) => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => lastSent(send).placements["hmux-1"].presentation?.goOnWithModel;
+		const offer = { group: "Claude and GPT models", stop: "turn-4", model: "gemini-4-neon", name: "Gemini 4 Neon" };
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: stopped } }));
+		expect(sent()).toBeUndefined();
+		let withdraw = () => {};
+		act(() => { withdraw = offerModel(agent.id, { offer, run: () => {} }); });
+		expect(sent()).toEqual(offer);
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: "working" } }));
+		expect(sent()).toBeUndefined();
+		act(() => useAgentAttention.setState({ displayStates: { [agent.id]: stopped } }));
+		expect(sent()).toEqual(offer);
+		// The card says when that limit resets, for a Chat agent too.
+		act(() => useAgentAttention.setState({ chatLimits: { [agent.id]: { agentId: agent.id, terminalEpoch: "interaction-1:timeline-1", attentionId: "failed-1", resetsAtMs: 1_700_000_900_000 } } }));
+		expect(lastSent(send).placements["hmux-1"].presentation?.limitResetsAtMs).toBe(1_700_000_900_000);
+		act(() => withdraw());
 		expect(sent()).toBeUndefined();
 	});
 

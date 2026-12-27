@@ -329,6 +329,23 @@ async fn a_kept_message_wakes_a_resting_agent_and_is_given_to_it() {
 #[tokio::test]
 async fn a_kept_message_wakes_an_antigravity_agent_and_no_cursor_agent() {
     let rested_agy = rested("antigravity").await;
+    let refused = rested_agy
+        .keep("kept-1", "the child's result")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "agent_inbox_unavailable");
+    rested_agy.assert_sleeps_on().await;
+
+    // The sender keeps the same message until the recipient can wake.
+    let account = rested_agy._roots.0.path().join("accounts/antigravity-move");
+    let [_, login] = dure_app::ANTIGRAVITY_ACCOUNT_INVOCATION_V1.login_directories(&account);
+    let cache = login.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("onboarding.json"),
+        r#"{"onboardingComplete":true}"#,
+    )
+    .unwrap();
     rested_agy
         .keep("kept-1", "the child's result")
         .await
@@ -478,6 +495,7 @@ async fn a_resting_agent_reads_as_resting_since_it_stopped_until_it_wakes() {
     let rest = dure_phone_hub::watched_rows::Rest {
         since_ms: 21,
         after_failure: false,
+        at_limit: false,
     };
     assert_eq!(rows().await, [(session, rest)].into());
     // With no screen, the hub finds whose Session it is.

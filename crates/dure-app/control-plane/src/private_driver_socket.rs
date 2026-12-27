@@ -4,7 +4,8 @@ use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
-use tokio::net::{UnixListener, UnixStream};
+
+use dure_backend_client::local_stream::{LocalListener, LocalStream};
 
 /// Target `SO_SNDBUF` for driver Unix streams carrying large WebSocket frames.
 /// On macOS the default Unix stream send buffer is 8 KiB, which causes
@@ -29,11 +30,52 @@ pub(crate) fn validate_socket_target(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(crate) fn bind_endpoint(path: &Path) -> Result<UnixListener, &'static str> {
-    let listener = UnixListener::bind(path).map_err(|_| "endpoint_bind_failed")?;
+pub(crate) fn bind_endpoint(path: &Path) -> Result<LocalListener, &'static str> {
+    let listener = LocalListener::bind(path).map_err(|_| "endpoint_bind_failed")?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .map_err(|_| "endpoint_permissions_failed")?;
     Ok(listener)
+}
+
+/// Whether a socket stands at `path`.
+pub(crate) fn is_listening(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_socket())
+}
+
+/// Whether the program this process started serves `path` for this account
+/// alone, or nothing while nobody serves it yet.
+pub(crate) fn served_by(path: &Path, _program: u32) -> Option<bool> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    Some(
+        metadata.file_type().is_socket()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.permissions().mode() & 0o077 == 0,
+    )
+}
+
+/// Why nobody can be waited for at an address.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Unfit {
+    /// Something else stands there.
+    Taken,
+    Unusable,
+}
+
+/// Whether a provider's own server listens at `path` yet. Its socket is this
+/// account's alone from then on.
+pub(crate) fn own_listener(path: &Path) -> Result<bool, Unfit> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() } =>
+        {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .map_err(|_| Unfit::Unusable)?;
+            Ok(true)
+        }
+        Ok(_) => Err(Unfit::Taken),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Unfit::Unusable),
+    }
 }
 
 pub(crate) fn cleanup_socket(path: &Path) {
@@ -48,7 +90,7 @@ pub(crate) fn cleanup_socket(path: &Path) {
 /// stepping down by halves if the host caps socket buffers lower, and never
 /// shrinking a buffer that is already at least as large. Best-effort: an OS
 /// refusal never fails the connection.
-pub(crate) fn enlarge_send_buffer(stream: &UnixStream) {
+pub(crate) fn enlarge_send_buffer(stream: &LocalStream) {
     let fd = stream.as_raw_fd();
     if current_send_buffer(fd).is_some_and(|current| current >= LARGE_MESSAGE_SEND_BUFFER_BYTES) {
         return;
@@ -94,7 +136,7 @@ mod tests {
 
     #[tokio::test]
     async fn enlarge_send_buffer_raises_unix_stream_sndbuf() {
-        let (left, _right) = UnixStream::pair().unwrap();
+        let (left, _right) = LocalStream::pair().unwrap();
         enlarge_send_buffer(&left);
         let after = current_send_buffer(left.as_raw_fd()).unwrap();
         assert!(

@@ -5,12 +5,13 @@ use super::child_limit_stop_tests::limited_turn;
 use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
-    ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1, SINCE_CAPABILITY,
-    WAIT_CAPABILITY,
+    ActivityEvent, ActivityFeed, ActivityLifecycle, AgentActivityV1, FAILURE_CAPABILITY,
+    SINCE_CAPABILITY, TurnFailure, WAIT_CAPABILITY,
 };
 use dure_app::{
     AgentPendingRequestKindV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
+    AgentTimelineMessageRoleV1, AgentTimelineMutationV1, AgentTurnFailureCauseV1,
+    AgentTurnFailureReasonV1,
 };
 use tokio::sync::broadcast;
 use tokio::time::Duration;
@@ -84,6 +85,7 @@ fn reading(
         attention_id: attention_id.map(str::to_owned),
         attention_since_ms: attention_id.filter(|_| attention != "error").map(|_| 10),
         compacting_since_ms: None,
+        turn_failure: None,
         timeline_epoch: binding.timeline_epoch.clone(),
         turn_completed_sequence: turn_completed_sequence.into(),
         background_work: None,
@@ -91,6 +93,7 @@ fn reading(
         reason_check: None,
         wait_kind: None,
         cloud_turn_unconfirmed: false,
+        at_limit: false,
     }
 }
 
@@ -266,7 +269,8 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
     assert_quiet(&mut feed, state).await;
 
     // A failed turn is an error named by its failure; the sequence stays at
-    // the last finished turn. It is dated by that failure (#4550).
+    // the last finished turn. It is dated by that failure, and says why it
+    // failed (#4550).
     let failed_at = u64::try_from(conversation.at_ms()).unwrap();
     conversation
         .commit(
@@ -282,6 +286,10 @@ async fn a_chat_agent_reports_each_state_once_without_a_pane_and_exits_only_when
         next_change(&mut feed, state).await,
         AgentActivityV1 {
             attention_since_ms: Some(failed_at),
+            turn_failure: Some(TurnFailure {
+                reason: AgentTurnFailureReasonV1::ProviderError,
+                cause: None,
+            }),
             ..reading(
                 binding,
                 ActivityLifecycle::Running,
@@ -1358,6 +1366,57 @@ async fn a_subscriber_that_asks_for_the_since_form_hears_when_a_turn_failed() {
         let (client, served, opened) = subscribe_activity(&state, agent, Some(form)).await;
         assert_eq!(opened["attention"], "error", "{opened}");
         assert_eq!(opened["attentionSinceUnixMs"], since, "{opened}");
+        drop(client);
+        served.await.unwrap().unwrap();
+    }
+}
+
+/// Why a turn failed goes only to a subscriber that asks for the failure form
+/// (#4550): the reason, and the class and status the provider gave, which
+/// stand in rows of their own before the failure. Its words stay here.
+#[tokio::test]
+async fn a_subscriber_that_asks_for_the_failure_form_hears_why_a_turn_failed() {
+    let chat = chat_agent().await;
+    let mut conversation = ChatConversation {
+        binding: chat.binding.clone(),
+        sequence: 0,
+    };
+    let cause = AgentTurnFailureCauseV1 {
+        error: Some("overloaded".into()),
+        status: Some(529),
+        required_runtime_version: None,
+    };
+    let words = AgentTimelineItemBodyV1::Error {
+        code: dure_app::AGENT_PROVIDER_ERROR_CODE_V1.into(),
+        message: "API Error: 529 at /private/path".into(),
+    };
+    conversation
+        .commit(
+            &chat.state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+                conversation.row("cause-1", cause.into_body("provider.claude")),
+                conversation.row("words-1", words),
+                conversation.lifecycle("failed-1", AgentTimelineLifecycleStateV1::TurnFailed),
+            ],
+        )
+        .await;
+    // Rows that follow without a new turn leave the reason as it was.
+    let restarted = [
+        ("exited-1", AgentTimelineLifecycleStateV1::SessionExited),
+        ("ready-1", AgentTimelineLifecycleStateV1::SessionReady),
+    ];
+    let restarted = restarted.map(|(id, state)| conversation.lifecycle(id, state));
+    conversation.commit(&chat.state, restarted.into()).await;
+    let state = Arc::new(chat.state);
+    let agent = &chat.binding.agent_id;
+    let why = json!({ "reason": "provider_error", "error": "overloaded", "status": 529 });
+    for (form, failure) in [(FAILURE_CAPABILITY, why), (SINCE_CAPABILITY, Value::Null)] {
+        let (client, served, opened) = subscribe_activity(&state, agent, Some(form)).await;
+        assert_eq!(opened["attention"], "error", "{opened}");
+        assert_eq!(opened["turnFailure"], failure, "{opened}");
+        assert!(!opened.to_string().contains("private"), "{opened}");
         drop(client);
         served.await.unwrap().unwrap();
     }

@@ -109,6 +109,13 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         execution_profile: &'a AgentExecutionProfileV1,
     ) -> ProviderStatePreparationFuture<'a>;
 
+    fn first_setup_open<'a>(
+        &'a self,
+        _request: &'a dure_app::AgentSpawnPreviewRequestV1,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(async { false })
+    }
+
     /// Whether the provider already trusts `workspace` in the profile that
     /// `execution_profile` selects. `Ok(false)` predicts its folder-trust
     /// prompt; an error means the decision could not be read and claims
@@ -170,6 +177,13 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
                 .map(|prepared| prepared.environment())
                 .map_err(|failure| spawn_preparation_error(&failure))
         })
+    }
+
+    fn first_setup_open<'a>(
+        &'a self,
+        request: &'a dure_app::AgentSpawnPreviewRequestV1,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        Box::pin(self.first_setup_open(&request.provider_id, &request.execution_profile))
     }
 
     fn workspace_trusted<'a>(
@@ -993,7 +1007,7 @@ async fn execute_prepared_stage(
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
-            let mut hook_review = false;
+            let mut delivery_only = false;
             let mut startup_gate = match folder_trust_before_launch(
                 store,
                 &receipt,
@@ -1063,34 +1077,32 @@ async fn execute_prepared_stage(
                         execution,
                         dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch),
                     );
-                    // A brief the Host types is the delivery's to watch, and
-                    // nobody reports its gate: to the Host a report that
-                    // input is required is the provider's own stop at
-                    // sign-in, which would refuse the brief it holds. Claude
-                    // Code 2.1.346 and later report their folder-trust dialog
-                    // themselves, and the Host raises its own wait for a
-                    // question the launch named.
-                    if launch_prompt_carried {
+                    // Only report gates for a prompt carried by the command.
+                    // A synthetic input request can cause the Host to reject
+                    // a brief it holds for delivery. Antigravity reports and
+                    // clears its own setup question, even without a task.
+                    if provider_state_preparer
+                        .first_setup_open(&receipt.plan.request)
+                        .await
+                    {
+                        startup_gate = None;
+                        delivery_only = true;
+                    } else if launch_prompt_carried {
                         if let Some(gate) = &startup_gate {
-                            // The Host owns what the agent is doing. Without
-                            // this report it shows a merely waiting agent
-                            // while the provider sits on a question only a
-                            // person can answer. A Host that cannot take the
-                            // report leaves the spawn receipt as the only
-                            // evidence.
-                            let _ = launcher
-                                .report_startup_gate(session.clone(), gate.kind)
-                                .await;
+                            // If the Host misses this question, the receipt
+                            // still records it.
+                            let report = launcher.report_startup_gate(session.clone(), gate.kind);
+                            let _ = report.await;
                         } else {
                             match stop_ahead_of_prompt(*launcher, &receipt, &session, true).await {
                                 Some(FirstPromptStop::Gate(gate)) => startup_gate = Some(gate),
-                                Some(FirstPromptStop::HookReview) => hook_review = true,
+                                Some(FirstPromptStop::HookReview) => delivery_only = true,
                                 None => {}
                             }
                         }
                     }
                     let initial_prompt_accepted =
-                        launch_prompt_carried && startup_gate.is_none() && !hook_review;
+                        launch_prompt_carried && startup_gate.is_none() && !delivery_only;
                     append(
                         store,
                         &receipt,
@@ -1191,23 +1203,39 @@ async fn execute_prepared_stage(
                 )
                 .await;
             }
-            // The launch command carried the prompt, and the launch stage
-            // neither saw it accepted nor named a gate: Codex holds it behind
-            // its question about hooks, and typing it would answer that.
+            // The command carried the prompt but the provider stopped at
+            // a question only the delivery can name. Never type it again.
             if startup_gate.is_none() && launch_carries_prompt(*prompt_target, &prompt) {
-                let (situation, next) = (
-                    "Codex is asking about hooks that are new or changed before it reads anything",
-                    "the prompt rode the launch command and Codex submits it once the question \
-                     is answered in the session, so it must not be sent again",
-                );
+                let request = &receipt.plan.request;
+                let (code, detail) = if request.provider_id.as_str() == "antigravity" {
+                    let name = crate::agent_recovery::account_name(
+                        store,
+                        &request.provider_id,
+                        &request.execution_profile,
+                    )
+                    .await
+                    .unwrap_or_default();
+                    let login = name.as_deref().unwrap_or("this account");
+                    (
+                        crate::provider_credential_profile::FIRST_SETUP_OPEN,
+                        format!(
+                            "Antigravity's first setup is still open for {login}. Answer its questions in the agent's terminal. The prompt was sent with the launch command and must not be sent again."
+                        ),
+                    )
+                } else {
+                    ("agent_spawn_prompt_behind_hook_review",
+                    "Codex is asking about hooks that are new or changed before it reads anything; \
+                     the prompt rode the launch command and Codex submits it once the question \
+                     is answered in the session, so it must not be sent again".to_string())
+                };
                 return append(
                     store,
                     &receipt,
                     AgentSpawnJournalEventBodyV1::StageFailed {
                         stage: AgentSpawnStageV1::PromptDelivery,
                         attempt,
-                        error_code: "agent_spawn_prompt_behind_hook_review".into(),
-                        error_detail: Some(format!("{situation}; {next}")),
+                        error_code: code.into(),
+                        error_detail: Some(detail),
                         may_have_written: Some(true),
                     },
                 )

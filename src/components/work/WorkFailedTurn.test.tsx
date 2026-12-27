@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useFailureLimit } from "@/components/agents/chat/useFailureLimit";
+import { HubModelOffers } from "@/components/hub/HubModelOffers";
 import { AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAttentionRouting } from "@/components/work/useWorkSideWork";
@@ -17,9 +18,12 @@ import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
 import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
+import { answerHubAgentSetting } from "@/lib/hub/agentSettingBridge";
+import { useModelOffers } from "@/lib/hub/modelOffers";
 import { currentLang, t } from "@/lib/i18n";
 import { noticeText } from "@/lib/team/teamNotices";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import { beginManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { dayAndClockIn } from "@/lib/ui/clockMoment";
@@ -43,9 +47,12 @@ vi.mock("@/lib/toast", async (original) => ({
 	showErrorToast: calls.toast,
 }));
 vi.mock("@/lib/work/writeFirst", () => ({ writeFirst: calls.tell }));
-vi.mock("@/components/work/useWorkLaunchSelection", () => ({
-	useWorkLaunchSelection: () => ({ launch: calls.launch(), busy: false, catalogSource: { key: "models", load: async () => ({ models }) } }),
-}));
+vi.mock("@/components/work/useWorkLaunchSelection", async () => {
+	const { useAgentRuntimeReplacing } = await import("@/components/work/useAgentRuntimeReplacing");
+	return {
+		useWorkLaunchSelection: (agent: Agent) => ({ launch: calls.launch(), busy: useAgentRuntimeReplacing(agent), catalogSource: { key: "models", load: async () => ({ models }) } }),
+	};
+});
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
 	...(await original<typeof import("@/lib/agents/backendLoginRegistry")>()),
 	useBackendLogins: (profileId?: string) => calls.logins(profileId),
@@ -850,6 +857,91 @@ it("offers the same in the Chat beside the card, and a press in either answers b
 	height.mockRestore();
 });
 
+it.each(["terminal", "chat"])("offers a phone the same press for a %s agent, and says on its row what came of it (#4621)", async (kind) => {
+	const switched = groupLimit(2);
+	const itemId = "failed-phone";
+	if (kind === "terminal") stoppedAtGroup(14_020);
+	else {
+		const { page } = chatComposerSessionFixture("claude");
+		failed("usage_limit", { page: page && { ...page, latestFailure: { itemId, createdAtMs: 14_021, reason: "usage_limit", userInput: "Review the login" } } }, groupedChat);
+		useAgentAttention.setState({ chatLimits: { chatty: { agentId: "chatty", terminalEpoch: "interaction-chatty:timeline-1", attentionId: itemId, resetsAtMs } } });
+	}
+	cleanup();
+	useStore.setState({ agents: [kind === "terminal" ? grouped : groupedChat] });
+	render(<HubModelOffers />);
+	const offered = () => useModelOffers.getState().chatty?.offer;
+	await waitFor(() => expect(offered()).toMatchObject({ group: claudeGroup, model: "gemini-4-neon", name: "Gemini 4 Neon" }));
+	expect(offered()).not.toHaveProperty("moving");
+	const { stop = "", model = "" } = offered() ?? {};
+	if (kind === "chat") expect(stop).toBe(itemId);
+	const answers: unknown[] = [];
+	const fromPhone = (setting: { stop: string; model: string }) =>
+		act(() => answerHubAgentSetting(
+			{ request_id: "r", agent_id: "chatty", setting: { kind: "go_on_with_model", ...setting } },
+			async (_, reply) => void answers.push(reply.applied || reply.code),
+		));
+
+	// A stop or a model the row no longer shows changes nothing.
+	await fromPhone({ stop: "an-earlier-stop", model });
+	await fromPhone({ stop, model: "claude-opus-5.5" });
+	expect(answers).toEqual(["apply_failed", "apply_failed"]);
+	expect(switched).not.toHaveBeenCalled();
+
+	calls.tell.mockResolvedValue({ taken: false, notice: { reason: "unavailable" } });
+	await fromPhone({ stop, model });
+	await waitFor(() => expect(offered()?.failed).toBe("untold"));
+	calls.tell.mockResolvedValue({ taken: true });
+	await fromPhone({ stop, model });
+	expect(answers.slice(2)).toEqual([true, true]);
+	expect(calls.tell).toHaveBeenCalledTimes(2);
+	// It was told: nothing is offered, and a late second press tells it nothing.
+	await waitFor(() => expect(offered()).toBeUndefined());
+	await fromPhone({ stop, model });
+	expect(answers.slice(4)).toEqual(["apply_failed"]);
+	expect(calls.tell).toHaveBeenCalledTimes(2);
+});
+
+it("says on the desktop that a restarted terminal agent wasn't told, where a phone pressed (#4621)", async () => {
+	let answer = (_: Awaited<ReturnType<typeof import("@/lib/work/writeFirst").writeFirst>>) => {};
+	calls.tell.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+	groupLimit(2);
+	stoppedAtGroup(14_023);
+	cleanup();
+	useStore.setState({ agents: [grouped] });
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	await act(async () => useModelOffers.getState().chatty?.run());
+	expect(calls.tell).toHaveBeenCalledOnce();
+	// The model's own runtime took over. The backend still lists the old stop.
+	act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+	await act(async () => answer({ taken: false, notice: { reason: "unavailable" } }));
+	expect(calls.toast).toHaveBeenCalledWith(expect.stringContaining(t("agents.chat.recovery.goOnWithModelUntold", { model: "Gemini 4 Neon" })));
+});
+
+it("offers a phone no model, and a desktop no press, while the agent's account changes (#4621)", async () => {
+	groupLimit(2);
+	stoppedAtGroup(14_024);
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	let ended = () => {};
+	act(() => { ended = beginManagedCredentialSwitchTransition("chatty"); });
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+	// Its model stays, so the button doesn't say that it changes.
+	expect((screen.getByRole("button", { name: withNeon }) as HTMLButtonElement).disabled).toBe(true);
+	act(() => ended());
+	await waitFor(() => expect(useModelOffers.getState().chatty?.offer.moving).toBeUndefined());
+	expect(useModelOffers.getState().chatty).toBeDefined();
+});
+
+it("offers a phone no model once the agent stands on its limit no more (#4621)", async () => {
+	groupLimit(2);
+	stoppedAtGroup(14_022);
+	render(<HubModelOffers />);
+	await waitFor(() => expect(useModelOffers.getState().chatty).toBeDefined());
+	act(() => useAgentAttention.setState({ recoveryLimits: {} }));
+	expect(useModelOffers.getState().chatty).toBeUndefined();
+});
+
 it("offers no model where the login's other group is used up too (#4621)", async () => {
 	groupLimit(100);
 	stoppedAtGroup(14_005);
@@ -894,7 +986,7 @@ it("keeps the group that stopped the turn, and reads which others have room whil
 	const account = (reading?: unknown) => ({ id: "acc-team", name: "Team", dir: "/accounts/antigravity-team", reading }) as never;
 	const { result, rerender } = renderHook(
 		({ pool, model }: { pool: never[]; model: string }) =>
-			useFailureLimit({ provider: "antigravity", currentCredentialId: "acc-team", model, pool, failure }),
+			useFailureLimit({ agentId: "chatty", provider: "antigravity", currentCredentialId: "acc-team", model, pool, failure }),
 		{ initialProps: { pool: [account()], model: "claude-opus-5.5" } },
 	);
 	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs }));
@@ -916,12 +1008,13 @@ it("offers no room of the login that stopped once the agent runs on another (#46
 	const pool = [{ id: "acc-team", name: "Team", dir: "/accounts/antigravity-team" }] as never[];
 	const { result, rerender } = renderHook(
 		({ on }: { on: string }) =>
-			useFailureLimit({ provider: "antigravity", currentCredentialId: on, model: "claude-opus-5.5", pool, failure }),
+			useFailureLimit({ agentId: "chatty", provider: "antigravity", currentCredentialId: on, model: "claude-opus-5.5", pool, failure }),
 		{ initialProps: { on: "acc-team" } },
 	);
 	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: ["Gemini Models"] } }));
 	rerender({ on: "acc-spare" });
-	expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs });
+	expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] } });
+	expect(result.current?.resetsAtMs).toBeUndefined();
 });
 
 it("doesn't call another failure of the terminal agent a limit (#4621)", () => {
@@ -1110,4 +1203,258 @@ it("keeps unchanged recoveryLimits entry references stable when another agent ch
 	});
 	expect(useAgentAttention.getState().recoveryLimits.a).toBe(firstA);
 	expect(useAgentAttention.getState().recoveryLimits.b).toEqual(limitB);
+});
+
+const HOUR_MS = 3_600_000;
+const resetsText = (atMs: number) => t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), atMs, Date.now()) });
+/** Any line that says when a limit resets, whatever its time. */
+const saysReset = () => screen.queryByText((text) => text.includes(t("agents.chat.turnFailure.resets", { time: "" }).trim())) !== null;
+const noFacts = { waits: {}, signedOutSwitches: {}, unknown: {} };
+/** The backend lists the Chat agent at the limit that failed `itemId`, or no
+ * Chat agent without one. */
+const backendLists = (resetsAtMs?: number, itemId = "failed-1") =>
+	act(() =>
+		useAgentAttention.getState().setRecoveryFacts({
+			...noFacts,
+			...(resetsAtMs !== undefined && {
+				chatLimits: { chatty: { agentId: "chatty", terminalEpoch: "interaction-chatty:timeline-1", attentionId: itemId, resetsAtMs } },
+			}),
+		}),
+	);
+/** The account's 5-hour window is full, and the agent's model's week too. */
+const bothFull = (fiveHourAtMs: number, weekAtMs: number) => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-4-1" }));
+	anotherAccount();
+	const capturedAtMs = Date.now();
+	const { usage: windows } = read("acc-team", 20);
+	usage = [
+		{
+			credentialId: "acc-team",
+			usage: {
+				...windows,
+				fiveHour: { usedPercent: 100, resetsAtMs: fiveHourAtMs, capturedAtMs },
+				modelWeekly: [{ model: "Opus", usedPercent: 100, resetsAtMs: weekAtMs, capturedAtMs }],
+			},
+		},
+		read("acc-spare", 10),
+	];
+};
+
+it("names the backend's reset where the 5-hour window and the model's week are both full (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	failed("usage_limit", {}, agent, true, 15_001);
+	// Before the backend lists it, and for one without the list: this app's own.
+	expect(await screen.findByText(resetsText(at + 2 * HOUR_MS))).toBeTruthy();
+	const before = [screen.getByRole("status").textContent, screen.getAllByRole("button").map((button) => button.textContent)];
+	backendLists(at + 90 * HOUR_MS);
+	expect(screen.getByText(resetsText(at + 90 * HOUR_MS))).toBeTruthy();
+	expect(screen.queryByText(resetsText(at + 2 * HOUR_MS))).toBeNull();
+	// The sentence and the ways on stay as they were.
+	expect([
+		screen.getByRole("status").textContent?.replace(resetsText(at + 90 * HOUR_MS), resetsText(at + 2 * HOUR_MS)),
+		screen.getAllByRole("button").map((button) => button.textContent),
+	]).toEqual(before);
+});
+
+it("keeps the sentence about the model beside the reset the provider reported (#4740)", async () => {
+	const at = Date.now();
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: "claude-opus-4-1" }));
+	anotherAccount();
+	usage = [modelFull("acc-team"), modelFull("acc-spare", 10)];
+	failed("usage_limit", {}, agent, true, 15_002);
+	await screen.findByText(opusLimit);
+	backendLists(at + 30 * HOUR_MS);
+	expect(screen.getByText(resetsText(at + 30 * HOUR_MS))).toBeTruthy();
+	expect(screen.getByText(opusLimit)).toBeTruthy();
+	expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([toSpare, t("agents.chat.recovery.chooseModel")]);
+});
+
+it("says the reset the provider reported where no reading knows one (#4740)", async () => {
+	const at = Date.now();
+	failed("usage_limit", {}, agent, true, 15_003);
+	await act(async () => {});
+	expect(saysReset()).toBe(false);
+	backendLists(at + 3 * HOUR_MS);
+	expect(screen.getByText(resetsText(at + 3 * HOUR_MS))).toBeTruthy();
+});
+
+it("gives a failure no time the backend lists for another one (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	backendLists(at + 90 * HOUR_MS, "failed-0");
+	failed("usage_limit", {}, agent, true, 15_004);
+	expect(await screen.findByText(resetsText(at + 2 * HOUR_MS))).toBeTruthy();
+	expect(screen.queryByText(resetsText(at + 90 * HOUR_MS))).toBeNull();
+});
+
+it("drops the backend's reset once it has passed, and names no other in its place (#4740)", async () => {
+	vi.useFakeTimers({ shouldAdvanceTime: true });
+	try {
+		const at = Date.now();
+		bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+		failed("usage_limit", {}, agent, true, 15_005);
+		await screen.findByText(resetsText(at + 2 * HOUR_MS));
+		backendLists(at + 60_000);
+		expect(screen.getByText(resetsText(at + 60_000))).toBeTruthy();
+		await act(async () => void (await vi.advanceTimersByTimeAsync(120_000)));
+		expect(saysReset()).toBe(false);
+		// The backend's next answer lists it no more.
+		backendLists();
+		expect(saysReset()).toBe(false);
+		// Nor does a view of the same failure that opens later.
+		cleanup();
+		failed("usage_limit", {}, agent, true, 15_005);
+		await act(async () => {});
+		expect(saysReset()).toBe(false);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+it("keeps the reset the backend named while the backend can't be asked (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	failed("usage_limit", {}, agent, true, 15_006);
+	await screen.findByText(resetsText(at + 2 * HOUR_MS));
+	backendLists(at + 90 * HOUR_MS);
+	backendLists();
+	expect(screen.getByText(resetsText(at + 90 * HOUR_MS))).toBeTruthy();
+	// Its next answer corrects the time.
+	backendLists(at + 80 * HOUR_MS);
+	expect(screen.getByText(resetsText(at + 80 * HOUR_MS))).toBeTruthy();
+	expect(screen.queryByText(resetsText(at + 90 * HOUR_MS))).toBeNull();
+});
+
+it.each([
+	{ says: "names the failed login", itemId: "failed-moved-1", login: { provider: "claude" as const, credentialId: "acc-team" } },
+	{ says: "doesn't", itemId: "failed-moved-2" },
+])("drops the reset once the agent runs on another account, where its backend $says (#4740)", async ({ itemId, login }) => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	useStore.setState({ agents: [agent] });
+	const failure = { itemId, createdAtMs: 15_009, reason: "usage_limit" as const, ...(login && { login }) };
+	const pool = [
+		{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" },
+		{ id: "acc-spare", name: "Spare", dir: "/accounts/claude-spare" },
+	] as never[];
+	const { result, rerender } = renderHook(
+		({ on }: { on: string | undefined }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool, failure }),
+		{ initialProps: { on: "acc-team" as string | undefined } },
+	);
+	backendLists(at + 90 * HOUR_MS, itemId);
+	await waitFor(() => expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS));
+	// An account nobody knows is no move.
+	rerender({ on: undefined });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	// The backend's last list may still name it.
+	rerender({ on: "acc-spare" });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+	backendLists();
+	await act(async () => {});
+	expect(result.current?.resetsAtMs).toBeUndefined();
+	// So does a move to the provider's default login.
+	rerender({ on: "acc-team" });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	act(() => useStore.setState({ agents: [{ ...agent, executionProfile: { kind: "provider_default" } } as never] }));
+	rerender({ on: undefined });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+});
+
+it("drops the reset of an agent that left the default login (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	useStore.setState({ agents: [{ ...agent, executionProfile: { kind: "provider_default" } } as never] });
+	const failure = { itemId: "failed-default", createdAtMs: 15_010, reason: "usage_limit" as const };
+	const { result, rerender } = renderHook(
+		({ on }: { on: string | undefined }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool: [], failure }),
+		{ initialProps: { on: undefined as string | undefined } },
+	);
+	backendLists(at + 90 * HOUR_MS, "failed-default");
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+	act(() => useStore.setState({ agents: [agent] }));
+	rerender({ on: "acc-spare" });
+	expect(result.current?.resetsAtMs).toBeUndefined();
+});
+
+it("takes a login's other ID, shown until the logins are read, for no move (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	const failure = { itemId: "failed-alias", createdAtMs: 15_011, reason: "usage_limit" as const };
+	const team = [{ id: "acc-team", name: "Team", dir: "/accounts/claude-team" }] as never[];
+	const { result, rerender } = renderHook(
+		({ on, pool }: { on: string; pool: never[] }) =>
+			useFailureLimit({ agentId: "chatty", provider: "claude", currentCredentialId: on, model: "claude-opus-4-1", pool, failure }),
+		{ initialProps: { on: "login-raw", pool: [] as never[] } },
+	);
+	backendLists(at + 90 * HOUR_MS, "failed-alias");
+	rerender({ on: "acc-team", pool: team });
+	expect(result.current?.resetsAtMs).toBe(at + 90 * HOUR_MS);
+});
+
+it("says no reset of an agent that went on, while its backend's last list still names it (#4740)", async () => {
+	const at = Date.now();
+	backendLists(at + 3 * HOUR_MS);
+	failed("usage_limit", { activeTurn: { turnId: "turn-2" } as never }, agent, true, 15_007);
+	await act(async () => {});
+	expect(screen.getByText("the line")).toBeTruthy();
+	expect(saysReset()).toBe(false);
+	cleanup();
+	// Its next turn failed for another reason.
+	failed("provider_error", {}, agent, true, 15_008);
+	await act(async () => {});
+	expect(saysReset()).toBe(false);
+});
+
+it("says the backend's reset in Work's Chat for the newest failed turn alone (#4740)", async () => {
+	const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+	const at = Date.now();
+	const fixture = chatComposerSessionFixture("claude");
+	const row = fixture.page?.rows[0];
+	if (!fixture.page || !row) throw new Error("the fixture has a row");
+	const turn = (name: string, sequence: number) => {
+		const item = { ...row.item, turnId: `turn-${name}`, clientMessageId: `message-${name}`, createdAtMs: 15_010 + sequence };
+		return [
+			{ cursor: { ...row.cursor, sequence }, item: { ...item, itemId: `asked-${name}`, body: { type: "message" as const, role: "user" as const, markdown: name } } },
+			{ cursor: { ...row.cursor, sequence: sequence + 1 }, item: { ...item, itemId: `failed-${name}`, body: { type: "lifecycle" as const, state: "turn_failed" as const, detail: "usage_limit" } } },
+		];
+	};
+	const latestFailure = { itemId: "failed-newer", createdAtMs: 15_014, reason: "usage_limit" as const, userInput: "newer" };
+	const page = { ...fixture.page, rows: [...turn("older", 1), ...turn("newer", 3)], latestFailure };
+	calls.session.mockReturnValue({ ...fixture, page });
+	render(<TooltipProvider><WorkConversation agent={agent} /></TooltipProvider>);
+	await act(async () => {});
+	const sentences = () => screen.getAllByText(t("agents.chat.turnFailure.usageLimit"));
+	expect(sentences()).toHaveLength(2);
+	// Its list is of the older failure still.
+	backendLists(at + 2 * HOUR_MS, "failed-older");
+	expect(saysReset()).toBe(false);
+	backendLists(at + 5 * HOUR_MS, "failed-newer");
+	const line = screen.getByText(resetsText(at + 5 * HOUR_MS));
+	const [older, newer] = sentences();
+	expect((older as HTMLElement).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	expect((newer as HTMLElement).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+	height.mockRestore();
+});
+
+it("names the backend's reset for a terminal agent too where both windows are full (#4740)", async () => {
+	const at = Date.now();
+	bothFull(at + 2 * HOUR_MS, at + 90 * HOUR_MS);
+	limitDialogInTerminal(true, 15_020, at + 90 * HOUR_MS);
+	await screen.findByRole("button", { name: toSpare });
+	expect(screen.getByText(resetsText(at + 90 * HOUR_MS))).toBeTruthy();
+	expect(screen.queryByText(resetsText(at + 2 * HOUR_MS))).toBeNull();
+});
+
+it("keeps an unchanged Chat limit's reference when another agent's changes (#4740)", () => {
+	const limit = (agentId: string) => ({ agentId, terminalEpoch: "epoch", attentionId: "failed-1", resetsAtMs: 1_000 });
+	const { setRecoveryFacts } = useAgentAttention.getState();
+	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a") } });
+	const first = useAgentAttention.getState().chatLimits;
+	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a") } });
+	expect(useAgentAttention.getState().chatLimits).toBe(first);
+	setRecoveryFacts({ ...noFacts, chatLimits: { a: limit("a"), b: limit("b") } });
+	expect(useAgentAttention.getState().chatLimits.a).toBe(first.a);
 });

@@ -44,6 +44,8 @@ if (compareVersions(next.version, kept.version) < 0) {
 }
 const feed = new URL(RELEASE_FEEDS.beta.url);
 const PACKAGE = "/next-setup.exe";
+// The two builds can carry the same version; the app takes only a newer one.
+const OFFERED = "999.0.0";
 // A person can install into a folder of their own, with these names in it too.
 const OWN_FILES = ["own.txt", String.raw`plugins\own\own.txt`, String.raw`resources\own.txt`];
 // What an older version shipped and the new one doesn't: a whole folder, and a file in one that stays (#4747).
@@ -74,8 +76,7 @@ async function serveFeed(signature) {
   fs.appendFileSync(path.join(process.env.SystemRoot, "System32/drivers/etc/hosts"), `\r\n127.0.0.1 ${feed.hostname}\r\n`);
   const manifest = JSON.stringify({
     channel: "beta",
-    // The two builds can carry the same version; the app takes only a newer one.
-    version: "999.0.0",
+    version: OFFERED,
     pub_date: new Date().toISOString(),
     platforms: { "windows-x86_64": { signature, url: new URL(PACKAGE, feed).href } },
   });
@@ -115,9 +116,10 @@ const appProcess = () => /^dure\.exe \((\d+)\)$/m.exec(runningPrograms().join("\
 async function update({ page }, publicKey) {
   const before = appProcess();
   const button = page.getByRole("button", { name: /^(Install and restart|Restart Dure)$/ });
+  // The mark counts the updates that wait, and names Dure's when that is the only one.
+  const mark = page.getByRole("button", { name: /updates need action$/ }).or(page.getByRole("button", { name: `Dure ${OFFERED} is ready` }));
   // The app looks for an update 30 seconds after it started.
-  // A kept build names the mark by its count, or by the one release that is ready.
-  await page.getByRole("button", { name: /updates need action$|^Dure \S+ is ready$/ }).click({ timeout: 60_000 });
+  await mark.click({ timeout: 60_000 });
   await button.first().waitFor();
   await eventually(
     "the updated app runs",

@@ -284,7 +284,9 @@ impl LimitNotices {
         for (agent, stop) in pending {
             if !matches!(
                 stop.reading.stop.recovery,
-                LimitRecovery::LeavesStopped | LimitRecovery::Undecided
+                LimitRecovery::LeavesStopped
+                    | LimitRecovery::Undecided
+                    | LimitRecovery::AwaitsReading
             ) || stop.reading.stop.resets_at_ms.is_some_and(|at| at <= now)
             {
                 continue;
@@ -367,7 +369,7 @@ impl LimitNotices {
 }
 
 async fn limit_account(state: &ServiceState, reading: &LimitReading) -> Option<String> {
-    let name = account_name(state, &reading.provider, &reading.login)
+    let name = account_name(&state.store, &reading.provider, &reading.login)
         .await
         .ok()?;
     Some(
