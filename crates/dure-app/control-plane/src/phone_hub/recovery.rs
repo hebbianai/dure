@@ -45,6 +45,7 @@ impl AgentRecovery for BackendChats {
 
 /// Recovery's records at `now_ms`, by Agent id. A list the store cannot
 /// read now is empty.
+#[cfg(test)]
 pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery {
     recovery_within(store, now_ms, Duration::from_secs(1)).await
 }

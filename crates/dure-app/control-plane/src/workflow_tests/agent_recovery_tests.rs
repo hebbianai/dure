@@ -3854,7 +3854,8 @@ async fn recovery_group_boundary_table_for_limit_and_signed_out() {
         SeparateGroups,
     }
 
-    let org_cases: [(&str, Option<(&str, &str)>, Option<(&str, &str)>, bool); 5] = [
+    type OrgPlan = Option<(&'static str, &'static str)>;
+    let org_cases: [(&str, OrgPlan, OrgPlan, bool); 5] = [
         (
             "two personal plans",
             Some(("org-personal-a", "claude_max")),
