@@ -227,11 +227,11 @@ try {
   await expect.poll(workGap).toBeLessThan(2);
   await workScroller.evaluate(el => { el.scrollTop -= 16; });
   await expect(tab.getByRole("button", { name: /latest|최신/ })).toBeVisible();
-  const reading = await workScroller.evaluate(el => el.scrollTop);
+  const workReadingTop = await workScroller.evaluate(el => el.scrollTop);
   await tab.evaluate(() => window.showSteps(250));
   await expect(tab.getByText("Steps")).toBeVisible();
   await expect.poll(workGap).toBeGreaterThan(250);
-  assert.equal(await workScroller.evaluate(el => el.scrollTop), reading);
+  assert.equal(await workScroller.evaluate(el => el.scrollTop), workReadingTop);
   console.log("PASS: late steps preserve a reader's deliberate upward scroll");
 
   // Answers that arrive while the pane is hidden or detached (as when moved
