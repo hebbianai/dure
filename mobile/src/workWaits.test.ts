@@ -573,6 +573,32 @@ describe("what waits on the Work list", () => {
 		expect(answerApproval).not.toHaveBeenCalled();
 	});
 
+	it("keeps the opened change and reading position on Home until its request goes", () => {
+		const data = model([session("diff-home", "blocked", {
+			session_class: "chat_owned", agent_chat: true, approval_answer: false,
+		})]);
+		const key = homeRows(data).rows[0]!.row.key;
+		const render = (waiting: boolean) => {
+			const edit = {
+				request_id: "edit", kind: "permission" as const, whole_with_files: true,
+				files: [{ path: "a", change: "update", diff: "+one\n".repeat(40) }],
+			};
+			document.body.replaceChildren(renderHomeScreen(
+				{ ...data, chatPending: { [key]: waiting ? [edit] : [] } },
+				{ open: vi.fn(), pair: vi.fn(), settings: vi.fn(), refresh: vi.fn(), hold: vi.fn() },
+			));
+		};
+		render(true);
+		buttonIn(document.body, t("agentChat.files.showAll", { count: 40 })).click();
+		document.querySelector(".home__body")!.scrollTop = 351;
+		preserveHomeScroll(document.body, () => render(true));
+		expect(document.querySelectorAll(".diff__row")).toHaveLength(40);
+		expect(document.querySelector(".home__body")!.scrollTop).toBe(351);
+		render(false);
+		render(true);
+		expect(document.querySelectorAll(".diff__row")).toHaveLength(12);
+	});
+
 	it("gives the focus back to the same request's button", () => {
 		vi.useFakeTimers();
 		const asks = (id: string) => session(id, "blocked", { presentation: { approval } });
@@ -1576,6 +1602,8 @@ describe("answering from home", () => {
 			buttonIn(document.body, t("agentChat.files.showAll", { count: 13 })).click();
 			expect(document.querySelectorAll(".diff__row")).toHaveLength(13);
 			expect(open).not.toHaveBeenCalled();
+			document.body.replaceChildren(...renderWorkList({ list, now, approvalAnswers: {} }, { open, answerChat: vi.fn() }));
+			expect(document.querySelectorAll(".diff__row")).toHaveLength(13);
 		});
 
 		it("opens the agent when tapping anywhere on an approval, chat permission, or chat question card without answering", () => {

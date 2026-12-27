@@ -4,9 +4,10 @@
  * folder first, under words of their own, since they are why it asks.
  */
 
+import { isUnsafeDisplayCharacter } from "@/lib/ui/visibleText";
 import type { AgentChatFile, AgentChatPending } from "./agentChatPendingWire";
 import { element } from "./dom";
-import { parseUnifiedDiff } from "./fileDiff";
+import { type DiffRow, parseUnifiedDiff } from "./fileDiff";
 import { diffRow } from "./fileDiffView";
 import { t } from "./i18n";
 
@@ -32,16 +33,36 @@ export function showsFilesOutside(pending: Permission): boolean {
   );
 }
 
+// Match the hub's is_drawn_as_written for the contents of one diff line.
+// A tab has a visible marker here. The sign of an empty context line is
+// separate from its contents, so it cannot be a trailing content space.
+const OTHER_SPACE = /(?! )\p{Zs}/u;
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefe\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+
+const emptyFile = ({ change, diff }: AgentChatFile) => diff === "" && (change === "add" || change === "delete");
+
+function readableChange(file: AgentChatFile): boolean {
+  const { change, diff } = file;
+  if (!diff) return emptyFile(file);
+  if (/^\n+$/.test(diff)) return false;
+  return diff.split("\n").every((line) => {
+    const content = change === "update" ? line.replace(/^[ +-]/, "") : line;
+    return (
+      !content.endsWith(" ") && !content.includes("[REDACTED]") &&
+      !isUnsafeDisplayCharacter(content.replaceAll("\t", "→")) &&
+      !OTHER_SPACE.test(content) && !RIGHT_TO_LEFT.test(content) &&
+      line !== "GIT binary patch" && !line.startsWith("Binary files ")
+    );
+  });
+}
+
 /** The computer decides completeness. A card with even one diff also
  * needs a readable change for every file before it can attest to them. */
 export function showsAllDiffs(pending: Permission): boolean {
   return (
     !pending.more_files &&
     !!pending.files?.length &&
-    pending.files.every((file) =>
-      CHANGE_LABELS.has(file.change) && file.path.trim() && file.diff?.trim() &&
-      !/[\p{Cc}\p{Cf}]/u.test(file.diff.replaceAll("\n", "")),
-    )
+    pending.files.every((file) => CHANGE_LABELS.has(file.change) && file.path.trim() && readableChange(file))
   );
 }
 
@@ -75,23 +96,42 @@ function place(label: string, path: string | null | undefined): HTMLElement[] {
 
 const FOLDED_LINES = 12;
 
-function fileDiff(diff: string): HTMLElement {
+/** Keep the tab itself in the selection. Its arrow is drawn by CSS. */
+function changeRow(row: DiffRow): HTMLElement {
+  if (!row.text.includes("\t")) return diffRow(row);
+  const text = document.createDocumentFragment();
+  row.text.split("\t").forEach((part, index) => {
+    if (index > 0) text.append(element("span", "agent-chat__tab", "\t"));
+    text.append(part);
+  });
+  return diffRow(row, text);
+}
+
+function fileDiff(diff: string, path: string, opened: Set<string>): HTMLElement {
   const block = element("div", "agent-chat__diff");
   const { rows } = parseUnifiedDiff(diff, "approval");
-  block.append(...rows.slice(0, FOLDED_LINES).map(diffRow));
-  if (rows.length > FOLDED_LINES) {
-    const show = element("button", "agent-chat__show-diff", t("agentChat.files.showAll", { count: rows.length }));
+  const count = rows.length;
+  const folded = count > FOLDED_LINES && !opened.has(path);
+  for (const row of folded ? rows.slice(0, FOLDED_LINES) : rows) block.append(changeRow(row));
+  if (folded) {
+    const show = element("button", "agent-chat__show-diff", t("agentChat.files.showAll", { count }));
     show.type = "button";
+    show.setAttribute("aria-label", t("agentChat.files.showAllFor", { count, path }));
     show.addEventListener("click", () => {
+      opened.add(path);
       show.remove();
-      for (const row of rows.slice(FOLDED_LINES)) block.append(diffRow(row));
+      const first = changeRow(rows[FOLDED_LINES]);
+      first.tabIndex = -1;
+      block.append(first);
+      for (const row of rows.slice(FOLDED_LINES + 1)) block.append(changeRow(row));
+      first.focus();
     });
     block.append(show);
   }
   return block;
 }
 
-function fileRow(file: AgentChatFile): HTMLElement {
+function fileRow(file: AgentChatFile, withDiffs: boolean, opened: Set<string>): HTMLElement {
   const row = element("li", "agent-chat__file");
   const places = element("span", "agent-chat__file-places");
   places.append(
@@ -100,7 +140,12 @@ function fileRow(file: AgentChatFile): HTMLElement {
     ...place(t("agentChat.files.newLocation"), file.moved_to),
   );
   row.append(element("span", "agent-chat__file-note", changeLabel(file)), places);
-  if (file.diff) row.append(fileDiff(file.diff));
+  if (file.diff) {
+    row.append(fileDiff(file.diff, file.path, opened));
+  } else if (withDiffs) {
+    const note = t(emptyFile(file) ? "agentChat.files.empty" : "agentChat.files.omitted");
+    row.append(element("span", "agent-chat__file-note agent-chat__change-note", note));
+  }
   return row;
 }
 
@@ -113,17 +158,35 @@ function group(heading: HTMLElement | undefined, rows: HTMLElement[]): HTMLEleme
   return [section];
 }
 
+/** The paths opened on each pending card live through replacement of its DOM. */
+export function openedDiffs() {
+  const byRequest = new Map<string, Set<string>>();
+  return {
+    forRequest(key: string): Set<string> {
+      const paths = byRequest.get(key) ?? new Set<string>();
+      byRequest.set(key, paths);
+      return paths;
+    },
+    keep(keys: readonly string[]) {
+      const current = new Set(keys);
+      for (const key of byRequest.keys()) if (!current.has(key)) byRequest.delete(key);
+    },
+  };
+}
+
 /** The files `pending` changes; none for a request that names no files. */
-export function requestFiles(pending: Permission): HTMLElement[] {
+export function requestFiles(pending: Permission, opened: Set<string>): HTMLElement[] {
+  const withDiffs = pending.files?.some((file) => file.diff != null) === true;
+  const render = (file: AgentChatFile) => fileRow(file, withDiffs, opened);
   const outside = outsideOf(pending);
   const inside = (pending.files ?? []).filter((file) => file.outside_workspace !== true);
   const more = pending.more_files ?? 0;
   // Only of a whole request is it known that the others are inside.
   const moreInside = more > 0 && (pending.whole === true || pending.whole_with_files === true);
-  const rowsInside = inside.map(fileRow);
+  const rowsInside = inside.map(render);
   if (moreInside) rowsInside.push(element("li", "agent-chat__file-more", t("agentChat.files.more", { count: more })));
   return [
-    ...group(element("p", "agent-chat__files-outside", t("agentChat.files.outside")), outside.map(fileRow)),
+    ...group(element("p", "agent-chat__files-outside", t("agentChat.files.outside")), outside.map(render)),
     ...group(
       outside.length > 0 ? element("p", "agent-chat__file-note", t("agentChat.files.inside")) : undefined,
       rowsInside,

@@ -16,7 +16,7 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import { answerableQuestion } from "@/lib/agents/questionRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
-import { requestFiles } from "./agentChatFiles";
+import { openedDiffs, requestFiles } from "./agentChatFiles";
 import {
 	canAllowPermission,
 	canRetry,
@@ -88,6 +88,7 @@ export interface ComputerAsks {
 /** The presses on the list's answers. The list is drawn anew with the rest of
  * home, so they outlive its elements. */
 const presses = createRequestPresses();
+const diffs = openedDiffs();
 
 /** The request or wait a row stands for. A Host counts its attention ids from
  * the start of each terminal, so one alone names no request. */
@@ -145,10 +146,12 @@ export function waitsInline(card: NeedsYouCard): boolean {
 /** Tells the presses which answers stand this draw, the computers' asks first, so a new
  * answer under the finger holds still a moment (`requestPress.ts`). */
 export function placeWaits(cards: readonly NeedsYouCard[], { keys, folders }: ComputerAsks): void {
+	const requests = cards.map(needsYouKey);
+	diffs.keep(requests);
 	presses.place([
 		...waiting(keys, keyAskKey).map(keyAskKey),
 		...waiting(folders, folderCardKey).map(folderCardKey),
-		...cards.map(needsYouKey),
+		...requests,
 	]);
 }
 
@@ -384,7 +387,7 @@ function renderChatPermissionRow(
 	wireCardOpen(item, openCard);
 	item.append(head);
 
-	const files = requestFiles(pending);
+	const files = requestFiles(pending, diffs.forRequest(key));
 	item.append(element("p", "needs-you__ask", permissionTitle(rules, files.length > 0)), ...files);
 	if (rules.summary) {
 		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));

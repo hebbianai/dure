@@ -1,3 +1,4 @@
+import diffCases from "../../crates/dure-app/phone-hub/testdata/chat-diffs-v1.json";
 import { describe, expect, it, vi } from "vitest";
 import {
 	canAllowPermission,
@@ -76,6 +77,15 @@ describe("permissionRules and permissionAnswer", () => {
 		]) {
 			expect(permissionRules(base(patch)).allowable, JSON.stringify(patch).slice(0, 60)).toBe(false);
 		}
+	});
+
+	it.each(diffCases)("agrees with the hub on $change case %#", ({ change, diff, shown }) => {
+		const rules = permissionRules(base({
+			whole: false, whole_with_files: true, summary: undefined,
+			files: [{ path: "example", change, diff }],
+		}));
+		expect(rules.allowable).toBe(shown);
+		expect(rules.withDiffs).toBe(shown);
 	});
 
 	it("attests to every diff only for a complete card from the computer", () => {

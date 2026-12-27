@@ -1,4 +1,4 @@
-/** On agent-chat.html, home.html and work.html use ?diff=small|three|long|opened|partial
+/** On agent-chat.html, home.html and work.html use ?diff=small|three|long|opened|partial|tabs|empty
  * with &lang=en|ko and optionally &light. The app ships dark. */
 import "./device.css";
 import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
@@ -27,6 +27,13 @@ export function chatDiff(query: URLSearchParams): AgentChatPending {
     files.push({ path: "test/timer.ts", change: "delete", diff: "@@ -1,1 +0,0 @@\n-export const delay = 500\n" });
   } else if (scene === "partial") {
     files.push({ path: "test/login.png", change: "update" });
+  } else if (scene === "tabs") {
+    files[0] = {
+      path: "Makefile", change: "update",
+      diff: "@@ -8,4 +8,4 @@\n test:\n-\tgo test ./...\n+\tgo test -race ./...\n \n build:\n",
+    };
+  } else if (scene === "empty") {
+    files[0] = { path: "test/fixtures/.gitkeep", change: "add", diff: "" };
   } else if (scene === "long" || scene === "opened") {
     edit.diff = [
       "@@ -1,5 +1,17 @@", ' import { login } from "./login"', "-const delay = 500",

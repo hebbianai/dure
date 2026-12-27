@@ -2972,6 +2972,111 @@ fn answered(body: &Value) -> Result<Value, BackendFailure> {
     }}))
 }
 
+/// Read the negotiated card and answer it through the same entry point as dispatch.
+fn file_approval(diff: &'static str, visible: bool, proof: bool) {
+    let backend = Scripted::new(move |operation, body| {
+        let mut binding = binding();
+        binding["providerId"] = json!("codex");
+        match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion":1, "binding":binding})),
+            "agent_conversation.read" => {
+                let mut read = page(true);
+                read["page"]["binding"] = binding;
+                read["page"]["pendingRequests"][0]["request"]["payload"] = json!({
+                    "presentation":{"whole":true,"files":[{"path":"a","change":"update"}]},
+                    "input":{"changes":[{"path":"a","kind":{"type":"update"},"diff":diff}]},
+                    "providerRequest":{"method":"item/fileChange/requestApproval"}
+                });
+                Ok(json!({"schemaVersion":1, "read":read}))
+            }
+            "agent_conversation.answer_pending" => answered(body),
+            other => panic!("unexpected {other}"),
+        }
+    });
+    let chats = chats(&backend);
+    let serve = |request| {
+        answer_request(
+            Some(&chats),
+            |_| BoxRoute::Local,
+            &request,
+            &crate::permission::PhonePermission::always(),
+            true,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let timeline = serve(HubRequest::AgentChatTimelineV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        before: None,
+        limit: None,
+    });
+    let card = &shown(read_timeline(&mut timeline.as_slice()).unwrap()).pending[0];
+    let AgentChatPendingKind::Permission {
+        files,
+        whole_with_files,
+        whole,
+        summary,
+        ..
+    } = &card.kind
+    else {
+        panic!("expected a file approval")
+    };
+    assert_eq!(files[0].diff.as_deref(), visible.then_some(diff));
+    assert!(!whole);
+    assert_eq!(*whole_with_files, visible);
+    assert_eq!(
+        summary
+            .as_deref()
+            .is_some_and(|s| s.contains("\"changes\"")),
+        !visible
+    );
+    let frame = serve(HubRequest::AgentChatAnswerV1 {
+        box_id: "this-laptop".into(),
+        agent_id: "agent-1".into(),
+        action_id: "answer-1".into(),
+        request_id: card.request_id.clone(),
+        answer: AgentChatAnswer::Permission {
+            allow: true,
+            shown: Some(AllowShown {
+                scope: "once".into(),
+                files: true,
+                diffs: proof,
+                partial: false,
+                rule: None,
+            }),
+        },
+    });
+    let result = read_action(&mut frame.as_slice()).unwrap();
+    let writes = backend.bodies_of("agent_conversation.answer_pending");
+    if visible && proof {
+        assert_eq!(result.state, AgentChatActionState::Done);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["answer"], json!({"decision":"allow"}));
+    } else {
+        assert_eq!(
+            result.reason,
+            Some(AgentChatRefusalReason::AnswerOnComputer)
+        );
+        assert!(writes.is_empty());
+    }
+}
+
+#[test]
+fn chat_diffs_can_be_allowed_after_a_blank_context_line() {
+    file_approval("@@ -1,2 +1,2 @@\n \n-old\n+new\n", true, true);
+}
+
+#[test]
+fn chat_diffs_refuse_a_paths_only_proof_for_a_tabbed_change() {
+    file_approval("@@ -1 +1 @@\n-old\n+\tnew\n", true, false);
+}
+
+#[test]
+fn chat_diffs_refuse_allow_even_with_a_proof_when_the_diff_was_withheld() {
+    file_approval("@@ -1 +1 @@\n-old\n+new \n", false, true);
+}
+
 #[test]
 fn a_permission_is_answered_the_way_the_desktop_card_answers_it() {
     let backend = backend(true, |operation, body| match operation {

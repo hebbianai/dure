@@ -141,28 +141,22 @@ function header(model: FileDiffModel, actions: FileDiffActions): HTMLElement {
 }
 
 /** One line of the file. */
-export function diffRow(row: DiffRow): HTMLElement {
-  if (row.kind === "hunk") {
-    const node = element("div", "diff__row diff__row--hunk");
-    node.append(element("span", "diff__gutter"));
-    node.append(element("span", "diff__text", row.text));
-    return node;
-  }
-  if (row.kind === "note") {
-    const node = element("div", "diff__row diff__row--note");
-    node.append(element("span", "diff__gutter"));
-    node.append(element("span", "diff__text", row.text));
-    return node;
-  }
+export function diffRow(row: DiffRow, content: string | DocumentFragment = row.text): HTMLElement {
   const node = element("div", `diff__row diff__row--${row.kind}`);
-  node.append(element("span", "diff__gutter", row.line === undefined ? "" : String(row.line)));
+  const line = "line" in row ? row.line : undefined;
   const text = element("span", "diff__text");
+  node.append(element("span", "diff__gutter", line === undefined ? "" : String(line)), text);
+  if (row.kind === "hunk" || row.kind === "note") {
+    text.append(content);
+    return node;
+  }
   // The sign is drawn, not implied by colour alone: colour is the only thing
   // separating an addition from a deletion otherwise, and that is exactly the
   // distinction a person with a colour vision deficiency cannot make.
   text.append(element("span", "diff__sign", row.kind === "added" ? "+" : row.kind === "removed" ? "−" : " "));
-  text.append(element("span", "diff__body", row.text));
-  node.append(text);
+  const body = element("span", "diff__body");
+  body.append(content);
+  text.append(body);
   return node;
 }
 

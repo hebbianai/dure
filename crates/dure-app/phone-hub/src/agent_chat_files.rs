@@ -147,15 +147,11 @@ fn file_diff(
         return None;
     }
     let text = change["diff"].as_str()?;
-    if text.len() > *remaining
-        || !is_drawn_as_written(text)
-        || text
-            .lines()
-            .any(|line| line == "GIT binary patch" || line.starts_with("Binary files "))
-    {
+    let change_type = kind["type"].as_str()?;
+    if text.len() > *remaining || !readable_change(text, change_type == "update") {
         return None;
     }
-    let diff = match kind["type"].as_str()? {
+    let diff = match change_type {
         "update" => text.to_owned(),
         "add" => whole_file_diff(text, '+'),
         "delete" => whole_file_diff(text, '-'),
@@ -165,9 +161,39 @@ fn file_diff(
     Some(diff)
 }
 
+/// Only updates already carry line signs. A space by itself marks an empty
+/// context line. Split on LF so even a CR before LF reaches the display check.
+fn readable_change(text: &str, update: bool) -> bool {
+    if update && text.trim_matches('\n').is_empty() {
+        return false;
+    }
+    text.split('\n').all(|line| {
+        if line == "GIT binary patch" || line.starts_with("Binary files ") {
+            return false;
+        }
+        let content = if update {
+            line.strip_prefix([' ', '+', '-']).unwrap_or(line)
+        } else {
+            line
+        };
+        // The card marks tabs with a visible arrow. Keep the original bytes
+        // for the wire, including in the size calculation.
+        content.is_empty()
+            || if content.contains('\t') {
+                is_drawn_as_written(&content.replace('\t', "→"))
+            } else {
+                is_drawn_as_written(content)
+            }
+    })
+}
+
 /// Codex sends an addition or deletion as the file contents, including
 /// any leading signs. Turn those bytes into a single unified diff hunk.
 fn whole_file_diff(text: &str, sign: char) -> String {
+    // A present, empty diff distinguishes an empty file from a withheld change.
+    if text.is_empty() {
+        return String::new();
+    }
     let lines = text.lines().count();
     let mut diff = if sign == '+' {
         format!("@@ -0,0 +1,{lines} @@\n")

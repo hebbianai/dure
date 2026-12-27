@@ -49,7 +49,7 @@ import {
   toolRunCall,
   turnFailures,
 } from "./agentChat";
-import { requestFiles } from "./agentChatFiles";
+import { openedDiffs, requestFiles } from "./agentChatFiles";
 import {
   canAllowPermission,
   hasOptionDescriptions,
@@ -277,6 +277,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const drafts = new Map<string, { selections: ReadonlySet<number>[]; others: string[] }>();
   /** The connectors whose page was opened from here, by request. */
   const opened = new Set<string>();
+  const diffs = openedDiffs();
 
   const older = element("button", "agent-chat__older", t("agentChat.older"));
   older.type = "button";
@@ -449,7 +450,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
-    const files = requestFiles(pending);
+    const files = requestFiles(pending, diffs.forRequest(pending.request_id));
     const rules = permissionRules(pending);
     const refusedNotice = options.refusals.of(pending.request_id);
     const allowOffered = canAllowPermission(rules, refusedNotice !== undefined);
@@ -587,7 +588,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const drawn = JSON.stringify([pending, answering, [...opened], pending.map((request) => options.refusals.of(request.request_id))]);
     if (drawn === cardsDrawn) return;
     cardsDrawn = drawn;
-    presses.place(pending.map((request) => request.request_id));
+    const ids = pending.map((request) => request.request_id);
+    presses.place(ids);
+    diffs.keep(ids);
     const cardFor = (request: AgentChatPending) => {
       if (request.kind === "permission") return permissionCard(request);
       if (request.kind === "question") return questionCard(request);

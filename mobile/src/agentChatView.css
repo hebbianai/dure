@@ -215,6 +215,32 @@
   overflow-wrap: anywhere;
 }
 
+.agent-chat__diff .diff__sign {
+  margin-inline-end: 1ch;
+}
+
+.agent-chat__tab {
+  display: inline-block;
+  position: relative;
+  width: 4ch;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.agent-chat__tab::before {
+  content: "→";
+  position: absolute;
+  color: var(--muted-foreground);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.agent-chat__change-note {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
 .agent-chat__diff .diff__body {
   color: var(--foreground);
 }

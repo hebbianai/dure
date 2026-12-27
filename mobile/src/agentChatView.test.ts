@@ -1010,6 +1010,73 @@ describe("the chat of a chat-owned agent", () => {
       },
     );
 
+    it("names the file in the fold and moves focus to the first revealed row", async () => {
+      const { card } = await cardOf({ files: [{ ...inside, diff: "+one\n".repeat(14) }] });
+      const show = card.querySelector<HTMLButtonElement>(".agent-chat__show-diff")!;
+      expect(show.getAttribute("aria-label")).toContain(inside.path);
+      expect(show.getAttribute("aria-label")).toContain(show.textContent);
+      show.focus();
+      show.click();
+      expect(document.activeElement).toBe(card.querySelectorAll(".diff__row")[12]);
+    });
+
+    it("marks each tab without changing the text a person copies", async () => {
+      const { card, labels } = await cardOf({
+        whole_with_files: true, summary: null,
+        files: [{ ...inside, diff: "@@ -1 +1 @@\n-old\n+\tbuild\tall\n" }],
+      });
+      const body = card.querySelector(".diff__row--added .diff__body")!;
+      expect(body.querySelectorAll(".agent-chat__tab")).toHaveLength(2);
+      expect(body.textContent).toBe("\tbuild\tall");
+      expect(labels).toEqual([deny, once]);
+    });
+
+    it.each([
+      ["en", "This change isn't shown here.", "Empty file"],
+      ["ko", "이 변경은 여기에 표시되지 않습니다.", "빈 파일"],
+    ] as const)("distinguishes omitted changes and empty files in %s", async (language, omitted, empty) => {
+      saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+      const { card, labels } = await cardOf({
+        summary: null, files: [{ ...outside, diff: "+one\n" }, inside],
+      });
+      expect(card.querySelectorAll(".agent-chat__file")[1].textContent).toContain(omitted);
+      expect(labels).toEqual([t("agentChat.permission.deny")]);
+      controller?.dispose();
+      const complete = await cardOf({
+        whole_with_files: true, summary: null,
+        files: [{ ...outside, diff: "" }, { ...inside, change: "delete", diff: "" }],
+      });
+      expect(complete.card.querySelectorAll(".agent-chat__file")).toHaveLength(2);
+      for (const file of complete.card.querySelectorAll(".agent-chat__file")) {
+        expect(file.textContent).toContain(empty);
+      }
+      expect(complete.labels).toContain(t("agentChat.permission.allow"));
+    });
+
+    it("keeps only the opened path through Chat redraws until its request leaves", async () => {
+      vi.useFakeTimers();
+      const { watch, notify } = watchable();
+      const edit = {
+        request_id: "edit", kind: "permission" as const, whole_with_files: true,
+        files: [inside, outside].map((file) => ({ ...file, diff: "+line\n".repeat(13) })),
+      };
+      let page = timeline({ pending: [edit] });
+      const { container } = open({ watch, fetch: async () => answer(page) });
+      await flush();
+      const redraw = async (pending: AgentChatTimeline["pending"]) => {
+        page = timeline({ pending });
+        notify[0]("changed");
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      const sizes = () => [...container.querySelectorAll(".agent-chat__diff")].map((d) => d.querySelectorAll(".diff__row").length);
+      container.querySelector<HTMLButtonElement>(".agent-chat__show-diff")!.click();
+      await redraw([edit, { ...edit, request_id: "next" }]);
+      expect(sizes()).toEqual([13, 12, 12, 12]);
+      await redraw([]);
+      await redraw([edit]);
+      expect(sizes()).toEqual([12, 12]);
+    });
+
     it("shows twelve lines without a fold and keeps the older computer's text when there is no diff", async () => {
       const { card, labels } = await cardOf({
         files: [{ ...inside, diff: "+line\n".repeat(12) }], whole_with_files: true, summary: null,

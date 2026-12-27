@@ -19,7 +19,7 @@ export interface AgentChatQuestion {
 /** Rust `AgentChatFile`: a file a request changes, where the computer says it is. */
 export interface AgentChatFile {
   path: string;
-  /** This file's complete change on a computer that sends readable diffs. */
+  /** A complete change. An empty string means an empty file added or deleted. */
   diff?: string | null;
   /** `add`, `update` or `delete`, or what a later computer adds. */
   change: string;

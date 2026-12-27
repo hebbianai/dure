@@ -27,6 +27,10 @@ pub(super) fn permission_for_phone(
     payload: &Value,
 ) -> AgentChatPendingKind {
     let with_diffs = shows_chat_diffs && provider_id == "codex" && changes_files(payload);
+    let files = request_files(payload, with_diffs);
+    let has_diffs = files
+        .as_ref()
+        .is_some_and(|files| files.listed.iter().any(|file| file.diff.is_some()));
     let tool_name = text_field(payload.get("toolName")).or_else(|| said(payload, "toolName"));
     let (summary, says_all) = if provider_id == "claude" {
         claude_text(
@@ -34,7 +38,7 @@ pub(super) fn permission_for_phone(
             payload.get("input"),
         )
     } else {
-        presented_text(payload, with_diffs)
+        presented_text(payload, has_diffs)
     };
     // What a phone can show: a name on one line, a text with its lines.
     let named = tool_name
@@ -42,7 +46,7 @@ pub(super) fn permission_for_phone(
         .map(|name| bounded(printable(name, false), MAX_TOOL_NAME_BYTES));
     let shown = summary.as_deref().map(|text| printable(text, true));
     let says_everything = says_all
-        && (shown.is_some() || with_diffs)
+        && (shown.is_some() || has_diffs)
         && shown == summary
         && named == tool_name
         && tool_name.as_deref().is_none_or(is_drawn_as_written);
@@ -50,7 +54,6 @@ pub(super) fn permission_for_phone(
         payload.get("presentation").and_then(|says| says.get(flag)) == Some(&Value::Bool(true))
     };
     let allow_scope = said(payload, "allowScope");
-    let files = request_files(payload, with_diffs);
     // Even inside the workspace a summary alone cannot speak for a diff.
     // A file list says everything about one change only.
     let outside = files.as_ref().map(|files| files.outside);
@@ -520,6 +523,76 @@ mod tests {
     }
 
     #[test]
+    fn chat_diffs_agree_with_the_phone_on_visible_content() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../testdata/chat-diffs-v1.json")).unwrap();
+        let mut mismatches = Vec::new();
+        for case in cases {
+            let kind = &case["change"];
+            let mut payload =
+                file_change(json!({"files":[{"path":"/b","change":kind}], "whole":true}));
+            payload["input"]["changes"][0] =
+                json!({"path":"/b","kind":{"type":kind},"diff":case["diff"]});
+            let card = diff_card(&payload);
+            let visible = case["shown"] == true;
+            let diff = &card["files"][0]["diff"];
+            if visible != (card["whole_with_files"] == true)
+                || (visible && *diff != case["diff"])
+                || (!visible && !diff.is_null())
+            {
+                mismatches.push(case);
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn chat_diffs_keep_tabs_in_file_contents_but_never_in_a_path() {
+        for kind in ["add", "delete"] {
+            let mut payload =
+                file_change(json!({"files":[{"path":"/b","change":kind}], "whole":true}));
+            payload["input"]["changes"][0] =
+                json!({"path":"/b","kind":{"type":kind},"diff":"\ttext\n"});
+            let card = diff_card(&payload);
+            assert_eq!(card["whole_with_files"], true);
+            assert!(
+                card["files"][0]["diff"]
+                    .as_str()
+                    .unwrap()
+                    .contains("\ttext\n")
+            );
+            payload["presentation"]["files"][0]["path"] = json!("a\tb");
+            payload["input"]["changes"][0]["path"] = json!("a\tb");
+            assert!(diff_card(&payload)["whole_with_files"].is_null());
+        }
+    }
+
+    #[test]
+    fn chat_diffs_fall_back_to_bounded_text_only_when_none_cross() {
+        let mut payload =
+            file_change(json!({"files":[{"path":"/b","change":"add"}], "whole":true}));
+        payload["input"]["changes"][0]["diff"] = json!("x".repeat(25 * 1024));
+        let card = diff_card(&payload);
+        let old = serde_json::to_value(permission_for_phone(false, "codex", &payload)).unwrap();
+        assert_eq!(card["summary"], old["summary"]);
+        assert!(card["summary"].as_str().unwrap().len() <= MAX_SUMMARY_BYTES);
+        assert!(card["whole"].is_null() && card["whole_with_files"].is_null());
+        payload["presentation"]["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"a", "change":"add"}));
+        payload["input"]["changes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":"a","kind":{"type":"add"},"diff":"new\n"}));
+        let mixed = diff_card(&payload);
+        assert!(mixed["summary"].is_null());
+        assert!(mixed["files"][0]["diff"].is_null());
+        assert!(mixed["files"][1]["diff"].is_string());
+        assert!(mixed["whole"].is_null() && mixed["whole_with_files"].is_null());
+    }
+
+    #[test]
     fn chat_diffs_sign_whole_file_contents_and_keep_their_own_signs() {
         let mut payload =
             file_change(json!({"files":[{"path":"/b","change":"add"}], "whole":true}));
@@ -599,8 +672,8 @@ mod tests {
         assert!(card["whole"].is_null());
         assert_eq!(card["whole_with_files"], true);
         for invalid in [
-            "",
-            "+a\tb",
+            "+a b ",
+            "+a\rb",
             "+a\u{202e}b",
             "+a\u{200b}",
             "+abc\0",
@@ -612,7 +685,8 @@ mod tests {
             let shown = diff_card(&bad);
             assert!(shown["whole"].is_null() && shown["whole_with_files"].is_null());
             assert!(shown["files"][0]["diff"].is_null());
-            assert!(shown["summary"].is_null());
+            let old = serde_json::to_value(permission_for_phone(false, "codex", &bad)).unwrap();
+            assert_eq!(shown["summary"], old["summary"]);
         }
         for field in ["shortened", "binary", "truncated", "more", "scope", "extra"] {
             let mut bad = payload.clone();
