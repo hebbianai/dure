@@ -600,43 +600,46 @@ async fn settle_prepared_on(
         }
     };
     let session = &binding.interaction_session_id;
-    let rows = sqlx::query_as::<_, (String, String)>(
+    let rows = sqlx::query_as::<_, (String, Option<bool>)>(
         r#"
-        UPDATE agent_turn_effects SET
-          state = CASE WHEN ?6 AND json_extract(provider_receipt_json, '$.owner') IS NOT ?7
-                         AND json_extract(provider_receipt_json, '$.background') = 1
-                       THEN 'failed' ELSE 'uncertain' END,
-          provider_receipt_json = CASE WHEN ?8 AND json_type(provider_receipt_json, '$.background') IS NOT NULL
-                                       THEN json_object('errorCode', ?9) END,
-          updated_at_ms = MAX(updated_at_ms, ?4)
+        SELECT client_message_id, json_extract(provider_receipt_json, '$.background')
+        FROM agent_turn_effects
         WHERE interaction_session_id = ?1 AND runtime_generation = ?2 AND provider_epoch = ?3
-          AND state = 'prepared' AND (?5 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?7)
-        RETURNING client_message_id, state
+          AND state = 'prepared' AND (?4 OR json_extract(provider_receipt_json, '$.owner') IS NOT ?5)
+        ORDER BY timeline_sequence
         "#,
     )
     .bind(session.as_str())
     .bind(&binding.runtime.runtime_generation)
     .bind(&binding.runtime.provider_epoch)
-    .bind(at_ms)
     .bind(replacing)
-    .bind(continues && !queues_steers)
     .bind(*OWNER)
-    .bind(queues_steers)
-    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
     .fetch_all(&mut *connection)
     .await
     .map_err(|e| map_sqlx("recover_agent_turn_effects", e))?;
-    for (id, state) in rows {
-        if state == "failed" {
-            let id = AgentClientMessageIdV1::new(id)
-                .map_err(|e| corrupt_identifier("client_message_id", e))?;
-            if let Some(effect) = turn_effect_on(connection, session, &id).await? {
-                crate::agent_queued_steer::requeue_refused_on(
-                    connection, true, binding, &effect, at_ms,
-                )
-                .await?;
+    for (id, background) in rows {
+        let id = AgentClientMessageIdV1::new(id)
+            .map_err(|e| corrupt_identifier("client_message_id", e))?;
+        let mut effect = turn_effect_on(connection, session, &id)
+            .await?
+            .ok_or_else(|| storage("turn_effect_lost", "prepared turn effect disappeared"))?;
+        // The queue knows who sent a drain, even if an older backend
+        // marked every non-person drain as background. Only a direct
+        // steer needs the private bit to distinguish Dure from a CLI.
+        let sent = crate::agent_queued_steer::drain_sender_on(connection, &effect.intent).await?;
+        let own = sent.map_or(background == Some(true), |sent| !sent);
+        effect.state = if own && continues && !queues_steers {
+            AgentTurnEffectStateV1::Failed
+        } else {
+            if sent == Some(true) || (queues_steers && (sent.is_some() || background.is_some())) {
+                effect.provider_receipt = Some(serde_json::json!({
+                    "errorCode": dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                }));
             }
-        }
+            AgentTurnEffectStateV1::Uncertain
+        };
+        effect.updated_at_ms = at_ms;
+        write_turn_outcome_on(connection, binding, &effect, false, own).await?;
     }
     Ok(())
 }
@@ -3400,12 +3403,7 @@ async fn record_steer_intent_with_policy_on(
             provider_epoch, turn_id, intent_json, state, provider_receipt_json,
             timeline_sequence, updated_at_ms
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'prepared',
-            json_object('owner', ?9, 'background', ?10 OR EXISTS (
-                SELECT 1 FROM agent_queued_turns
-                WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'dispatched'
-                  AND NOT EXISTS (SELECT 1 FROM agent_person_inputs
-                                  WHERE interaction_session_id = ?1 AND client_message_id = ?2)
-            )), ?7, ?8)
+            json_object('owner', ?9, 'background', ?10), ?7, ?8)
         "#,
     )
     .bind(intent.interaction_session_id.as_str())
@@ -3780,6 +3778,29 @@ async fn complete_turn_effect_on(
     } else {
         receipt.timeline_cursor.sequence
     };
+    receipt.state = completion.state.clone();
+    receipt.provider_receipt = completion.provider_receipt.clone();
+    receipt.timeline_cursor.sequence = timeline_sequence;
+    receipt.updated_at_ms = completion.updated_at_ms;
+    write_turn_outcome_on(connection, &binding, &receipt, reserved, background).await?;
+    turn_effect_on(
+        connection,
+        &completion.interaction_session_id,
+        &completion.client_message_id,
+    )
+    .await?
+    .ok_or_else(|| storage("turn_effect_lost", "completed turn effect disappeared"))
+}
+
+/// A live reply and recovery settle the effect, its queue entry, the
+/// sender's diagnostic and the client mark in the same transaction.
+async fn write_turn_outcome_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    receipt: &AgentTurnEffectReceiptV1,
+    reserved: bool,
+    background: bool,
+) -> Result<(), DomainStoreErrorV1> {
     sqlx::query(
         r#"
         UPDATE agent_turn_effects
@@ -3788,61 +3809,54 @@ async fn complete_turn_effect_on(
         WHERE interaction_session_id = ?1 AND client_message_id = ?2
         "#,
     )
-    .bind(completion.interaction_session_id.as_str())
-    .bind(completion.client_message_id.as_str())
-    .bind(turn_state(&completion.state))
+    .bind(receipt.intent.interaction_session_id.as_str())
+    .bind(receipt.intent.client_message_id.as_str())
+    .bind(turn_state(&receipt.state))
     .bind(optional_json(
         "agent_turn_provider_receipt",
-        completion.provider_receipt.as_ref(),
+        receipt.provider_receipt.as_ref(),
     )?)
-    .bind(timeline_sequence)
-    .bind(completion.updated_at_ms)
+    .bind(receipt.timeline_cursor.sequence)
+    .bind(receipt.updated_at_ms)
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    if completion.state == AgentTurnEffectStateV1::Failed && !reserved {
-        if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
+    if !reserved {
+        if dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()) {
             // Nobody waits for the answer to a drain, and nothing gives the
             // input again: the conversation says so under a message that
             // someone sent (#4301). The effect keeps naming the message's
             // own row.
-            let sent = crate::agent_queued_steer::sent_drain_on(connection, &receipt.intent);
-            if sent.await? {
+            if crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
+                == Some(true)
+            {
                 append_admission_rows_on(
                     connection,
-                    &binding,
+                    binding,
                     &receipt.intent,
                     vec![AgentTimelineItemBodyV1::Error {
                         code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
                         message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
                     }],
-                    completion.updated_at_ms,
+                    receipt.updated_at_ms,
                     false,
                 )
                 .await?;
             }
-        } else {
+        } else if receipt.state == AgentTurnEffectStateV1::Failed {
             crate::agent_queued_steer::requeue_refused_on(
                 connection,
                 background,
-                &binding,
-                &receipt,
-                completion.updated_at_ms,
+                binding,
+                receipt,
+                receipt.updated_at_ms,
             )
             .await?;
         }
-    }
-    if !reserved {
         // A drain kept the mark of what a client sent for the lines above.
         crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
     }
-    turn_effect_on(
-        connection,
-        &completion.interaction_session_id,
-        &completion.client_message_id,
-    )
-    .await?
-    .ok_or_else(|| storage("turn_effect_lost", "completed turn effect disappeared"))
+    Ok(())
 }
 
 /// Use the same user or notice row and diagnostic as an unanswered probe.

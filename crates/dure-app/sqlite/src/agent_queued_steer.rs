@@ -191,17 +191,17 @@ async fn sender_on(
     .map_err(|error| map_sqlx("read_queued_input_sender", error))
 }
 
-/// Whether `intent` is a drain of input that someone sent. Its sender was
-/// answered when it was queued and does not wait for the steer's answer.
-pub(crate) async fn sent_drain_on(
+/// A drain keeps its sender marks until its outcome, even across a
+/// restart. Direct input and a queued start have no drain.
+pub(crate) async fn drain_sender_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
-) -> Result<bool, DomainStoreErrorV1> {
+) -> Result<Option<bool>, DomainStoreErrorV1> {
     if drained_on(connection, intent).await?.is_none() {
-        return Ok(false);
+        return Ok(None);
     }
     let (person, client) = sender_on(connection, intent).await?;
-    Ok(person || client)
+    Ok(Some(person || client))
 }
 
 pub(crate) struct Candidate {

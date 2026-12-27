@@ -250,15 +250,16 @@ async fn chat_wait(
 ) -> Result<Option<&'static str>, BackendDispatchError> {
     let ids = mention_ids(&opened.organization, &delivery.id);
     let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
-    // A recorded input is not provider acceptance. Keep the
-    // delivery notice after a crash leaves its effect uncertain.
-    if progress.effect.as_ref().is_some_and(|effect| {
-        matches!(
-            effect.state,
-            AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
-        ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
-    }) {
-        return Ok(Some("delivery.unconfirmed"));
+    // Send again is available for a lost reply, never for an open one.
+    if let Some(effect) = &progress.effect {
+        if effect.state == AgentTurnEffectStateV1::Prepared {
+            return Ok(Some("delivery.waiting"));
+        }
+        if effect.state == AgentTurnEffectStateV1::Uncertain
+            || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+        {
+            return Ok(Some(UNCONFIRMED));
+        }
     }
     let waiting = match &progress.input {
         Some(AgentInputReceiptV1::Queued { receipt }) => {
@@ -340,7 +341,8 @@ pub(crate) async fn waiting<'a>(
                 match status {
                     AgentTurnEffectStateV1::Accepted => {}
                     AgentTurnEffectStateV1::Failed => waits.push((delivery, "delivery.failed")),
-                    _ => waits.push((delivery, UNCONFIRMED)),
+                    AgentTurnEffectStateV1::Prepared => waits.push((delivery, "delivery.waiting")),
+                    AgentTurnEffectStateV1::Uncertain => waits.push((delivery, UNCONFIRMED)),
                 }
             } else if delivery.state == DeliveryState::Held
                 && agent_spawn_apply::structured_binding(&receipt).is_err()

@@ -6,6 +6,7 @@ use dure_app::{AgentSpawnJournalStateV1, AgentStartTurnIntentV1};
 #[derive(Default)]
 pub(in crate::workflow_tests) struct Starts {
     pub(in crate::workflow_tests) accept: AtomicBool,
+    pub(in crate::workflow_tests) lost: AtomicBool,
     replies: TurnReplies,
     count: AtomicUsize,
     pub(in crate::workflow_tests) closed: Notify,
@@ -30,7 +31,11 @@ impl AgentProviderCommands for Starts {
                     return Ok(json!({}));
                 }
                 return Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
-                    "connection_closed",
+                    if self.lost.load(Ordering::SeqCst) {
+                        dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE
+                    } else {
+                        "connection_closed"
+                    },
                     "closed",
                 ));
             }

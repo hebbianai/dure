@@ -2312,7 +2312,7 @@ async fn old_order_from_another_computer_leaves_notices_and_questions_unread() {
     assert_eq!(row["asking"], 1);
 }
 
-async fn late_work_start(accepted: bool) {
+async fn late_work_start(accepted: bool, lost: bool) {
     use dure_app::{
         AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineMutationV1,
         AgentTurnEffectStateV1,
@@ -2345,8 +2345,9 @@ async fn late_work_start(accepted: bool) {
     assert!(!finish().await.unwrap().posted);
     assert_eq!(
         page().await[0]["notDelivered"][0]["limit"],
-        "delivery.unconfirmed"
+        "delivery.waiting"
     );
+    provider.lost.store(lost, Ordering::SeqCst);
     provider.accept.store(accepted, Ordering::SeqCst);
     provider.closed.notify_one();
     let binding = state
@@ -2377,7 +2378,9 @@ async fn late_work_start(accepted: bool) {
         .unwrap();
     assert_eq!(
         deliveries[0].state,
-        if accepted {
+        if lost {
+            DeliveryState::Held
+        } else if accepted {
             DeliveryState::Taken
         } else {
             DeliveryState::Dropped
@@ -2387,7 +2390,11 @@ async fn late_work_start(accepted: bool) {
     if !accepted {
         assert_eq!(
             page().await[0]["notDelivered"][0]["limit"],
-            "delivery.failed"
+            if lost {
+                "delivery.unconfirmed"
+            } else {
+                "delivery.failed"
+            }
         );
         return;
     }
@@ -2442,9 +2449,14 @@ async fn late_work_start(accepted: bool) {
 
 #[tokio::test]
 async fn late_work_start_acceptance() {
-    late_work_start(true).await;
+    late_work_start(true, false).await;
 }
 #[tokio::test]
 async fn late_work_start_refusal() {
-    late_work_start(false).await;
+    late_work_start(false, false).await;
+}
+
+#[tokio::test]
+async fn late_work_start_lost() {
+    late_work_start(false, true).await;
 }

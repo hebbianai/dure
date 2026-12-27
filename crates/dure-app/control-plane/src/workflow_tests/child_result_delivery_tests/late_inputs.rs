@@ -11,6 +11,7 @@ enum Reply {
     Disconnected,
     Stopped,
     Work,
+    Queued,
     EndFirst,
     DeadlineFirst,
 }
@@ -51,7 +52,7 @@ async fn check(child: bool, reply: Reply) {
                 )
                 .unwrap();
                 let end = Message::Text(completed.to_string().into());
-                if matches!(reply, Reply::EndFirst) {
+                if matches!(reply, Reply::EndFirst | Reply::Queued) {
                     socket.send(end.clone()).await.unwrap();
                     while crate::agent_conversation_outcome::read_tail(&store, &target, 1)
                         .await
@@ -100,7 +101,7 @@ async fn check(child: bool, reply: Reply) {
                         response =
                             json!({"id":request["id"],"error":{"code":-32600,"message":"refused"}})
                     }
-                    Reply::Accepted => {}
+                    Reply::Accepted | Reply::Queued => {}
                 }
                 socket
                     .send(Message::Text(response.to_string().into()))
@@ -171,6 +172,39 @@ async fn check(child: bool, reply: Reply) {
         .agent_conversation_runtimes
         .register(binding.clone(), bridge)
         .unwrap();
+    if matches!(reply, Reply::Queued) {
+        let input = input_intent(&binding, "queued".into(), "A message".into()).unwrap();
+        state
+            .agent_conversations
+            .queue_input(
+                &input,
+                dure_app::AgentQueuedInputRouteV1::Backend(None),
+                None,
+            )
+            .await
+            .unwrap();
+        let drain = state.agent_conversations.start_queued_turn(&binding).await;
+        assert_eq!(
+            drain.unwrap().unwrap().state,
+            AgentTurnEffectStateV1::Uncertain
+        );
+        let id = id.await.unwrap();
+        release.send(()).unwrap();
+        let effect = || state.store.agent_input_effect(session, &id);
+        eventually(async || {
+            effect().await.unwrap().unwrap().state != AgentTurnEffectStateV1::Prepared
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            effect().await.unwrap().unwrap().state,
+            AgentTurnEffectStateV1::Accepted
+        );
+        assert!(busy.queue(&state).await.is_empty());
+        peer.abort();
+        handler.abort();
+        return;
+    }
     let hand = || {
         AgentInbox::Conversation(binding.clone()).hand(
             &state,
@@ -395,4 +429,9 @@ async fn late_background_steer_after_turn_end() {
 #[tokio::test]
 async fn late_background_steer_before_turn_end() {
     check(false, Reply::DeadlineFirst).await;
+}
+
+#[tokio::test]
+async fn queued_backend_steer_keeps_its_reply_even_after_turn_end() {
+    check(false, Reply::Queued).await;
 }

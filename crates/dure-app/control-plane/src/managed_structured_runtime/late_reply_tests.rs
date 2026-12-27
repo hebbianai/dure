@@ -554,6 +554,8 @@ async fn attach_recovers_abandoned_effects_only() {
             assert_eq!(effect.state, expected, "{name}");
         }
         assert_eq!(f.queued().await, 1);
+        let page = conformance_support::page(&f.manager.conversation_service, &f.binding).await;
+        assert_eq!(unconfirmed_lines(&page), ["client-queued"]);
         assert_eq!(f.asked("turn/steer"), 0);
     }
 }
@@ -607,4 +609,152 @@ async fn late_direct_steer_refusal_is_visible_without_resending() {
     assert_eq!(page.active_turn.unwrap().turn_id, chat.intent.turn_id);
     assert!(page.rows.iter().any(|row|row.item.client_message_id.as_ref()==Some(&second.client_message_id) &&
         matches!(&row.item.body,dure_app::AgentTimelineItemBodyV1::Error{message,..} if message.contains("refused"))));
+}
+
+fn unconfirmed_lines(page: &dure_app::AgentTimelinePageV1) -> Vec<&str> {
+    page.rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            dure_app::AgentTimelineItemBodyV1::Error { code, message }
+                if code == dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE =>
+            {
+                assert_eq!(message, dure_app::AGENT_INPUT_UNCONFIRMED_WORDS);
+                Some(row.item.client_message_id.as_ref().unwrap().as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SteerAnswer {
+    Taken,
+    Refused,
+    Disconnected,
+}
+
+async fn queued_steer_after_deadline(person: bool, answer: SteerAnswer) {
+    use dure_app::{AgentInputOriginV1, AgentQueuedInputRouteV1};
+    let chat = Chat::attached(Codex).await;
+    chat.api
+        .start_turn_intent(&chat.intent, None)
+        .await
+        .unwrap();
+    let binding = &chat.f.binding;
+    let input = conformance_support::turn_intent(binding, "two", "second");
+    chat.api
+        .queue_input(
+            &input,
+            AgentQueuedInputRouteV1::Backend(None),
+            person.then_some(AgentInputOriginV1::Person),
+        )
+        .await
+        .unwrap();
+    chat.f.held.send_replace(Some("turn/steer"));
+    let api = chat.api.clone();
+    let target = binding.clone();
+    let task = tokio::spawn(async move { api.start_queued_turn(&target).await });
+    timeout(PROCESS_WAIT, chat.f.wait_asked("turn/steer"))
+        .await
+        .unwrap();
+    pass(31).await;
+    let effect = || {
+        chat.f
+            .manager
+            .store
+            .agent_input_effect(&binding.interaction_session_id, &input.client_message_id)
+    };
+    let page = || conformance_support::page(&chat.f.manager.conversation_service, binding);
+    let result = timeout(PROCESS_WAIT, task).await.unwrap().unwrap();
+    assert_eq!(effect().await.unwrap().unwrap().state, State::Prepared);
+    assert_eq!(result.unwrap().unwrap().state, State::Uncertain);
+    assert!(unconfirmed_lines(&page().await).is_empty());
+    assert_eq!(chat.f.queued().await, 0);
+    assert!(chat.api.start_queued_turn(binding).await.unwrap().is_none());
+
+    let refusal = match answer {
+        SteerAnswer::Taken => None,
+        SteerAnswer::Refused => Some("turn/steer"),
+        SteerAnswer::Disconnected => Some("disconnect"),
+    };
+    chat.f.refused.send_replace(refusal);
+    chat.f.held.send_replace(None);
+    let settled = timeout(PROCESS_WAIT, async {
+        loop {
+            let kept = effect().await.unwrap().unwrap();
+            if kept.state != State::Prepared {
+                break kept;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let unconfirmed = person && matches!(answer, SteerAnswer::Disconnected);
+    assert_eq!(
+        settled.state,
+        if refusal.is_none() {
+            State::Accepted
+        } else {
+            State::Failed
+        }
+    );
+    assert_eq!(
+        dure_app::agent_input_is_unconfirmed(settled.provider_receipt.as_ref()),
+        unconfirmed
+    );
+    let page = page().await;
+    assert_eq!(
+        unconfirmed_lines(&page),
+        if unconfirmed {
+            vec!["client-two"]
+        } else {
+            vec![]
+        }
+    );
+    let copies = page
+        .queued_inputs
+        .inputs
+        .iter()
+        .map(|i| i.client_message_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        copies,
+        if refusal.is_some() && !unconfirmed {
+            vec!["client-two-queued"]
+        } else {
+            vec![]
+        }
+    );
+    assert_eq!(chat.f.asked("turn/steer"), 1);
+}
+
+#[tokio::test]
+async fn queued_person_steer_after_deadline_taken() {
+    queued_steer_after_deadline(true, SteerAnswer::Taken).await;
+}
+
+#[tokio::test]
+async fn queued_person_steer_after_deadline_refused() {
+    queued_steer_after_deadline(true, SteerAnswer::Refused).await;
+}
+
+#[tokio::test]
+async fn queued_person_steer_after_deadline_disconnected() {
+    queued_steer_after_deadline(true, SteerAnswer::Disconnected).await;
+}
+
+#[tokio::test]
+async fn queued_backend_steer_after_deadline_taken() {
+    queued_steer_after_deadline(false, SteerAnswer::Taken).await;
+}
+
+#[tokio::test]
+async fn queued_backend_steer_after_deadline_refused() {
+    queued_steer_after_deadline(false, SteerAnswer::Refused).await;
+}
+
+#[tokio::test]
+async fn queued_backend_steer_after_deadline_disconnected() {
+    queued_steer_after_deadline(false, SteerAnswer::Disconnected).await;
 }

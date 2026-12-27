@@ -69,6 +69,14 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
                 .unwrap()
                 .unwrap()
         };
+        // Work must not offer Send again while the provider may still reply.
+        let open = personal::query(&chat.state, None, &personal::latest(&notes))
+            .await
+            .unwrap();
+        assert_eq!(
+            open["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.waiting",
+            "{open}"
+        );
         replace_runtime(&chat.state, binding, chat.provider.clone()).await;
         let read = personal::query(&chat.state, None, &personal::latest(&notes))
             .await

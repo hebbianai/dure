@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use SteerPolicy::{Background, Direct, Work};
+use SteerPolicy::{Background, Direct, Drain, Work};
 use TurnCommand::{Start, Steer};
 use dure_app::{
     AgentCompletePendingAnswerV1, AgentCompleteTurnEffectV1, AgentHistoryHydrationAuthorityV1,
@@ -107,16 +107,19 @@ pub(crate) enum SteerPolicy {
     /// itself. Whoever sent the message is shown that it may not have
     /// arrived, and decides.
     Direct,
-    /// Work and queued sends retry a refusal but leave uncertainty to the sender.
+    /// Work retries a refusal but leaves uncertainty to the sender.
     Work,
     /// A refusal, so the input is queued again. Nobody would send Dure's
     /// own input again.
     Background,
+    /// A drain keeps waiting for its own reply even if the turn ends.
+    /// Only a lost reply needs the sender marks from the claim.
+    Drain { sent: bool },
 }
 
 impl SteerPolicy {
     fn records(self, error: AgentProviderCommandErrorV1) -> AgentProviderCommandErrorV1 {
-        if self != Background && error.code == STEER_UNANSWERED {
+        if matches!(self, Direct | Work | Drain { sent: true }) && error.code == STEER_UNANSWERED {
             AgentProviderCommandErrorV1::new(
                 dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE,
                 format!(
@@ -880,7 +883,7 @@ where
             // for this steer. What someone sent is unconfirmed all the same:
             // its provider may have taken it and is not given it twice, and
             // the store says so under the message (#4301).
-            let policy = if steer.sent { Work } else { Background };
+            let policy = Drain { sent: steer.sent };
             return self
                 .execute_turn(provider, steer.effect, None, Steer(policy))
                 .await
@@ -1030,8 +1033,8 @@ where
                     until,
                 )));
             }
-            // A background steer waits for both the caller's deadline and
-            // the turn's end, in either order, even if the caller leaves.
+            // Direct background input waits for both the caller's deadline
+            // and the turn's end, in either order, even if the caller leaves.
             let deadline = tokio::time::sleep_until(until).shared();
             let wait = deadline.clone();
             let task = tokio::spawn(async move {
