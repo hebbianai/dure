@@ -24,6 +24,8 @@ import { createAccountRecoveryClient, type RecoverySnapshot } from "@/lib/ipc/du
 import { type RestingAgents, readRestingAgents } from "@/lib/ipc/dureAgentResting";
 import { noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { isLocalBackendAwaited, onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { type AppState, useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -83,6 +85,9 @@ export interface AgentRecoveryWaitRuntimeDependencies {
 	/** Called when the Agents or the projects they belong to change. */
 	subscribe: (listener: () => void) => () => void;
 	readWaits: (backendProfileId: string) => Promise<BackendAgentLists>;
+	/** Whether that backend is known not to be there yet: what it owns stays
+	 * unknown then, however many reads fail (#4418). */
+	awaited: (backendProfileId: string) => boolean;
 	publish: (facts: AgentRecoveryFacts) => void;
 	/** Called with a backend to read again now (`refreshAgentRecovery`). */
 	subscribeRefresh: (listener: RefreshListener) => () => void;
@@ -117,15 +122,18 @@ const defaultDependencies: AgentRecoveryWaitRuntimeDependencies = {
 		]);
 		return { ...lists, ...(resting ? { resting } : {}) };
 	},
+	awaited: isLocalBackendAwaited,
 	publish: (facts) => useAgentAttention.getState().setRecoveryFacts(facts),
 	subscribeRefresh: (listener) => {
 		refreshListeners.add(listener);
 		const stopEnds = useAgentAttention.subscribe((state, previous) => {
 			if (endedOnError(previous.displayStates, state.displayStates)) listener();
 		});
+		const stopUps = onLocalBackendUp(() => listener(LOCAL_BACKEND_PROFILE));
 		return () => {
 			refreshListeners.delete(listener);
 			stopEnds();
+			stopUps();
 		};
 	},
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
@@ -271,7 +279,8 @@ export function installAgentRecoveryWaitRuntime(
 				// keeps what it last said for a while, then says nothing.
 				() => {
 					const previous = reported.get(profileId);
-					const failures = (previous?.failures ?? 0) + 1;
+					const failed = (previous?.failures ?? 0) + 1;
+					const failures = deps.awaited(profileId) ? Math.min(failed, RECOVERY_FAILED_READS_KEPT) : failed;
 					reported.set(
 						profileId,
 						previous?.lists && failures <= RECOVERY_FAILED_READS_KEPT

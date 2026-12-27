@@ -20,6 +20,8 @@ import {
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { supportsSecretUntil } from "@/lib/team/teamModel";
 import { secretWorkspaceOpened } from "@/lib/team/direct/secretEnds";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { onLocalBackendUp } from "@/lib/platform/previousBackend";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { directSources } from "@/lib/team/direct/directServers";
 import { useStore } from "@/store";
@@ -88,8 +90,12 @@ function followSources(list: DirectConversations): () => void {
 			}
 		},
 	});
+	// What couldn't be read while this computer's backend started is read now,
+	// not after the pause those tries came to (#4418).
+	const stopUps = onLocalBackendUp(() => list.again(LOCAL_BACKEND_PROFILE));
 	void tell();
 	return () => {
+		stopUps();
 		stopMarks();
 		turn += 1;
 		unfollow();
