@@ -32,6 +32,7 @@
 // in backend-removal-scenes.ts. `agents-gone` is the Work list with agents on a
 // backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
+import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
@@ -62,7 +63,10 @@ import {
 import "@/index.css";
 
 const query = new URLSearchParams(location.search);
-const scene = query.get("scene") ?? "page";
+const requested = query.get("scene") ?? "page";
+// commands-{en,ko}-{on,off,shared,shared-off,paired,absent} shows the whole dialog.
+const commands = /^commands-(en|ko)-(on|off|shared|shared-off|paired|absent)$/.exec(requested);
+const scene = commands ? (commands[2].startsWith("shared") ? "shared-both" : "shared") : requested;
 const pins = scene.startsWith("pins-");
 const removes = isRemovalScene(scene);
 /** Two Hosts of one backend. */
@@ -73,7 +77,7 @@ const both = [
 	"shared-stopped",
 	"shared-relay",
 ].includes(scene);
-const lang = (query.get("lang") ?? "en") as Lang;
+const lang = (commands?.[1] ?? query.get("lang") ?? "en") as Lang;
 const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
@@ -275,6 +279,12 @@ const bridge = (window as unknown as {
 }).__TAURI_INTERNALS__;
 const canned = bridge.invoke.bind(bridge);
 bridge.invoke = (cmd, args) => {
+	if (cmd === "hub_server_id_notices") return Promise.resolve([]);
+	if (cmd === "hub_devices") {
+		if (!commands || commands[2] === "absent") return Promise.resolve([]);
+		const held_hosts = commands[2] === "paired" ? [{ box_id: HOSTS[0].id, device_id: "there" }] : [];
+		return Promise.resolve([{ device_id: "here", label: "Pixel", held_hosts }]);
+	}
 	if (cmd === "dure_backend_setup_check") {
 		if (scene === "confirm-key")
 			return Promise.reject({
@@ -334,9 +344,10 @@ bridge.invoke = (cmd, args) => {
 	}
 	// This computer's backend keeps no consent yet, but where two Hosts share
 	// one: every row says messages from its agents are off.
+	const operation = (args as { operation?: string } | undefined)?.operation;
 	if (
 		cmd === "dure_backend_request" &&
-		(args as { operation?: string } | undefined)?.operation === "client_link.consents"
+		(operation === "client_link.consents" || operation === "workspace_environment.invoke")
 	) {
 		const routeAuthority = testDureBackendRouteAuthority("dure-local", "local-qa", "local");
 		return Promise.resolve({
@@ -344,13 +355,15 @@ bridge.invoke = (cmd, args) => {
 			backendId: "dure-local",
 			backendGeneration: "local-qa",
 			routeAuthority,
-			result: {
-				schemaVersion: 1,
-				asks: "presence",
-				keyUsable: true,
-				consents: CONSENTS,
-				...(scene === "shared-relay" && { passesRelays: true, relays: RELAYS }),
-			},
+			result: operation === "workspace_environment.invoke"
+				? { schemaVersion: 1, proAvailable: false, environments: [] }
+				: {
+					schemaVersion: 1,
+					asks: "presence",
+					keyUsable: true,
+					consents: CONSENTS,
+					...(scene === "shared-relay" && { passesRelays: true, relays: RELAYS }),
+				},
 		});
 	}
 	return canned(cmd, args);
@@ -403,6 +416,8 @@ function seed() {
 				? [gpu, lab, laptop]
 				: scene === "jump-hosts"
 					? JUMP_HOSTS.map(({ hostOf }) => hostOf)
+				: commands
+					? (both ? [build, TWIN] : [build])
 				: scene === "shared" || both
 					? [build, TWIN, gpu]
 					: scene === "gone"
@@ -411,6 +426,11 @@ function seed() {
 						? [...hosts, ...REPLACED_ELSEWHERE]
 						: hosts,
 	});
+	if (commands) {
+		useStore.getState().setNotifyPrefs({
+			commandMessagesOff: ["off", "shared-off", "paired"].includes(commands[2]) ? ["build-box"] : [],
+		});
+	}
 	const [nas, edge] = REPLACED_ELSEWHERE;
 	useBackendCompatibilityStore.setState({
 		compatibility: {
@@ -571,7 +591,11 @@ async function render() {
 	document.documentElement.lang = lang;
 	seed();
 	createRoot(document.getElementById("root") as HTMLElement).render(
-		scene === "add-host" ? (
+		commands ? (
+			<main data-fixture-scene={requested}>
+				<SettingsDialog initialPage="servers" onClose={() => {}} />
+			</main>
+		) : scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
 		) : scene === "remove-host" || scene === "remove-shared" ? (
 			<aside

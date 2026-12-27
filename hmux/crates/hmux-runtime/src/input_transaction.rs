@@ -412,7 +412,6 @@ impl InputAdmission {
 
     /// The text of a fresh prompt its sender asked the Host to hold for its
     /// start (`held_fresh_prompt`), or `None` for every other write.
-    #[cfg(unix)]
     pub(crate) fn held_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
         match self {
             Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
@@ -420,14 +419,14 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => None,
+            | Self::DraftResolution { .. } => None,
+            #[cfg(unix)]
+            Self::BriefResubmit => None,
         }
     }
 
     /// Whether this is a fresh brief whose attempt is over in the Host
     /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
-    #[cfg(unix)]
     pub(crate) fn fresh_prompt_attempt_over(
         &self,
         host: &SessionHost,
@@ -438,14 +437,14 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => false,
+            | Self::DraftResolution { .. } => false,
+            #[cfg(unix)]
+            Self::BriefResubmit => false,
         }
     }
 
     /// The same admission for the Host's own write of a held prompt: each
     /// pass waits `pass` for its start, and it is never held again.
-    #[cfg(unix)]
     pub(crate) fn for_held_write(&self, pass: Duration) -> Self {
         match self {
             Self::AgentPrompt(prompt) => Self::AgentPrompt(ParsedAgentPromptAdmission {
@@ -526,7 +525,6 @@ impl InputAdmission {
     /// draft-guarded write waits while the terminal's input is the person's.
     /// The bounded wait outside the PTY writer and the check under it, once
     /// the provider's output is settled, read this one answer.
-    #[cfg(unix)]
     pub(crate) fn host_readiness(
         &self,
         host: &SessionHost,
@@ -548,8 +546,9 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. }
-            | Self::BriefResubmit => AgentPromptAdmission::Eligible,
+            | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
+            #[cfg(unix)]
+            Self::BriefResubmit => AgentPromptAdmission::Eligible,
         })
     }
 
@@ -758,13 +757,10 @@ impl PtyWriteOutcome {
 mod prepared;
 pub(crate) use prepared::{InputStep, PreparedInput};
 
-/// Windows supplies one complete blocking write; Unix advances the same
-/// transaction in nonblocking steps without retaining Host state while waiting.
-#[cfg(any(windows, test))]
 /// Applies one input with a writer that completes synchronously, as the
-/// Windows Host does. It can not apply the provider's readable output before
-/// deciding, so its read is `Unsettled`, and an approval's answer goes out
-/// only once the provider wrote nothing for a while.
+/// Windows Host does. Unix advances the same transaction in nonblocking steps
+/// without retaining Host state while waiting.
+#[cfg(any(windows, test))]
 pub(crate) fn apply_input_transaction(
     host: &mut SessionHost,
     fence: &SessionFence,
@@ -774,8 +770,34 @@ pub(crate) fn apply_input_transaction(
     admission: InputAdmission,
     write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
 ) -> Result<InputTransaction, InputTransactionFailure> {
-    let mut prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
-    match prepared.advance(host, fence, scanner, ProgramStatusRead::Unsettled, write)? {
+    let prepared = PreparedInput::new(host, fence, input, input_effect, admission)?;
+    complete_synchronously(
+        prepared,
+        host,
+        fence,
+        scanner,
+        std::time::Instant::now(),
+        write,
+    )
+}
+
+/// Writes `prepared` whole, decided at `now`. The writer can not apply the
+/// provider's readable output before deciding, so an approval's answer, and a
+/// key of the person's that is to count as a dialog's answer, need a provider
+/// that wrote nothing for a while (`SessionHost::read_without_settling`).
+#[cfg(any(windows, test))]
+pub(crate) fn complete_synchronously(
+    mut prepared: PreparedInput<'_>,
+    host: &mut SessionHost,
+    fence: &SessionFence,
+    scanner: &mut SubmitScanner,
+    now: std::time::Instant,
+    write: impl FnOnce(&[u8]) -> PtyWriteOutcome,
+) -> Result<InputTransaction, InputTransactionFailure> {
+    let read = host
+        .read_without_settling(fence, now)
+        .unwrap_or(ProgramStatusRead::Unsettled);
+    match prepared.advance(host, fence, scanner, read, write)? {
         InputStep::Complete(transaction) => Ok(transaction),
         InputStep::Pending(_runtime_state) => {
             unreachable!("a synchronous writer must report completion")

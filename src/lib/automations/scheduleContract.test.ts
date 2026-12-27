@@ -454,6 +454,9 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			);
 			expect(saysWhyNotStarted(notSent(errorCode))).toBe(true);
 		}
+		const unconfirmed = notSent("agent_conversation_turn_unconfirmed");
+		expect(occurrenceStatus(unconfirmed)).toBe(t("ipc.agentConversation.deliveryUnconfirmed"));
+		expect(saysWhyNotStarted(unconfirmed)).toBe(true);
 		// A reason this app has no words for stays visible as its code.
 		expect(occurrenceStatus(notSent("schedule_prompt_new"))).toBe(
 			text("automations.agentPrompt.notSent"),

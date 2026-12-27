@@ -144,7 +144,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "Supprimer '{name}' et ne plus faire confiance à sa clé ?",
 	"ssh.removeHost.failedTitle": "Échec de la suppression de l'hôte SSH",
 	"ssh.removeHost.keepsRemoteData": "Les dossiers distants et les worktrees ne sont pas supprimés.",
-	"ssh.removeHost.keepsBackend": "Son backend y reste.",
+	"ssh.removeHost.keepsBackend": "Son backend y reste, et les comptes connectés là-bas le restent.",
 	"ssh.removeHost.backendFirst": "Retirer d'abord son backend…",
 	"ssh.removeHost.messagesStop": "Les messages de ses agents vers les vôtres s'arrêtent.",
 	"ssh.removeHost.messagesStopAlso": "Les messages de ses agents vers les vôtres s'arrêtent, pour {hosts} aussi.",

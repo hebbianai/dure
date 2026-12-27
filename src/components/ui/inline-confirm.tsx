@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { ConfirmationButton } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils";
  * surfaces or needs additional choices (e.g. worktree deletion options). */
 export function InlineConfirmRow({
 	question,
+	children = question,
 	confirmLabel,
 	cancelLabel,
 	onConfirm,
@@ -25,6 +26,9 @@ export function InlineConfirmRow({
 	className,
 }: {
 	question: string;
+	/** The question's own words as the caller draws them, where a name in it
+	 * breaks its lines its own way. */
+	children?: ReactNode;
 	/** Shows every line of the question at the row's full width, with the
 	 * buttons below, where each sentence matters; otherwise it stops at two
 	 * lines beside them. */
@@ -74,7 +78,7 @@ export function InlineConfirmRow({
 					wholeQuestion ? "[overflow-wrap:anywhere]" : "line-clamp-2",
 				)}
 			>
-				{question}
+				{children}
 				{instead && (
 					<button
 						type="button"

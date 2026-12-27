@@ -11,6 +11,14 @@ const start: FailedStart = {
 const remove = (sheet: HTMLElement) => sheet.querySelector<HTMLButtonElement>("[data-remove]");
 
 describe("a failed start's sheet", () => {
+	it("shows a declined folder alone in muted text", () => {
+		const sheet = renderFailedStart({ ...start, stage: "folder_not_trusted", reason: undefined }, () => {}, () => {});
+		expect(sheet.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.folderNotTrusted"));
+		expect(sheet.querySelector(".failed-start__reason--muted")).toBeTruthy();
+		expect(sheet.querySelector(".session-row__badge")).toBeNull();
+		expect(remove(sheet)?.disabled).toBe(false);
+	});
+
 	it("asks to remove exactly the failure it shows", () => {
 		const ask = vi.fn();
 		const sheet = renderFailedStart(start, () => {}, ask);
@@ -20,8 +28,10 @@ describe("a failed start's sheet", () => {
 	});
 
 	it("says that the start failed when a newer computer names a step this phone doesn't know", () => {
-		const sheet = renderFailedStart({ ...start, stage: "other", reason: undefined }, () => {}, () => {});
-		expect(sheet.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.general"));
+		for (const reason of [undefined, start.reason]) {
+			const sheet = renderFailedStart({ ...start, stage: "other", reason }, () => {}, () => {});
+			expect(sheet.querySelector(".failed-start__reason")?.textContent).toBe(t("agents.startFailure.general"));
+		}
 	});
 
 	it("says why Remove is off while the computer can't be reached", () => {

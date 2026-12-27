@@ -144,7 +144,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "移除 '{name}' 并停止信任它的密钥？",
 	"ssh.removeHost.failedTitle": "移除 SSH 主机失败",
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
-	"ssh.removeHost.keepsBackend": "它的后端会留在那里。",
+	"ssh.removeHost.keepsBackend": "它的后端会留在那里，在那里完成的登录也会保留。",
 	"ssh.removeHost.backendFirst": "先移除它的后端…",
 	"ssh.removeHost.messagesStop": "那里的智能体发给你的智能体的消息会停止。",
 	"ssh.removeHost.messagesStopAlso": "那里的智能体发给你的智能体的消息会停止，{hosts} 也一样。",

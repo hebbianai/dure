@@ -414,36 +414,532 @@ fn fault_rolls_back_published_files_and_never_puts_mcp_secrets_in_the_error() {
     fixture.converge(&fixture.b).unwrap();
 }
 
-#[test]
-fn malformed_registered_source_pauses_convergence_without_advancing_the_authority() {
+/// `.claude.json.lock` beside a source's file, as Claude makes it.
+fn claude_lock(fixture: &Fixture, source: &str) -> PathBuf {
+    let lock = fixture.path(source).with_file_name(".claude.json.lock");
+    std::fs::create_dir(&lock).unwrap();
+    lock
+}
+
+fn servers(fixture: &Fixture, source: &str) -> Vec<String> {
+    let document = fixture.read(source);
+    let servers = document["mcpServers"].as_object();
+    servers.map_or(Vec::new(), |servers| servers.keys().cloned().collect())
+}
+
+fn put_server(fixture: &Fixture, source: &str, name: &str, definition: Value) {
+    fixture.edit(source, |document| {
+        object_at(document, "mcpServers").insert(name.into(), definition);
+    });
+}
+
+fn manifest(fixture: &Fixture) -> Value {
+    serde_json::from_slice(&std::fs::read(fixture.accounts.join(MANIFEST_FILE)).unwrap()).unwrap()
+}
+
+fn left_out(fixture: &Fixture) -> Value {
+    let record = std::fs::read(fixture.accounts.join(LEFT_OUT_FILE)).unwrap();
+    serde_json::from_slice::<Value>(&record).unwrap()["accounts"].clone()
+}
+
+/// The home and both accounts, which all know `kept`.
+fn shared() -> Fixture {
     let fixture = Fixture::new();
     for source in ["default", "a", "b"] {
-        fixture.write(
-            source,
-            identity(source, json!({ "retained": server("retained") })),
-        );
+        fixture.write(source, identity(source, json!({ "kept": server("kept") })));
     }
     fixture.converge(&fixture.a).unwrap();
-    let default_before = std::fs::read(fixture.path("default")).unwrap();
-    let manifest = fixture.accounts.join(MANIFEST_FILE);
-    let manifest_before = std::fs::read(&manifest).unwrap();
-
-    fixture.edit("a", |document| {
-        document
-            .get_mut("mcpServers")
-            .and_then(Value::as_object_mut)
-            .unwrap()
-            .remove("retained");
-    });
-    std::fs::write(fixture.path("b"), b"not-json").unwrap();
-    let error = fixture.converge(&fixture.a).unwrap_err();
-
-    assert!(error.starts_with("credential_shared_state_source_invalid:"));
     assert_eq!(
-        std::fs::read(fixture.path("default")).unwrap(),
-        default_before
+        manifest(&fixture)["sources"],
+        json!(["claude-a", "claude-b", "default"])
     );
-    assert_eq!(std::fs::read(manifest).unwrap(), manifest_before);
+    fixture
+}
+
+const SETTINGS_LEFT: LeftUndone = LeftUndone::ClaudeSettings;
+
+/// Claude has read its file and writes that older copy back, with a server of
+/// its own, `after` a launch began to share one from another account.
+fn a_claude_puts_its_older_copy_back(after: Duration) -> (Fixture, Vec<LeftUndone>) {
+    let fixture = shared();
+    put_server(&fixture, "a", "from-a", server("a"));
+    let lock = claude_lock(&fixture, "b");
+    let mut older = fixture.read("b");
+    older["mcpServers"]["from-b"] = server("b");
+    let reported = std::thread::scope(|scope| {
+        let launch = scope.spawn(|| {
+            fixture.converge(&fixture.a).unwrap();
+            left_undone::take_reported()
+        });
+        std::thread::sleep(after);
+        fixture.write("b", older);
+        std::fs::remove_dir(&lock).unwrap();
+        launch.join().unwrap()
+    });
+    (fixture, reported)
+}
+
+#[test]
+fn a_server_survives_claude_putting_its_older_copy_back() {
+    let (fixture, reported) = a_claude_puts_its_older_copy_back(Duration::from_millis(300));
+    assert_eq!(reported, []);
+    fixture.converge(&fixture.b).unwrap();
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(&fixture, source), ["from-a", "from-b", "kept"]);
+    }
+}
+
+#[test]
+fn an_account_left_out_for_its_lock_is_not_taken_for_one_that_removed_a_server() {
+    let (fixture, reported) = a_claude_puts_its_older_copy_back(Duration::from_millis(3500));
+    assert_eq!(reported, [SETTINGS_LEFT]);
+    assert_eq!(
+        manifest(&fixture)["sources"],
+        json!(["claude-a", "default"])
+    );
+    assert_eq!(servers(&fixture, "default"), ["from-a", "kept"]);
+    assert_eq!(servers(&fixture, "b"), ["from-b", "kept"]);
+
+    fixture.converge(&fixture.b).unwrap();
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(&fixture, source), ["from-a", "from-b", "kept"]);
+    }
+}
+
+#[test]
+fn a_launch_waits_once_for_all_held_locks_and_leaves_them_there() {
+    let fixture = shared();
+    put_server(&fixture, "a", "from-a", server("a"));
+    let locks = ["default", "b"].map(|source| claude_lock(&fixture, source));
+    let start = Instant::now();
+    fixture.converge(&fixture.a).unwrap();
+    let waited = start.elapsed();
+    assert!(waited >= ROUND_WAIT, "{waited:?}");
+    assert!(waited < ROUND_WAIT * 2, "{waited:?}");
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT; 2]);
+    assert!(locks.iter().all(|lock| lock.is_dir()));
+    assert!(!fixture.a.join(".claude.json.lock").exists());
+    assert_eq!(manifest(&fixture)["sources"], json!(["claude-a"]));
+    assert_eq!(servers(&fixture, "default"), ["kept"]);
+
+    // The home is back like any account, with what the others did meanwhile.
+    for lock in &locks {
+        std::fs::remove_dir(lock).unwrap();
+    }
+    fixture.converge(&fixture.b).unwrap();
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(&fixture, source), ["from-a", "kept"]);
+    }
+}
+
+#[test]
+fn a_launch_with_nothing_to_share_takes_none_of_claudes_locks() {
+    let fixture = shared();
+    let lock = claude_lock(&fixture, "b");
+    let folder = || std::fs::metadata(&fixture.a).unwrap().modified().unwrap();
+    let before = folder();
+    let start = Instant::now();
+    fixture.converge(&fixture.a).unwrap();
+    assert!(start.elapsed() < ROUND_WAIT);
+    assert_eq!(left_undone::take_reported(), []);
+    assert_eq!(folder(), before);
+    assert!(lock.is_dir());
+}
+
+#[test]
+fn a_launch_does_not_wait_for_a_lock_left_behind_and_leaves_it_to_claude() {
+    let fixture = shared();
+    put_server(&fixture, "a", "from-a", server("a"));
+    let lock = claude_lock(&fixture, "b");
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+    let folder = std::fs::File::open(&lock).unwrap();
+    folder.set_modified(long_ago).unwrap();
+    let start = Instant::now();
+    fixture.converge(&fixture.a).unwrap();
+    assert!(start.elapsed() < ROUND_WAIT);
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+    assert!(lock.is_dir());
+    assert_eq!(servers(&fixture, "default"), ["from-a", "kept"]);
+    assert_eq!(servers(&fixture, "b"), ["kept"]);
+}
+
+#[test]
+fn one_unreadable_account_among_three_leaves_out_that_one_alone() {
+    let fixture = shared();
+    for source in ["default", "a", "b"] {
+        put_server(&fixture, source, "gone", server("gone"));
+    }
+    fixture.converge(&fixture.a).unwrap();
+    let whole = fixture.read("b");
+
+    std::fs::write(fixture.path("b"), b"not-json").unwrap();
+    fixture.edit("a", |document| {
+        let servers = object_at(document, "mcpServers");
+        servers.remove("gone");
+        servers.insert("from-a".into(), server("a"));
+    });
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+    assert_eq!(servers(&fixture, "default"), ["from-a", "kept"]);
+    assert_eq!(std::fs::read(fixture.path("b")).unwrap(), b"not-json");
+    assert!(!fixture.b.join(".claude.json.lock").exists());
+    assert_eq!(
+        manifest(&fixture)["sources"],
+        json!(["claude-a", "default"])
+    );
+
+    // What it does before it is back counts everywhere, a removal too. What it
+    // missed, here that `gone` was removed, is not undone.
+    fixture.write("b", whole);
+    fixture.edit("b", |document| {
+        let servers = object_at(document, "mcpServers");
+        servers.remove("kept");
+        servers.insert("from-b".into(), server("b"));
+        servers.insert("from-a".into(), server("changed-in-b"));
+    });
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(left_undone::take_reported(), []);
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(&fixture, source), ["from-a", "from-b"]);
+        let document = fixture.read(source);
+        assert_eq!(document["mcpServers"]["from-a"], server("changed-in-b"));
+    }
+    assert_eq!(left_out(&fixture), json!({}));
+}
+
+/// The home and both accounts, which share two servers and a trusted folder.
+fn sharing_three() -> Fixture {
+    let fixture = shared();
+    put_server(&fixture, "a", "second", server("second"));
+    fixture.converge(&fixture.a).unwrap();
+    fixture
+}
+
+fn assert_all_share(fixture: &Fixture, expected: &[&str]) {
+    for source in ["default", "a", "b"] {
+        assert_eq!(servers(fixture, source), expected, "{source}");
+        let document = fixture.read(source);
+        let trusted = &document["projects"]["/workspace"]["hasTrustDialogAccepted"];
+        assert_eq!(trusted, &json!(true), "{source}");
+    }
+}
+
+/// The time Claude writes into a file it starts now, after the last round.
+fn started_now() -> String {
+    let pause = Duration::from_millis(20);
+    std::thread::sleep(pause);
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    std::thread::sleep(pause);
+    now
+}
+
+/// What Claude leaves after a deleted file, or one it could not read and the
+/// person reset: a file without the person's servers and folders, or already
+/// with the first new ones, and with the time it was started.
+#[test]
+fn a_file_made_anew_removes_nothing_and_gets_what_the_others_have() {
+    let kept = ["kept", "second"];
+    for unreadable in [false, true] {
+        for (started, holds, expected) in [
+            (false, json!({}), &kept[..]),
+            (true, json!({}), &kept[..]),
+            (
+                true,
+                json!({ "mcpServers": { "new": server("new") } }),
+                &["kept", "new", "second"][..],
+            ),
+            // The person trusted the folder again before the next launch.
+            (
+                true,
+                json!({ "projects": { "/workspace": { "hasTrustDialogAccepted": true } } }),
+                &kept[..],
+            ),
+            // Only one entry is missing.
+            (
+                true,
+                json!({
+                    "mcpServers": { "kept": server("kept") },
+                    "projects": { "/workspace": { "hasTrustDialogAccepted": true } }
+                }),
+                &kept[..],
+            ),
+            // Claude's own defaults are no answer.
+            (
+                true,
+                json!({ "projects": { "/workspace": { "hasTrustDialogAccepted": false } } }),
+                &kept[..],
+            ),
+        ] {
+            let fixture = sharing_three();
+            if unreadable {
+                std::fs::write(fixture.path("b"), b"not-json").unwrap();
+                fixture.converge(&fixture.a).unwrap();
+                assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+            }
+            std::fs::remove_file(fixture.path("b")).unwrap();
+            let mut fresh = holds;
+            if started {
+                fresh["firstStartTime"] = json!(started_now());
+            }
+            fixture.write("b", fresh);
+            fixture.converge(&fixture.a).unwrap();
+            assert_all_share(&fixture, expected);
+
+            // From then on, what the person removes there counts.
+            fixture.edit("b", |document| {
+                document.remove("mcpServers");
+            });
+            fixture.converge(&fixture.a).unwrap();
+            assert_all_share(&fixture, &[]);
+        }
+    }
+}
+
+#[test]
+fn what_a_person_removes_from_a_file_that_is_not_new_counts_everywhere() {
+    // All of it at once, from a file Claude started long ago.
+    let fixture = sharing_three();
+    fixture.edit("b", |document| {
+        document.insert("firstStartTime".into(), json!("2026-01-01T00:00:00.000Z"));
+        document.remove("mcpServers");
+        document.remove("projects");
+    });
+    fixture.converge(&fixture.a).unwrap();
+    for source in ["default", "a", "b"] {
+        assert!(servers(&fixture, source).is_empty(), "{source}");
+    }
+
+    // The only entry they share, from a file that doesn't tell its time.
+    let fixture = Fixture::new();
+    for source in ["default", "a", "b"] {
+        fixture.write(source, json!({ "mcpServers": { "only": server("only") } }));
+    }
+    fixture.converge(&fixture.a).unwrap();
+    fixture.write("b", json!({}));
+    fixture.converge(&fixture.a).unwrap();
+    for source in ["default", "a", "b"] {
+        assert!(servers(&fixture, source).is_empty(), "{source}");
+    }
+}
+
+/// Dure makes the file of a new account, and Claude adds the time when it
+/// first starts there. The next launch settles that such a file is known.
+#[test]
+fn a_file_dure_made_counts_as_known_from_the_launch_after_claudes_first_start() {
+    let fixture = sharing_three();
+    let started = started_now();
+    fixture.edit("b", |document| {
+        document.insert("firstStartTime".into(), json!(started));
+    });
+    let record = || std::fs::read(fixture.accounts.join(MANIFEST_FILE)).unwrap();
+    let version = || version(&fixture.accounts.join(MANIFEST_FILE), "").unwrap();
+    let (content, first) = (record(), version());
+    fixture.converge(&fixture.a).unwrap();
+    let second = version();
+    assert_eq!(record(), content);
+    assert!(second != first);
+    fixture.converge(&fixture.a).unwrap();
+    assert!(version() == second, "once is enough");
+
+    fixture.edit("b", |document| {
+        object_at(document, "mcpServers").remove("second");
+    });
+    fixture.converge(&fixture.a).unwrap();
+    assert_all_share(&fixture, &["kept"]);
+}
+
+/// Its older value must not win, and trust the person took back must not
+/// come back with it.
+#[test]
+fn an_account_that_is_back_does_not_undo_what_it_missed() {
+    let fixture = shared();
+    let lock = claude_lock(&fixture, "b");
+    let folder = std::fs::File::open(&lock).unwrap();
+    folder
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    let trusted = |source: &str| {
+        fixture.read(source)["projects"]["/workspace"]["hasTrustDialogAccepted"] == json!(true)
+    };
+    assert!(trusted("b"));
+    put_server(&fixture, "a", "kept", server("newer"));
+    assert!(untrust_folder(&fixture.path("a"), "/workspace").unwrap());
+    // Also when several rounds pass meanwhile.
+    fixture.converge(&fixture.a).unwrap();
+    put_server(&fixture, "a", "later", server("later"));
+    fixture.converge(&fixture.a).unwrap();
+    assert!(trusted("b") && !trusted("default"));
+    let record = fixture.accounts.join(LEFT_OUT_FILE);
+    let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    left_undone::take_reported();
+
+    // Nothing new to share: the others' locks stay untouched.
+    let made = || std::fs::metadata(&fixture.a).unwrap().modified().unwrap();
+    let before = made();
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(made(), before);
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT]);
+
+    std::fs::remove_dir(&lock).unwrap();
+    put_server(&fixture, "b", "from-b", server("b"));
+    fixture.converge(&fixture.b).unwrap();
+    for source in ["default", "a", "b"] {
+        assert!(!trusted(source), "{source}");
+        assert_eq!(servers(&fixture, source), ["from-b", "kept", "later"]);
+        let document = fixture.read(source);
+        assert_eq!(document["mcpServers"]["kept"], server("newer"));
+    }
+}
+
+#[test]
+fn an_unreadable_home_leaves_the_accounts_sharing() {
+    let fixture = shared();
+    std::fs::write(fixture.path("default"), b"not-json").unwrap();
+    put_server(&fixture, "a", "from-a", server("a"));
+    fixture.converge(&fixture.b).unwrap();
+    assert_eq!(servers(&fixture, "b"), ["from-a", "kept"]);
+    assert_eq!(std::fs::read(fixture.path("default")).unwrap(), b"not-json");
+    assert_eq!(
+        manifest(&fixture)["sources"],
+        json!(["claude-a", "claude-b"])
+    );
+}
+
+#[test]
+fn a_file_or_folder_that_is_not_the_persons_own_is_left_out_untouched() {
+    let fixture = shared();
+    let elsewhere = fixture.home.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let target = elsewhere.join("state.json");
+    std::fs::rename(fixture.path("b"), &target).unwrap();
+    std::os::unix::fs::symlink(&target, fixture.path("b")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.accounts.join("claude-link")).unwrap();
+    let before = std::fs::read(&target).unwrap();
+    put_server(&fixture, "a", "from-a", server("a"));
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(left_undone::take_reported(), [SETTINGS_LEFT; 2]);
+    assert_eq!(servers(&fixture, "default"), ["from-a", "kept"]);
+    assert_eq!(std::fs::read(&target).unwrap(), before);
+    assert!(fixture.path("b").is_symlink());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
+#[test]
+fn a_missing_file_is_made_and_an_account_that_left_takes_nothing_along() {
+    let fixture = shared();
+    put_server(&fixture, "a", "from-a", server("a"));
+    fixture.converge(&fixture.a).unwrap();
+    std::fs::remove_file(fixture.path("b")).unwrap();
+    std::fs::remove_dir_all(&fixture.a).unwrap();
+    fixture.converge(&fixture.b).unwrap();
+    assert_eq!(
+        manifest(&fixture)["sources"],
+        json!(["claude-b", "default"])
+    );
+    for source in ["default", "b"] {
+        assert_eq!(servers(&fixture, source), ["from-a", "kept"]);
+    }
+    assert_eq!(left_undone::take_reported(), []);
+}
+
+#[test]
+fn an_unreadable_record_stops_the_round_and_changes_nothing() {
+    let fixture = shared();
+    let record = fixture.accounts.join(MANIFEST_FILE);
+    std::fs::write(&record, b"not-json").unwrap();
+    put_server(&fixture, "a", "from-a", server("a"));
+    let error = fixture.converge(&fixture.a).unwrap_err();
+    assert!(error.starts_with("credential_shared_state_storage_untrusted:"));
+    assert_eq!(servers(&fixture, "default"), ["kept"]);
+    assert_eq!(std::fs::read(&record).unwrap(), b"not-json");
+    for source in ["default", "a", "b"] {
+        std::fs::remove_dir(claude_lock(&fixture, source)).unwrap();
+    }
+}
+
+#[test]
+fn a_later_versions_fields_in_the_record_are_ignored() {
+    let fixture = shared();
+    let mut record = manifest(&fixture);
+    record["later"] = json!({ "any": ["thing"] });
+    record["authority"]["later"] = json!(true);
+    record["authority"]["projects"]["/workspace"]["disabledMcpServers"] = json!(["kept"]);
+    let path = fixture.accounts.join(MANIFEST_FILE);
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    // Nothing to share, nothing to write.
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(manifest(&fixture), record);
+
+    put_server(&fixture, "a", "from-a", server("a"));
+    fixture.converge(&fixture.a).unwrap();
+    assert_eq!(servers(&fixture, "b"), ["from-a", "kept"]);
+    let written = manifest(&fixture);
+    let fields: Vec<_> = written.as_object().unwrap().keys().collect();
+    assert_eq!(fields, ["authority", "schemaVersion", "sources"]);
+    let project = &written["authority"]["projects"]["/workspace"];
+    assert_eq!(project, &json!({ "hasTrustDialogAccepted": true }));
+}
+
+/// Whoever gets Claude's lock next must find the file as it was.
+#[test]
+fn a_rollback_is_done_before_claudes_locks_are_given_back() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for _ in 0..40 {
+        let fixture = shared();
+        put_server(&fixture, "a", "from-a", server("a"));
+        let before = std::fs::read(fixture.path("default")).unwrap();
+        let lock = fixture.home.join(".claude.json.lock");
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let claude = scope.spawn(|| {
+                let mut found = BTreeSet::new();
+                while !done.load(Ordering::Relaxed) {
+                    if std::fs::create_dir(&lock).is_ok() {
+                        found.insert(std::fs::read(fixture.path("default")).unwrap());
+                        std::fs::remove_dir(&lock).unwrap();
+                        std::thread::sleep(Duration::from_micros(200));
+                    }
+                }
+                found
+            });
+            let error = converge(&fixture.home, &fixture.accounts, None, Some(1)).unwrap_err();
+            assert!(error.starts_with("credential_overlay_fault_injected:"));
+            done.store(true, Ordering::Relaxed);
+            assert!(claude.join().unwrap().iter().all(|found| *found == before));
+        });
+        assert_eq!(std::fs::read(fixture.path("default")).unwrap(), before);
+    }
+}
+
+#[test]
+fn recording_or_taking_back_trust_waits_for_claude() {
+    let fixture = shared();
+    let folder = fixture.home.canonicalize().unwrap();
+    let folder = folder.to_str().unwrap();
+    let state = fixture.path("b");
+    for change in [trust_folder, untrust_folder] {
+        let lock = claude_lock(&fixture, "b");
+        let mut older = fixture.read("b");
+        older["saved"] = json!("by Claude");
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| change(&state, folder));
+            std::thread::sleep(Duration::from_millis(300));
+            fixture.write("b", older);
+            std::fs::remove_dir(&lock).unwrap();
+            assert_eq!(writer.join().unwrap(), Ok(true));
+        });
+        assert_eq!(fixture.read("b")["saved"], "by Claude");
+        assert!(!lock.exists());
+    }
+    assert_eq!(lists_folder(&state, folder), Ok(false));
+
+    let lock = claude_lock(&fixture, "b");
+    let before = std::fs::read(&state).unwrap();
+    let soon = Instant::now() + Duration::from_millis(100);
+    assert!(trust_folder_until(&state, folder, soon).is_err());
+    assert_eq!(std::fs::read(&state).unwrap(), before);
+    assert!(lock.is_dir());
 }
 
 #[test]
@@ -792,5 +1288,40 @@ fn real_claude_cli_add_remove_and_list_converges_across_default_and_two_profiles
                 .get("profile-a-user")
                 .is_none()
         );
+    }
+
+    // Two Claudes add servers while Dure launches agents.
+    let adding = std::sync::atomic::AtomicUsize::new(2);
+    std::thread::scope(|scope| {
+        for (profile, prefix) in [(&fixture.a, "a"), (&fixture.b, "b")] {
+            let (run, adding) = (&run, &adding);
+            scope.spawn(move || {
+                let refused: Vec<_> = (0..40)
+                    .filter_map(|number| {
+                        let name = format!("{prefix}{number}");
+                        let add = ["mcp", "add", "--scope", "user", &name, "--", "true"];
+                        let said = run(Some(profile), &add);
+                        (!said.status.success()).then_some((name, said))
+                    })
+                    .collect();
+                adding.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                assert!(refused.is_empty(), "{refused:?}");
+            });
+        }
+        while adding.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            for profile in [&fixture.a, &fixture.b] {
+                fixture.converge(profile).unwrap();
+            }
+        }
+    });
+    fixture.converge(&fixture.a).unwrap();
+    for source in ["default", "a", "b"] {
+        let servers = servers(&fixture, source);
+        let lost: Vec<_> = ["a", "b"]
+            .iter()
+            .flat_map(|prefix| (0..40).map(move |number| format!("{prefix}{number}")))
+            .filter(|name| !servers.contains(name))
+            .collect();
+        assert_eq!(lost, [""; 0], "lost in {source}");
     }
 }

@@ -69,7 +69,7 @@ function reservedTagSha(root, remote, tag) {
 
 /** The canonical repository's version tags between `prior` and `next` that a
  * release stepped from: a published release, or a tag a verified release run
- * reserved and failed after, which burned that version (#1598). */
+ * reserved, from any source, and never published: that version is burned (#1598). */
 function releasesBetween({ remoteTags, publishedTags, prior, next, check }) {
 	const published = new Set(publishedTags);
 	return remoteTags.filter((tag) => {
@@ -81,7 +81,7 @@ function releasesBetween({ remoteTags, publishedTags, prior, next, check }) {
 }
 
 /** Why `tag` is no version a verified release run reserved, read with gh. */
-function readReservedTagRefusal({ root, remote, tag, sourceSha, records }) {
+function readReservedTagRefusal({ root, remote, tag, records }) {
 	const api = (route) => {
 		try {
 			return gitHubApi(route);
@@ -94,7 +94,7 @@ function readReservedTagRefusal({ root, remote, tag, sourceSha, records }) {
 		execFileSync("gh", ["run", "download", runId, "--repo", RELEASE_REPOSITORY, "--name", "release-selection", "--dir", directory], { stdio: "ignore" }),
 	);
 	const workflowSha = git(root, "ls-remote", "--refs", remote, "refs/heads/main").split("\t")[0];
-	return reservedTagRefusal({ tag, api, readSelection, repository: RELEASE_REPOSITORY, sourceSha, workflowSha, records });
+	return reservedTagRefusal({ tag, api, readSelection, repository: RELEASE_REPOSITORY, workflowSha, records });
 }
 
 function readPublishedReleaseTags() {
@@ -165,7 +165,7 @@ export function runReleaseBookkeeping(
 			publishedTags: publishedReleaseTags(),
 			prior,
 			next: tag.slice(1),
-			check: (between) => reservedTagCheck({ root, remote, tag: between, sourceSha, records }),
+			check: (between) => reservedTagCheck({ root, remote, tag: between, records }),
 		}),
 	});
 	const description = describeReleaseBookkeeping(plan);

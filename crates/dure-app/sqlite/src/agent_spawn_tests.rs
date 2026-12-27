@@ -403,6 +403,26 @@ async fn recent_agent_start_reads_only_the_conversations_agent_by_index() {
 }
 
 #[tokio::test]
+async fn recent_agent_start_never_substitutes_a_recovery_code_for_a_missing_terminal_code() {
+    let dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();
+    let plan = spawn_plan("ended", "ended", false);
+    store
+        .append_agent_spawn_event(&planned(&plan))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE agent_spawn_receipts SET state = 'failed',
+         receipt_json = json_set(receipt_json, '$.state', 'failed',
+             '$.recovery.error_code', 'agent_spawn_folder_not_trusted')",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert!(store.recent_agent_start(&plan.agent_id).await.is_err());
+}
+
+#[tokio::test]
 async fn current_run_children_omits_old_failures_but_keeps_unanswered_folders() {
     let dir = TempDir::new().unwrap();
     let store = SqliteDomainStore::open(database_path(&dir)).await.unwrap();

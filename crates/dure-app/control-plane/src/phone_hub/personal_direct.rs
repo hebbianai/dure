@@ -123,6 +123,13 @@ pub(super) fn failed_start(
         return None;
     }
     let stage = match state {
+        State::Failed if code == Some(crate::folder_questions::DECLINED) => {
+            return Some(FailedStart {
+                start_failed_at_ms: at as u64,
+                stage: StartStage::FolderNotTrusted,
+                reason: None,
+            });
+        }
         State::RetryRequired if code != Some(crate::folder_questions::WAITING) => match stage? {
             Stage::Worktree => StartStage::Worktree,
             Stage::RuntimeLaunch => StartStage::RuntimeLaunch,
@@ -162,12 +169,7 @@ async fn phone_name(
     if matches!(observed, AgentRuntimeObservedV1::Unmanaged) {
         match state.store.recent_agent_start(&id).await {
             Ok(Some(run)) if run.backend_id == state.descriptor.backend_id => {
-                if run.state == AgentSpawnJournalStateV1::Failed {
-                    if run.code.as_deref() == Some(crate::agent_spawn_discard::DISCARDED) {
-                        discarded.insert(agent.clone());
-                    }
-                    return Ok(None);
-                }
+                let ended = run.state == AgentSpawnJournalStateV1::Failed;
                 if !run.launched
                     && matches!(
                         run.state,
@@ -191,6 +193,12 @@ async fn phone_name(
                     now,
                 ) {
                     starts.insert(agent.as_str().to_owned(), Some(start));
+                }
+                if ended {
+                    if run.code.as_deref() == Some(crate::agent_spawn_discard::DISCARDED) {
+                        discarded.insert(agent.clone());
+                    }
+                    return Ok(None);
                 }
             }
             Err(_) => {
