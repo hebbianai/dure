@@ -361,18 +361,18 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
 }
 
 #[tokio::test]
-async fn schedule_progress_migration_preserves_v103_launch_states_and_starts_undecided() {
+async fn schedule_progress_migration_preserves_v105_launch_states_and_starts_undecided() {
     let rows = Rows::read();
     let directory = tempfile::tempdir().unwrap();
     let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
     for step in steps::record()
         .await
         .iter()
-        .take_while(|step| step.to <= 103)
+        .take_while(|step| step.to <= 105)
     {
         builder.take(&rows, step).await.unwrap();
     }
-    assert_eq!(builder.version, 103);
+    assert_eq!(builder.version, 105);
     builder.connection.close().await.unwrap();
     let (store, heard) = steps::listen(SqliteDomainStore::open(
         directory.path().join("built.sqlite"),
@@ -383,7 +383,7 @@ async fn schedule_progress_migration_preserves_v103_launch_states_and_starts_und
         heard
             .steps
             .iter()
-            .any(|step| step.from == 103 && step.to == 104 && !step.rebuilds)
+            .any(|step| step.from == 105 && step.to == 106 && !step.rebuilds)
     );
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT state FROM schedule_occurrences JOIN schedules USING (schedule_id)

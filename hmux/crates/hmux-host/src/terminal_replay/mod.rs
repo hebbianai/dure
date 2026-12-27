@@ -21,6 +21,7 @@ mod ghostty_state_projection;
 mod held_brief;
 mod held_prompts;
 mod history_find;
+mod left_message;
 mod line_reading;
 mod osc_scanner;
 mod person_enter;
@@ -67,8 +68,12 @@ use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
 pub use program_status::ProgramStatusAdapter;
-pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
-use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
+pub use provider_prompt::{
+    ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY, QuestionAnswers, QuestionWait,
+};
+use provider_prompt::{
+    AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt, QuestionAnswering,
+};
 use reported_prompt::PromptRequest;
 use start_hold::StartHold;
 pub use start_hold::{ExpectedStart, StartEnd, StartObstacle};
@@ -637,6 +642,9 @@ pub struct TerminalReplay {
     // fresh brief's Enter that came before it rested may never have been
     // read. See `turnless_submit` and `brief_submit`.
     submit_note: Option<turnless_submit::SubmitNote>,
+    // The last message a sender submitted, while its Enter may have left it on
+    // the line. See `left_message`.
+    sent_message: Option<left_message::SentMessage>,
     person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
@@ -724,6 +732,8 @@ pub struct TerminalReplay {
     // could only end once its prompt was answered or dismissed.
     // See `provider_prompt`.
     provider_prompt: ProviderPrompt,
+    // The hook that waits for the answers to that question.
+    question_answering: QuestionAnswering,
     // The provider's last reported turn end left background work, running
     // or scheduled (`work_left_by_turn`). Host-owned and not on the wire.
     // Unlike the projected `background_work` it outlives the turns after
@@ -1043,6 +1053,7 @@ impl TerminalReplay {
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
+            sent_message: None,
             person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
@@ -1063,6 +1074,7 @@ impl TerminalReplay {
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
+            question_answering: QuestionAnswering::default(),
             turn_left_work: false,
             may_have_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1211,6 +1223,7 @@ impl TerminalReplay {
         if presentation_changed {
             self.line_view.program_drew();
         }
+        self.read_sent_message_line(received_at);
         self.follow_startup_editor();
         let line_changed = self.read_person_line(received_at);
         self.follow_answerable_dialog(received_at, false);
@@ -2093,7 +2106,8 @@ impl TerminalReplay {
         // may end a draft whose keys put nothing there, or whose text the
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
-        // of an Enter that started no turn. A dialog the program reports open,
+        // of an Enter that started no turn, and shows that it took a sender's
+        // message. A dialog the program reports open,
         // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there, and
         // a turn whose end it never reports ends as its program rests.
@@ -2101,6 +2115,7 @@ impl TerminalReplay {
         self.end_counted_draft_gone_from_line(now);
         self.settle_person_enter(now);
         self.settle_turnless_submit(now);
+        self.settle_sent_message(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
         }
@@ -2110,30 +2125,22 @@ impl TerminalReplay {
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
-        let Some(deadline) = self.working_deadline else {
+        let Some(deadline) = self.working_deadline.filter(|due| now >= due.expires_at) else {
             return Ok(None);
         };
-        if now < deadline.expires_at {
-            return Ok(None);
-        }
         let Some(current) = self.agent_runtime_state.as_ref() else {
             self.working_deadline = None;
             return Ok(None);
         };
+        let source = current.source;
+        // Silence cannot complete a provider task or release its descendants.
+        // Retain the last confirmed state until a typed report or process exit.
         if current.revision != deadline.state_revision
             || current.lifecycle != AgentRuntimeLifecycle::Running
             || current.activity != AgentRuntimeActivity::Working
+            || source == AgentRuntimeStateSource::ProviderEvent
+            || source == AgentRuntimeStateSource::OrchestrationEvent
         {
-            self.working_deadline = None;
-            return Ok(None);
-        }
-        let source = current.source;
-        if matches!(
-            source,
-            AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
-        ) {
-            // Silence cannot complete a provider task or release its descendants.
-            // Retain the last confirmed state until a typed report or process exit.
             self.working_deadline = None;
             return Ok(None);
         }
@@ -2530,6 +2537,7 @@ impl TerminalReplay {
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
             self.line_view.agent_exited();
+            self.sent_message = None;
             self.forget_queued_prompts();
         } else if agent_started {
             self.program_status.agent_started(now);

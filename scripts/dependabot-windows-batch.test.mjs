@@ -176,7 +176,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
     const folder = mkdtempSync(join(tmpdir(), "dure-windows-night-"));
     afterAll(() => rmSync(folder, { recursive: true, force: true }));
     const reports = (github, result) =>
-      evaluate("report", { always: () => true, github: { repository, ...github }, needs: { build: { result } } });
+      evaluate("report", { always: () => true, github: { repository, ...github }, needs: { installer: { result } } });
 
     it("is reported, also when the build never started; other runs are not", () => {
       for (const result of ["failure", "skipped", "cancelled"]) {
@@ -185,7 +185,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       }
       expect(reports({ event_name: "schedule" }, "success")).toBe(false);
       expect(reports({ event_name: "schedule", repository: "someone/dure" }, "failure")).toBe(false);
-      expect(report.needs).toEqual(["plan", "macos-turn", "supply", "build"]);
+      expect(report.needs).toEqual(["plan", "macos-turn", "supply", "installer"]);
       expect(report.permissions).toEqual({ contents: "read", issues: "write" });
       for (const [name, job] of Object.entries(windows.jobs)) {
         if (name !== "report") expect(JSON.stringify(job.permissions ?? {}), name).not.toContain("write");
@@ -231,7 +231,7 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
     expect(windows.jobs.plan.needs).toBeUndefined();
     expect(windows.jobs["macos-turn"]).toMatchObject({ needs: "plan", if: "needs.plan.outputs.build == 'true'" });
     expect(windows.jobs.supply.needs).toBe("macos-turn");
-    expect(windows.jobs.build.needs).toBe("supply");
-    for (const name of ["supply", "build"]) expect(windows.jobs[name].if, name).toBeUndefined();
+    expect(windows.jobs.installer.needs).toBe("supply");
+    for (const name of ["supply", "installer"]) expect(windows.jobs[name].if, name).toBeUndefined();
   });
 });

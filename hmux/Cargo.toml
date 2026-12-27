@@ -14,6 +14,17 @@ members = [
 ]
 resolver = "2"
 
+# Line tables only: backtraces and breakpoints still name file and line, and a
+# test build takes far less disk. Dependencies, the repository's other
+# workspaces among them, carry no debug info, as in crates/dure-app. To inspect
+# locals of this workspace's code in a debugger, build with
+# CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.package.terminal-core-ghostty]
 opt-level = 2
 
@@ -29,7 +40,7 @@ opt-level = 3
 # The release version. Only the programs take it, hmux-cli and hmux-runtime:
 # the libraries keep version = "0.1.0", so a release recompiles none of them
 # unless their code changed (#2866).
-version = "0.3.80"
+version = "0.3.81"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"

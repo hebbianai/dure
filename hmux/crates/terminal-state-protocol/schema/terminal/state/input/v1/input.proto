@@ -175,6 +175,9 @@ message InputReceipt {
     InputWrittenToPty written_to_pty = 10;
     InputRefused refused = 11;
     InputFailed failed = 12;
+    // The Host handed a person's answers to the hook that waits for them.
+    // Nothing reached the PTY.
+    InputAnswersHandedOver answers_handed_over = 13;
   }
 }
 
@@ -187,6 +190,10 @@ message InputWrittenToPty {
   // provider-event runtime revision observed before the compound PTY write.
   optional uint64 agent_runtime_revision = 2;
 }
+
+// The waiting hook has the answers. Whether its provider took them shows only
+// as the question ends, so this makes no claim about that.
+message InputAnswersHandedOver {}
 
 message InputRefused {
   InputRefusalReason reason = 1;
@@ -231,6 +238,33 @@ enum InputRefusalReason {
   // it is held gets this answer too. Only a prompt that declared the hold
   // receives it.
   INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD = 11;
+  // The rest refuse an attention response that carries answers, and only such
+  // a response receives them. Nothing reached the waiting hook.
+  // It carried keys as well.
+  INPUT_REFUSAL_REASON_ANSWERS_WITH_KEYS = 12;
+  // No hook waits for answers to this question; it is answered by its keys or
+  // in the terminal.
+  INPUT_REFUSAL_REASON_ANSWERS_NOT_TAKEN = 13;
+  // The Host already handed over answers to this question.
+  INPUT_REFUSAL_REASON_QUESTION_ALREADY_ANSWERED = 14;
+  // An answer names a question that was not asked in exactly these words.
+  INPUT_REFUSAL_REASON_ANSWER_QUESTION_UNKNOWN = 15;
+  // Two answers name the same question.
+  INPUT_REFUSAL_REASON_ANSWER_QUESTION_REPEATED = 16;
+  // A question that was asked has no answer.
+  INPUT_REFUSAL_REASON_ANSWER_QUESTION_MISSING = 17;
+  // A label is none the question offers.
+  INPUT_REFUSAL_REASON_ANSWER_LABEL_UNKNOWN = 18;
+  // A label is chosen twice.
+  INPUT_REFUSAL_REASON_ANSWER_LABEL_REPEATED = 19;
+  // More than one choice, own words counted as one, where one may be made.
+  INPUT_REFUSAL_REASON_ANSWER_TOO_MANY_CHOICES = 20;
+  // An answer chooses nothing, or its own words are blank.
+  INPUT_REFUSAL_REASON_ANSWER_EMPTY = 21;
+  // The question takes no answer in the person's own words.
+  INPUT_REFUSAL_REASON_ANSWER_OWN_WORDS_NOT_OFFERED = 22;
+  // The person's own words are longer than the Host hands over.
+  INPUT_REFUSAL_REASON_ANSWER_TOO_LARGE = 23;
 }
 
 message InputFailed {
@@ -313,16 +347,40 @@ message DraftGuardedInputIntent {
   bool over_draft = 5;
 }
 
-// Keys that answer one pending agent attention, such as an approval prompt,
-// written as one serialized PTY transaction. The Host admits them only while
-// the attention `expected_attention_id` names is still the current one and
-// no controller input reached the PTY since it was raised, so an answer
-// prepared from a stale view can neither land on a later prompt nor follow
-// an answer a person already gave in the terminal. Otherwise it refuses
-// with INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+// What answers one pending agent attention: keys, or a person's answers to a
+// question whose provider's hook waits for them. Never both.
+//
+// Keys, such as those of an approval prompt, are written as one serialized
+// PTY transaction. The Host admits them only while the attention
+// `expected_attention_id` names is still the current one and no controller
+// input reached the PTY since it was raised, so an answer prepared from a
+// stale view can neither land on a later prompt nor follow an answer a person
+// already gave in the terminal. Otherwise it refuses with
+// INPUT_REFUSAL_REASON_ATTENTION_CHANGED and nothing written.
+//
+// Answers reach no PTY. Under the same fence, the Host checks them against
+// the questions it holds and hands them to the waiting hook, once; its
+// receipt is then answers_handed_over. A surface sends them only while the
+// question says takes_answers, on an attachment that selected
+// terminal_attention_answers_input_v1: a Host that predates the field would
+// read a response without keys and close the connection.
 message AttentionResponseInputIntent {
   string expected_attention_id = 1;
   repeated KeyInputIntent keys = 2;
+  // One entry for each question that was asked, in any order.
+  repeated QuestionAnswer answers = 3;
+}
+
+// The person's answer to one question, as they gave it: the hook spells it
+// for its provider.
+message QuestionAnswer {
+  // The question's full text, exactly as it was asked.
+  string question = 1;
+  // The labels they chose, in the order they chose them.
+  repeated string labels = 2;
+  // What they wrote themselves, beside the labels where several choices may
+  // be made, or instead of one.
+  optional string own_words = 3;
 }
 
 // The person's decision about the unsent text the Host counted at the

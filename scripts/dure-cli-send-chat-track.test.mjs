@@ -9,7 +9,7 @@ import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
-import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
+import { collectWait, parseWaitArguments, runWaitCommand } from "../cli/lib/wait-command.mjs";
 import {
   SLEEP, appendTimelineRow, binding, promptState, runOf, runtimeOf, sendBackend, turnEnded,
 } from "./fixtures/send-backend.mjs";
@@ -82,6 +82,82 @@ function waitOnce(f, receiptPath) {
   return collectWait(options, { backend: f.backend, tracking,
     queryMessage: chatInputObserver(tracking, { requestBackend: f.requestBackend }) });
 }
+
+describe("what a Chat input waits for", () => {
+  const inspect = "agent_conversation.inspect_input";
+  const capability = "agent_conversation.inspect_input.wait.v1";
+  function waiting(wait, options = {}) {
+    const f = sendBackend({ delivers: true, queues: wait.kind === "not_taken_up" ? undefined : "",
+      capabilities: [capability], ...options, answers: {
+        [inspect]: ({ body, requiredCapabilities }) => {
+          const input = f.inputs.get(body.clientMessageId);
+          return { input, ...(input && requiredCapabilities.includes(capability) ? { wait } : {}) };
+        },
+      } });
+    return f;
+  }
+
+  async function read(f, receiptPath, ...flags) {
+    const tracking = readMessageTracking(receiptPath);
+    let printed;
+    const code = await runWaitCommand(["--message", receiptPath, "--timeout", "0", ...flags], {
+      resolveContext: async () => ({ backend: f.backend,
+        queryMessage: chatInputObserver(tracking, { requestBackend: f.requestBackend }) }),
+      output: (text) => { printed = text; },
+    });
+    expect(code).toBe(124);
+    return printed;
+  }
+
+  it.each([
+    [{ kind: "turn" }, "Waits for the current turn to finish."],
+    [{ kind: "question" }, "Waits for the answer to a question in the conversation."],
+    [{ kind: "permission" }, "Waits for someone to approve or deny a permission request."],
+    [{ kind: "earlier", count: 1 }, "Waits for 1 earlier input to leave the queue."],
+    [{ kind: "earlier", count: 2 }, "Waits for 2 earlier inputs to leave the queue."],
+    [{ kind: "not_taken_up" }, "The provider has the message. It hasn't started it yet."],
+  ])("says what ends $kind in both commands and keeps only the typed wait", async (wait, words) => {
+    const f = waiting({ ...wait, text: "private" });
+    const held = wait.kind === "not_taken_up";
+    const { printed } = await command(["chatty", "--track", "--json", "hello"], { f });
+    const { receipt, diagnostic } = JSON.parse(printed);
+    expect(receipt.wait).toEqual(wait);
+    expect(diagnostic.message).toBe(`${words} Don't send it again.`);
+    expect(printed).not.toContain("private");
+    const json = await read(f, receipt.receiptPath, "--json");
+    expect(JSON.parse(json)).toMatchObject({ observation: { wait, state: held ? "held" : "queued" },
+      diagnostic: { message: words } });
+    expect(json).not.toContain("private");
+    expect(await read(f, receipt.receiptPath)).toContain(`\n${words}\n`);
+    expect(f.writes()).toHaveLength(1);
+    expect((await command(["chatty", "hello"], { f })).printed).toContain(`\n${words} Don't send it again.\n`);
+  });
+
+  it.each([[[], "turn"], [[capability], "future"], [[capability], "earlier"]])(
+    "keeps the generic receipt for an older backend or an unknown wait (%j, %s)", async (capabilities, kind) => {
+      const f = waiting({ kind, text: "private" }, { capabilities });
+      const { printed } = await command(["chatty", "--track", "--json", "hello"], { f });
+      expect(f.operations().includes(inspect)).toBe(capabilities.length > 0);
+      const { receipt } = JSON.parse(printed);
+      expect(receipt).not.toHaveProperty("wait");
+      const report = JSON.parse(await read(f, receipt.receiptPath, "--json"));
+      expect(report.observation).not.toHaveProperty("wait");
+      expect(report.diagnostic.message).toBe("Queued in agent-chat's conversation until a turn can take it.");
+    });
+
+  it("keeps a Resume ahead of the queue's reason", async () => {
+    const f = waiting({ kind: "earlier", count: 1 }, { providerGone: true });
+    appendTimelineRow(f, { body: { type: "lifecycle", state: "session_exited",
+      detail: JSON.stringify({ reason: "managed_provider_launch_failed: codex: thread/resume refused" }) } });
+    const { printed } = await command(["chatty", "--track", "--json", "hello"], { f });
+    const { diagnostic, receipt } = JSON.parse(printed);
+    expect(diagnostic.reason).toBe("restart_failed");
+    expect(receipt).not.toHaveProperty("wait");
+    const report = await waitOnce(f, receipt.receiptPath);
+    expect(report.error.message).toContain("Resume it with");
+    expect(report.observation).not.toHaveProperty("wait");
+  });
+});
 
 describe("dure send to a Chat agent the app lists", () => {
   it.each([["its name", "chatty"], ["project/name", "fixture/chatty"], ["its Agent ID", "agent-chat"],

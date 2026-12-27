@@ -1,9 +1,11 @@
 mod backups;
 mod migration;
+mod opening;
 pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 pub(crate) use backups::{is_recoverable_backup, remove_spent_backups};
 use migration::migrate_schema;
+pub(crate) use opening::open_database;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2234,6 +2236,8 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_recovery_pin::CREATE_PINS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS,
     crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_RUN_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+    crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
     crate::pull_request_events::CREATE_AGENT_SPAWN_RECEIPTS_UPDATED_INDEX,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_SESSION,
     crate::agent_spawn_lookup::CREATE_BY_PARENT_AGENT,
@@ -2280,70 +2284,6 @@ pub(crate) struct MigrationMarker {
 pub(crate) struct Metadata {
     pub(crate) schema_info: StoreSchemaInfoV1,
     pub(crate) migration: Option<MigrationMarker>,
-}
-
-pub(crate) async fn open_database(
-    path: &Path,
-) -> Result<(SqlitePool, PathBuf, StoreSchemaInfoV1), DomainStoreErrorV1> {
-    let path = absolute_database_path(path)?;
-    validate_database_path(&path)?;
-    inspect_existing_database(&path).await?;
-
-    // Each SQLite connection caches the schema and rechecks it only when a
-    // statement names a table or column the cache lacks. A connection that
-    // read the schema before a migration step can therefore fail a statement
-    // written for the new one ("table has 7 columns but 6 values were
-    // supplied", "index already exists"). Migrating on its own pool, closed
-    // before the store's pool opens, leaves no such connection behind.
-    create_private_file(&path)?;
-    let migration_pool = connect_pool(&path).await?;
-    let migrated = initialize_or_migrate(&migration_pool, &path).await;
-    migration_pool.close().await;
-    migrated?;
-
-    let pool = connect_pool(&path).await?;
-    let metadata = match read_pool_metadata(&pool).await {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            pool.close().await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = metadata.schema_info.validate_for_current_host() {
-        pool.close().await;
-        return Err(error);
-    }
-    if let Some(marker) = metadata.migration {
-        pool.close().await;
-        return Err(interrupted_migration_error(&marker));
-    }
-    // At the current schema with no upgrade in progress, earlier backups are
-    // no longer recovery points.
-    prune_backups(&path);
-    Ok((pool, path, metadata.schema_info))
-}
-
-/// Makes a missing database file its owner's only. SQLite would give it the
-/// umask's mode instead (#4085).
-fn create_private_file(path: &Path) -> Result<(), DomainStoreErrorV1> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(io("create_database", error)),
-    }
-}
-
-async fn connect_pool(path: &Path) -> Result<SqlitePool, DomainStoreErrorV1> {
-    SqlitePoolOptions::new()
-        .max_connections(MAX_CONNECTIONS)
-        .after_release(|connection, _| Box::pin(release_outside_transaction(connection)))
-        .connect_with(writable_connect_options(path))
-        .await
-        .map_err(|error| map_sqlx("open", error))
 }
 
 pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErrorV1> {
@@ -4173,6 +4113,39 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 .await?;
             }
             103 => {
+                // A close keeps why its stop kept the source (#2662). The
+                // table keeps its shape; the version tells an older host,
+                // which would reject such a record on load, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    103,
+                    104,
+                    &[],
+                    "migrate_v103_to_v104",
+                )
+                .await?;
+            }
+            104 => {
+                // Older backends reject pr.closed and pr.reopened when reading
+                // event_json. Gate them before they can open the store (#1290).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    104,
+                    105,
+                    &[
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_URL_INDEX,
+                        crate::pull_request_events::CREATE_PULL_REQUEST_EVENTS_AGENT_INDEX,
+                    ],
+                    "migrate_v104_to_v105",
+                )
+                .await?;
+            }
+            105 => {
                 let mut statements = Vec::new();
                 for (table, column, statement) in [
                     (
@@ -4195,10 +4168,10 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     pool,
                     &mut backup,
                     metadata.migration,
-                    103,
-                    104,
+                    105,
+                    106,
                     &statements,
-                    "migrate_v103_to_v104",
+                    "migrate_v105_to_v106",
                 )
                 .await?;
             }

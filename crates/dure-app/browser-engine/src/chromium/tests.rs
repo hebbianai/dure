@@ -2,7 +2,28 @@ use super::*;
 use crate::fixture_executable::write_fixture_executable;
 use dure_app::BrowserProfileIdV1;
 
+#[cfg(windows)]
+#[test]
+fn chromium_cannot_create_a_profile_or_start_a_process_on_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let id = BrowserProfileIdV1::new("unsupported").unwrap();
+    for profile in [None, Some(&id)] {
+        let error = OwnedChromium::spawn(
+            &root.path().join("missing"),
+            root.path(),
+            profile,
+            OwnedChromium::new_instance_id().unwrap(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code, crate::require_platform().unwrap_err().code);
+        assert!(!error.outcome_unknown);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+}
+
 #[tokio::test]
+#[cfg_attr(windows, ignore = "requires a Unix shell and Chromium session")]
 async fn profile_startup_uses_owned_output_and_drains_later_diagnostics() {
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("child");
@@ -56,6 +77,7 @@ exit 0
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires native boot identity")]
 fn profile_claim_requires_confirmed_retirement_and_preserves_preferences() {
     let root = tempfile::tempdir().unwrap();
     let id = BrowserProfileIdV1::new("stored-profile").unwrap();
@@ -91,6 +113,7 @@ fn profile_claim_requires_confirmed_retirement_and_preserves_preferences() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "requires a Unix shell and Chromium session")]
 async fn profile_forced_startup_retirement_is_recoverable_after_writer_exit() {
     let root = tempfile::tempdir().unwrap();
     let executable = root.path().join("child");
@@ -116,6 +139,7 @@ async fn profile_forced_startup_retirement_is_recoverable_after_writer_exit() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires native boot identity")]
 fn profile_retirement_cannot_remove_a_replaced_claim() {
     let root = tempfile::tempdir().unwrap();
     let id = BrowserProfileIdV1::new("replaced-claim").unwrap();
@@ -136,7 +160,9 @@ fn profile_retirement_cannot_remove_a_replaced_claim() {
 }
 
 #[tokio::test]
+#[cfg_attr(windows, ignore = "requires Unix signals and a Chromium session")]
 async fn profile_abnormal_exit_releases_only_after_all_writers_retire() {
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
 
     for (termination, code, signal) in [
@@ -173,7 +199,10 @@ while [ ! -f "$profile/stop" ]; do /bin/sleep 0.01; done
         retired.unwrap();
         let status = status.expect("exact owned child was reaped");
         assert_eq!(status.code(), code);
+        #[cfg(unix)]
         assert_eq!(status.signal(), signal);
+        #[cfg(windows)]
+        let _ = signal;
         assert!(!claim.exists());
         assert!(
             profile::ProfileClaim::acquire(

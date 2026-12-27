@@ -455,3 +455,217 @@ test("forget takes one provider and one account ID", () => {
   }
   assert.deepEqual(parseAccountsCommand(["forget", "claude", "--help"]), { action: "help" });
 });
+
+const usageCapability = "account_usage.by_agent.v1";
+const sample = { providerId: "claude", accountId: "work", agentId: "worker", agentName: "Worker",
+  calls: 2, input: 12345, cached: 1000000, cacheWrite: 88, output: 12, firstAtMs: NOW - 1000,
+  lastAtMs: NOW, uncertain: false };
+const usageFixture = (rows, complete = true) => fixture(() => ({ result: { schemaVersion: 1,
+  fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete, resumable: false, rows } }), "vm", [usageCapability]);
+
+test("usage requests a bounded backend window and sorts each login by tokens", async () => {
+  const f = usageFixture([{ ...sample, agentName: null, agentId: null, uncertain: true, cached: 0 }, sample,
+    { ...sample, providerId: "codex", accountId: "default", cacheWrite: null }], false);
+  assert.equal(await runAccountsCommand(["usage", "--backend", "vm"], f.options), true);
+  assert.deepEqual(f.routes, [{ backend: "vm", backendSpecified: true }]);
+  assert.deepEqual(f.requests.map(({ request }) => request), [{ operation: "account_usage.by_agent",
+    requiredCapabilities: [usageCapability], body: { schemaVersion: 1, hours: 24 } }]);
+  assert.match(f.output[0], /claude.*work[\s\S]+AGENT\s+CALLS\s+INPUT\s+CACHED\s+OUTPUT[\s\S]+Worker\s+2\s+12\.3K\s+1M\s+12[\s\S]+Unknown agent[\s\S]+codex.*default/u);
+  assert.match(f.output[0], /Some logs could not be read completely\./u);
+  assert.match(f.output[0], /Not counted: deleted logs and work on other computers\.$/u);
+  assert.doesNotMatch(f.output[0], /%/u);
+  for (const hours of ["0", "-1", "1.5", "721", "1e2"]) {
+    assert.throws(() => parseAccountsCommand(["usage", "--hours", hours]));
+  }
+});
+
+test("usage JSON includes only exact usage fields and honors provider and account", async () => {
+  const f = usageFixture([{ ...sample, content: "private message", directory: "/home/example" }]);
+  assert.equal(await runAccountsCommand(["usage", "claude", "--hours", "720", "--account", "work", "--json"], f.options), true);
+  assert.deepEqual(f.requests[0].request.body, { schemaVersion: 1, providerId: "claude", accountId: "work", hours: 720 });
+  assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.usage", backend: "vm",
+    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, complete: true, resumable: false, rows: [sample] });
+});
+
+test("usage distinguishes old backends, an unknown account and an empty span", async () => {
+  const old = fixture(succeeds);
+  assert.equal(await runAccountsCommand(["usage"], old.options), false);
+  assert.deepEqual(old.requests, []);
+  assert.match(old.errors[0], /predates dure accounts usage/u);
+  const stale = fixture(() => { throw new BackendTransportError("backend_transport_capability_missing"); }, "vm", [usageCapability]);
+  assert.equal(await runAccountsCommand(["usage"], stale.options), false);
+  assert.match(stale.errors[0], /predates dure accounts usage/u);
+  const missing = fixture(() => { throw remoteError("provider_account_not_found"); }, "vm", [usageCapability]);
+  assert.equal(await runAccountsCommand(["usage", "--account", "gone"], missing.options), false);
+  assert.match(missing.errors[0], /no account.*gone/iu);
+  const empty = usageFixture([]);
+  assert.equal(await runAccountsCommand(["usage"], empty.options), true);
+  assert.match(empty.output[0], /No usage/u);
+});
+
+test("list names current agents across aliases without another request", async () => {
+  const agents = ["Anne", "Bob", "Cal", "Dee", "Eli"].map((name, i) => ({ agentId: "a" + i, name }));
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "same"], ["alias", "same"]]),
+    agents: { alias: agents } } }));
+  assert.equal(await runAccountsCommand(["list", "codex"], f.options), true);
+  assert.equal(f.requests.length, 1);
+  assert.match(f.output[0], /Anne, Bob, Cal and 2 more/u);
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  assert.deepEqual(JSON.parse(f.output[1]).providers[0].registeredAccounts[0].agents, agents);
+});
+
+test("the local backend advertises the capability usage requests", async () => {
+  const { CONTROL_PLANE_CAPABILITIES } = await import("../cli/lib/control-plane-contract.mjs");
+  const f = fixture(() => ({ result: { schemaVersion: 1, fromMs: 1, toMs: NOW, rows: [], complete: true } }),
+    "local", CONTROL_PLANE_CAPABILITIES);
+  assert.equal(await runAccountsCommand(["usage", "codex"], f.options), true);
+  assert.deepEqual(f.requests[0].request.requiredCapabilities, [usageCapability]);
+});
+
+test("usage rejects figures for a different login without repeating the offending data", async () => {
+  const f = usageFixture([{ ...sample, accountId: "another", content: "private message", agentName: "/home/example" }]);
+  assert.equal(await runAccountsCommand(["usage", "--account", "work", "--json"], f.options), false);
+  assert.equal(JSON.parse(f.output[0]).error.code, "backend_transport_malformed_response");
+  assert.doesNotMatch(f.output[0], /another|private message|home/u);
+});
+
+test("usage distinguishes unreadable logs from no calls and explains account omissions", async () => {
+  const unreadable = usageFixture([], false);
+  assert.equal(await runAccountsCommand(["usage"], unreadable.options), true);
+  assert.equal(unreadable.output[0], "Usage could not be read completely. Try a shorter span with --hours N or one provider at a time.\nNot counted: deleted logs and work on other computers.");
+  const f = fixture(() => ({ result: { schemaVersion: 1, rows: [sample], complete: true, fromMs: NOW - MINUTE, toMs: NOW,
+    unknownAccountCalls: 15 } }), "vm", [usageCapability]);
+  await runAccountsCommand(["usage", "--account", "work"], f.options);
+  assert.match(f.output[0], /15 calls.*unknown login/iu);
+  await runAccountsCommand(["usage", "--account", "work", "--json"], f.options);
+  assert.equal(JSON.parse(f.output[1]).unknownAccountCalls, 15);
+  assert.match(ACCOUNTS_HELP, /\/clear[\s\S]*removed[\s\S]*Unknown agent/u);
+  assert.match(ACCOUNTS_HELP, /--account[\s\S]*unknown login/u);
+});
+
+test("account names with slash and wide characters survive both tables, control characters do not", async () => {
+  const names = ["한글/검토", "Repo\\Lead", "bad\u001b"];
+  const list = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]), agents: { work: names.map((name, i) => ({ agentId: "a" + i, name })) } } }));
+  await runAccountsCommand(["list", "codex", "--json"], list.options);
+  assert.deepEqual(JSON.parse(list.output[0]).providers[0].registeredAccounts[0].agents,
+    [{ agentId: "a0", name: names[0] }, { agentId: "a1", name: names[1] }, { agentId: "a2", name: "a2" }]);
+  const usage = usageFixture([{...sample, agentName: names[0]}, {...sample,agentName:"Lead", agentId:"lead"}]);
+  assert.equal(await runAccountsCommand(["usage"], usage.options), true);
+  assert.match(usage.output[0], /한글\/검토 {6}2.*\nLead {11}2/u);
+  const bad = usageFixture([{...sample, agentName: names[2]}]);
+  assert.equal(await runAccountsCommand(["usage"], bad.options), false);
+});
+
+test("list keeps two agents with the same name and includes only their names and IDs", async () => {
+  const agents = [{ agentId: "one", name: "Anne" }, { agentId: "two", name: "Anne" }];
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["work", "g"]]),
+    agents: { work: agents.map((a) => ({ ...a, secret: "hidden" })) } } }));
+  await runAccountsCommand(["list", "codex", "--json"], f.options);
+  const login = JSON.parse(f.output[0]).providers[0].registeredAccounts[0];
+  assert.deepEqual(login.agents, agents);
+  assert.ok(!("agentNames" in login));
+});
+
+function progressingUsage(replies) {
+  let clock = NOW;
+  const f = fixture(() => {
+    clock += 4000;
+    return { result: { schemaVersion: 1, fromMs: clock - 24 * 60 * MINUTE, toMs: clock,
+      complete: false, resumable: true, rows: [], ...(replies.shift() ?? {}) } };
+  }, "vm", [usageCapability]);
+  f.options.now = () => clock;
+  f.options.sleep = async (ms) => { clock += ms; };
+  return f;
+}
+
+test("usage retries resumable snapshots, prints only the final figures and keeps the selection", async () => {
+  const f = progressingUsage([{}, { rows: [sample] }, { rows: [{ ...sample, calls: 17 }], complete: true, resumable: false }]);
+  await runAccountsCommand(["usage", "claude", "--account", "work", "--backend", "vm", "--json"], f.options);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[0].request, f.requests[2].request);
+  assert.equal(f.output.length, 1);
+  const result = JSON.parse(f.output[0]);
+  assert.equal(result.complete, true);
+  assert.equal(result.resumable, false);
+  assert.equal(result.rows[0].calls, 17);
+});
+
+test("usage stops after about thirty seconds and keeps the last figures through a busy reply", async () => {
+  for (const rows of [[], [sample]]) {
+    const f = progressingUsage([{ rows }]);
+    await runAccountsCommand(["usage"], f.options);
+    assert.ok(f.requests.length >= 7 && f.requests.length <= 8);
+    assert.doesNotMatch(f.output[0], /No usage found/u);
+    assert.match(f.output[0], rows.length ? /Worker[\s\S]*Some logs could not be read completely/u
+      : /Usage could not be read completely. Try again/u);
+  }
+  const stopped = progressingUsage([{ resumable: false }]);
+  await runAccountsCommand(["usage"], stopped.options);
+  assert.equal(stopped.requests.length, 1);
+  assert.doesNotMatch(stopped.output[0], /No usage found/u);
+});
+
+test("usage bounds the last transport request and preserves a partial snapshot on timeout", async () => {
+  let now = NOW;
+  const f = fixture(() => {
+    if (now > NOW) throw new BackendTransportError("backend_transport_timeout");
+    now += 24_000;
+    return { result: { schemaVersion: 1, fromMs: NOW - MINUTE, toMs: NOW,
+      rows: [sample], complete: false, resumable: true } };
+  }, "vm", [usageCapability]);
+  f.options.now = () => now;
+  f.options.sleep = async (ms) => { now += ms; };
+  f.options.resolveBackend = async () => ({ profile: { id: "vm", expected: { capabilities: [usageCapability] } },
+    transportOptions: { deadlineMs: 60_000 } });
+  assert.equal(await runAccountsCommand(["usage", "--json"], f.options), true);
+  assert.ok(f.requests[1].transportOptions.deadlineMs <= 6000);
+  const result = JSON.parse(f.output[0]);
+  assert.equal(result.complete, false);
+  assert.equal(result.resumable, true);
+  assert.deepEqual(result.rows, [sample]);
+});
+
+function filteredUsage(unknownAccountCalls, rows) {
+  return fixture(() => ({ result: { schemaVersion: 1, rows, complete: true, resumable: false,
+    fromMs: NOW - 24 * 60 * MINUTE, toMs: NOW, unknownAccountCalls } }), "vm", [usageCapability]);
+}
+
+test("usage hides zero omissions in text but preserves zero in JSON", async () => {
+  for (const rows of [[], [sample]]) {
+    const f = filteredUsage(0, rows);
+    await runAccountsCommand(["usage", "--account", "work"], f.options);
+    assert.doesNotMatch(f.output[0], /Left out|unknown login/u);
+    await runAccountsCommand(["usage", "--account", "work", "--json"], f.options);
+    assert.equal(JSON.parse(f.output[1]).unknownAccountCalls, 0);
+  }
+});
+
+test("usage gives only the account explanation when all five calls have unknown logins", async () => {
+  const f = filteredUsage(5, []);
+  await runAccountsCommand(["usage", "--account", "work"], f.options);
+  assert.equal(f.output[0], "No usage is known to be this account's in the last 24h. Left out 5 calls with an unknown login.");
+});
+
+test("usage that cannot go on says once what a smaller request is", async () => {
+  for (const [args, hint] of [
+    [["--hours", "720"], " Try a shorter span with --hours N or one provider at a time."],
+    [["claude", "--hours", "720"], " Try a shorter span with --hours N."],
+    [["--hours", "1"], " Try one provider at a time."],
+    [["claude", "--hours", "1"], ""],
+  ]) {
+    const f = usageFixture([sample], false);
+    await runAccountsCommand(["usage", ...args], f.options);
+    assert.equal(f.requests.length, 1);
+    assert.ok(f.output[0].includes(`\nSome logs could not be read completely.${hint}\n`), f.output[0]);
+    assert.equal(f.output[0].match(/completely|incomplete|resume/giu).length, 1);
+  }
+});
+
+test("an incomplete account count stays partial and never recommends an impossible shorter span", async () => {
+  const f = progressingUsage([{ complete: false, resumable: false, unknownAccountCalls: 5 }]);
+  await runAccountsCommand(["usage", "--hours", "1", "--account", "work"], f.options);
+  assert.match(f.output[0], /Left out 5 calls with an unknown login/u);
+  assert.match(f.output[0], /Some logs could not be read completely\./u);
+  assert.doesNotMatch(f.output[0], /No usage|shorter span|Try again/u);
+  assert.match(ACCOUNTS_HELP, /shorter span/u);
+});

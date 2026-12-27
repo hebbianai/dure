@@ -2498,6 +2498,12 @@ CREATE TABLE IF NOT EXISTS agent_sent_inputs (
 -- step 102 -> 103 (oldest reader 53, oldest writer 53)
 
 -- step 103 -> 104 (oldest reader 53, oldest writer 53)
+
+-- step 104 -> 105 (oldest reader 53, oldest writer 53)
+CREATE INDEX IF NOT EXISTS pull_request_events_url_idx ON pull_request_events(json_extract(event_json, '$.pullRequest.url'));
+CREATE INDEX IF NOT EXISTS pull_request_events_agent_idx ON pull_request_events(json_extract(event_json, '$.subject.agentId'));
+
+-- step 105 -> 106 (oldest reader 53, oldest writer 53)
 ALTER TABLE schedule_occurrences ADD COLUMN progress_json TEXT;
 ALTER TABLE schedules ADD COLUMN auto_pause_json TEXT;
 ALTER TABLE schedules ADD COLUMN progress_since_revision INTEGER;

@@ -180,11 +180,12 @@ describe("account limit lines after a reset", () => {
 			generalReset: {
 				id: "seven_day seven_day_fable_5_1",
 				label: `Weekly limits reset ${at(nowSec - 3_600)}`,
+				whole: [at(nowSec - 3_600)],
 				pct: null,
 			},
 			separate: [
-				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30 },
-				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30, whole: ["2 days"] },
+				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null, whole: [at(nowSec - 86_400)] },
 			],
 		});
 		// Windows of different periods that reset together say "Limits".
@@ -211,7 +212,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
-			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30 },
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30, whole: ["2 days"] },
 		]);
 		// One window alone keeps its own name.
 		const alone = meter({
@@ -220,7 +221,7 @@ describe("account limit lines after a reset", () => {
 		expect(accountLimitLines(alone, "Another limit", nowSec, "en")).toEqual({
 			generalReset: null,
 			separate: [
-				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null },
+				{ id: "seven_day_fable_5_1", label: `Weekly · Fable 5.1 · reset ${at(nowSec - 7_200)}`, pct: null, whole: [at(nowSec - 7_200)] },
 			],
 		});
 		const fiveHour = meter({
@@ -236,6 +237,7 @@ describe("account limit lines after a reset", () => {
 			"While Dure is open, it tries every few hours to have Claude Code renew this login. Using the account on this computer renews it at once.";
 		expect(uncheckedUsageNote({ since: nowSec - 3 * 86_400 }, nowSec, "en")).toEqual({
 			label: `Not checked since ${at(nowSec - 3 * 86_400)}`,
+			time: at(nowSec - 3 * 86_400),
 			hint,
 		});
 		expect(uncheckedUsageNote({ since: null }, nowSec, "en")).toEqual({

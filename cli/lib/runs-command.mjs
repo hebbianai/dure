@@ -4,12 +4,13 @@ import { backendRequestFailure, isBackendRequestError } from "./backend-request-
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
-import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { collectAgentRuntimeCommand, nativeRehostLines } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
 import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } from "./run-presentation.mjs";
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
+import { switchAccountArgs } from "./run-account-target.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
 import { createPreviewWait, previewTimeoutText } from "./agent-spawn-preview.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -53,7 +54,7 @@ export const RUNS_HELP = `Usage:
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
   dure runs move <agent> --project PROJECT [--backend ID] [--json]
   dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
-  dure runs switch-account <agent> --account ACCOUNT|default
+  dure runs switch-account <agent> --account ACCOUNT|default [--anyway]
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
@@ -80,7 +81,7 @@ agent's. The app shows the same name, and one given there is the backend's too.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
-(opened, merged; pullRequests in --json) and name any repository it cannot ask.
+(opened, closed, reopened or merged; pullRequests in --json) and name any repository it cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
 It says when the agent was last started and what started it, where its backend records
@@ -197,6 +198,11 @@ Apply command: it is also the retry after an uncertain response.
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
 Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends, without an app.
+A full window counts until it resets. The command names the limit and its reset
+before switching. Add --anyway to proceed.
+Claude's general limits alone never block a switch because extra usage may cover them.
+The check skips switches scheduled for later with --when-idle.
+A stopped agent switches immediately and is checked even with --when-idle.
 Antigravity finds a conversation by its account's folder, so the first switch that
 keeps one makes an account share its conversations with the others. The preview
 names what changes and where the old folders stay; applying it also needs
@@ -306,8 +312,11 @@ export function parseRunsOptions(args) {
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
       "expected-operation-id": { type: "string" }, "expected-revision": { type: "string" },
-      "share-conversations": { type: "boolean" },
+      "share-conversations": { type: "boolean" }, anyway: { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
+  if (values.anyway && (positionals[0] !== "switch-account" || values.conversation !== undefined)) {
+    throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
+  }
   let stay;
   if (values["expected-operation-id"] !== undefined || values["expected-revision"] !== undefined) {
     const operationId = values["expected-operation-id"];
@@ -350,7 +359,7 @@ const NO_RUNTIME_CODES = Object.freeze({
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
     ...(["notify", "recovery", "keep-awake", "lifecycle", "rename"].includes(action) ? opts.rest.slice(2) : []),
-    ...(action === "switch-account" ? ["--account", opts.account] : []),
+    ...(action === "switch-account" ? switchAccountArgs(opts.account, opts.anyway) : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(opts.permissionOverride === undefined ? [] : ["--permission-override", opts.permissionOverride]),
     ...(action === "move" ? ["--project", opts.project] : []),
@@ -548,7 +557,7 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        stay: opts.stay,
+        stay: opts.stay, anyway: opts.anyway,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
@@ -566,7 +575,7 @@ export async function collectRunsCommand({
       const [turnModel] = await readTurnModels(backend, [{ agentId: selected.agentId }], { requestBackend }) ?? [];
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
         ...launch, ...manager, ...(turnModel ? { turnModel } : {}), ...(refused && { resumeRefusal: refused }),
-        runtime: runtime.result };
+        ...(runtime.continuation && { continuation: runtime.continuation }), runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
     const report = await readRunReceipt({ run: selected, backend, requestBackend });
@@ -783,9 +792,10 @@ function formatRun(report, reference, nowMs) {
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
+  const applying = runtime.pendingNativeRehost?.state === "applying";
   return withAgentId([
     ...(hasRuntime ? [
-      `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
+      `${reference.name}: ${applying ? "applying" : runtimeStateLabel(runtime)} runtime selection`,
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
@@ -803,9 +813,10 @@ function formatRun(report, reference, nowMs) {
     ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
+      ...nativeRehostLines(runtime.pendingNativeRehost, report.continuation),
       ...(report.resumeRefusal ? [report.resumeRefusal.message] : [
         `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-        `Recover: ${runCommandLine(reference, "resume")}`,
+        ...(applying ? [] : [`Recover: ${runCommandLine(reference, "resume")}`]),
       ]),
     ] : []),
   ], reference);

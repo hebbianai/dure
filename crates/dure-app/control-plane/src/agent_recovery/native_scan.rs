@@ -76,12 +76,20 @@ impl NativeFailures {
 impl HostReader for NativeFailures {
     fn wants(
         &mut self,
-        _state: &ServiceState,
+        state: &ServiceState,
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
         if !agent.recovery_candidate && !agent.reads_quota_groups {
             return false;
+        }
+        if let Some(waiting) = state.rehost_watches.waiting(&agent.agent_id, authority) {
+            if waiting {
+                return false;
+            }
+            // The same failure still needs its first attempt.
+            self.sent
+                .retain(|(agent_id, ..)| agent_id != &agent.agent_id);
         }
         if agent.reads_quota_groups {
             self.quota_groups.insert(agent.agent_id.clone());

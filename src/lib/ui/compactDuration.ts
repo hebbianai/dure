@@ -24,9 +24,13 @@ function unitIn(language: string, unit: DurationUnit): Intl.NumberFormat {
  * that is zero is left out ("1 hr", not "1 hr 0 min"); when all are, the last
  * one says so ("0 sec"). */
 export function compactDurationIn(language: string, parts: readonly DurationPart[]): string {
+	return durationPartsIn(language, parts).join(" ");
+}
+
+function durationPartsIn(language: string, parts: readonly DurationPart[]): string[] {
 	const counted = parts.filter(([value]) => value !== 0);
 	const said = counted.length > 0 ? counted : parts.slice(-1);
-	return said.map(([value, unit]) => unitIn(language, unit).format(value)).join(" ");
+	return said.map(([value, unit]) => unitIn(language, unit).format(value));
 }
 
 /** The Chat turn footer, including seconds below an hour. */
@@ -51,12 +55,17 @@ const RAW_UNITS: Readonly<Record<string, DurationUnit>> = { d: "day", h: "hour",
  * Text that is not in that form comes back as it came: the computer's number
  * is still better than nothing. */
 export function rawDurationIn(language: string, raw: string): string {
+	return rawDurationPartsIn(language, raw).join(" ");
+}
+
+/** Each number with its unit, for a line that can wrap between parts. */
+export function rawDurationPartsIn(language: string, raw: string): string[] {
 	const parts: DurationPart[] = [];
 	for (const word of raw.trim().split(/\s+/)) {
 		const match = /^(\d+)([dhms])$/.exec(word);
 		const unit = match ? RAW_UNITS[match[2] ?? ""] : undefined;
-		if (!match || !unit) return raw.trim();
+		if (!match || !unit) return [raw.trim()];
 		parts.push([Number(match[1]), unit]);
 	}
-	return compactDurationIn(language, parts);
+	return durationPartsIn(language, parts);
 }

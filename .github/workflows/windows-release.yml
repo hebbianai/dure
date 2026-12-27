@@ -1,0 +1,256 @@
+name: Windows release build
+
+# Builds the Windows installer of every finished release from the release's own
+# commit, installs, uses and uninstalls it on hosted Windows, and updates the last
+# nightly build to it (#1954). It publishes nothing: no release, tag or update feed,
+# only artifacts kept for 3 days.
+#
+# Release never waits for it. It starts once Release has completed, in a
+# concurrency group of its own, and takes no hosted macOS runner: the inputs that
+# Windows can't build come from earlier runs (scripts/windows-release-inputs.mjs).
+#
+# A maintainer can start it for an earlier release, for 14 days after that release:
+# gh workflow run windows-release.yml -f tag=vX.Y.Z
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to build (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One release at a time. Without `queue: max` a third run would cancel the second.
+concurrency:
+  group: windows-release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  inputs:
+    name: Find the release and its build inputs
+    if: >-
+      github.repository == 'hebbianai/dure' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read # the release's and the nightly's artifacts
+      contents: read
+    outputs:
+      tag: ${{ steps.inputs.outputs.tag }}
+      sha: ${{ steps.inputs.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Find the release and its build inputs
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RUN: ${{ github.event.workflow_run.id }}
+          TAG: ${{ inputs.tag }}
+        # Names no tag after the run of a branch's draft, which is never published.
+        # Then nothing is built.
+        run: node scripts/windows-release-inputs.mjs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inputs.outputs.tag != ''
+        with:
+          artifact-ids: ${{ steps.inputs.outputs.helpers-artifact }}
+          run-id: ${{ steps.inputs.outputs.helpers-run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/linux-supply
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.inputs.outputs.tag != ''
+        with:
+          artifact-ids: ${{ steps.inputs.outputs.proof-artifact }}
+          run-id: ${{ steps.inputs.outputs.proof-run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/windows-supply
+      - name: Put the release's checkout helpers beside the proof
+        if: steps.inputs.outputs.tag != ''
+        # The nightly's own helpers belong to its commit.
+        run: |
+          mkdir "$RUNNER_TEMP/helpers"
+          tar -xzf "$RUNNER_TEMP/linux-supply/linux-supply.tar.gz" -C "$RUNNER_TEMP/helpers" ./remote-git-checkout-helper
+          tar -czf "$RUNNER_TEMP/windows-supply/checkout-helper.tar.gz" -C "$RUNNER_TEMP/helpers/remote-git-checkout-helper" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.inputs.outputs.tag != ''
+        with:
+          name: windows-desktop-supply-${{ github.run_id }}
+          path: ${{ runner.temp }}/windows-supply/*.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  installer:
+    name: Windows installer
+    needs: inputs
+    if: needs.inputs.outputs.tag != ''
+    permissions:
+      # The update smoke starts from the last nightly installer.
+      actions: read
+      contents: read
+    uses: ./.github/workflows/windows-desktop-build.yml
+    with:
+      ref: ${{ needs.inputs.outputs.sha }}
+      retention-days: 3
+
+  # Signs the installer that `installer` built and tested. Off until the repository
+  # variable WINDOWS_SIGNING is "on"; docs/maintainers/ci.md says what has to exist
+  # first. This job may ask Azure for signatures, so it runs no build of its own: it
+  # unpacks the installer, and Tauri signs the programs and packs them again.
+  sign:
+    name: Sign the installer
+    needs: [inputs, installer]
+    if: ${{ vars.WINDOWS_SIGNING == 'on' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # Holds the names below, lets only main in, and waits for an approval.
+    environment: windows-release
+    permissions:
+      contents: read
+      # Signs in to Azure as this environment. There is no stored key or password.
+      id-token: write
+    env:
+      SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+    steps:
+      - name: Require the names of the signing account
+        shell: bash
+        env:
+          CLIENT: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          for value in "$SIGNING_ENDPOINT" "$SIGNING_ACCOUNT" "$SIGNING_PROFILE" "$CLIENT" "$TENANT"; do
+            test -n "$value" || {
+              echo "::error::WINDOWS_SIGNING is on, but the environment windows-release lacks a variable (docs/maintainers/ci.md)."
+              exit 1
+            }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.inputs.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        # A release from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64-installer-${{ github.run_id }}
+          path: ${{ runner.temp }}/unsigned
+      - name: Unpack the tested programs where Tauri packs them from
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $programs = Join-Path $env:RUNNER_TEMP "programs"
+          7z x (Get-Item "$env:RUNNER_TEMP\unsigned\*-setup.exe").FullName "-o$programs" -y | Out-Null
+          if ($LASTEXITCODE) { throw "The installer can't be unpacked" }
+          New-Item -ItemType Directory -Force src-tauri\target\release, src-tauri\binaries | Out-Null
+          Copy-Item "$programs\dure.exe" src-tauri\target\release
+          foreach ($name in "hmux", "hmux-runtime") {
+            Copy-Item "$programs\$name.exe" "src-tauri\binaries\$name-x86_64-pc-windows-msvc.exe"
+            Copy-Item "$programs\$name.exe" src-tauri\target\release
+          }
+          Copy-Item "$programs\resources\*" src-tauri\resources -Recurse -Force
+      - name: Get Microsoft's signing client
+        shell: pwsh
+        env:
+          VERSION: 1.0.151
+          SHA256: 35375a4bc4e1102da729fc3d8d9925f774c3baae6b8b7ff6398d948ca9ab0d8a
+        run: |
+          $ErrorActionPreference = "Stop"
+          $package = Join-Path $env:RUNNER_TEMP "signing-client.zip"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.artifactsigning.client/$env:VERSION/microsoft.artifactsigning.client.$env:VERSION.nupkg" -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne $env:SHA256) { throw "The signing client is not the pinned one" }
+          Expand-Archive $package (Join-Path $env:RUNNER_TEMP "signing-client")
+      - uses: Azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Sign the programs and pack the installer again
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $signtool = (Get-Item "C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1).FullName
+          $account = Join-Path $env:RUNNER_TEMP "signing-account.json"
+          # The session of the Azure login above, and no other way in.
+          @{
+            Endpoint = $env:SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:SIGNING_ACCOUNT
+            CertificateProfileName = $env:SIGNING_PROFILE
+            ExcludeCredentials = @("EnvironmentCredential", "WorkloadIdentityCredential", "ManagedIdentityCredential", "SharedTokenCacheCredential",
+              "VisualStudioCredential", "VisualStudioCodeCredential", "AzurePowerShellCredential", "AzureDeveloperCliCredential", "InteractiveBrowserCredential")
+          } | ConvertTo-Json | Set-Content $account
+          # The certificates are valid for three days, the timestamp keeps the signature valid after that.
+          $sign = @("sign", "/v", "/fd", "SHA256", "/tr", "http://timestamp.acs.microsoft.com", "/td", "SHA256",
+            "/dlib", "$env:RUNNER_TEMP\signing-client\bin\x64\Azure.CodeSigning.Dlib.dll", "/dmdf", $account, "%1")
+          $config = Join-Path $env:RUNNER_TEMP "signing.json"
+          @{ bundle = @{ windows = @{ signCommand = @{ cmd = $signtool; args = $sign } } } } | ConvertTo-Json -Depth 9 | Set-Content $config
+          node node_modules/@tauri-apps/cli/tauri.js bundle --bundles nsis --ci --config $config
+          if ($LASTEXITCODE) { throw "Signing failed" }
+      - name: Check every signature
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Get-Item src-tauri\target\release\bundle\nsis\*-setup.exe).FullName
+          $packed = Join-Path $env:RUNNER_TEMP "signed"
+          7z x $setup "-o$packed" -y | Out-Null
+          if ($LASTEXITCODE) { throw "The signed installer can't be unpacked" }
+          $files = @($setup) + (Get-ChildItem $packed -Recurse -Include *.exe, *.dll).FullName
+          foreach ($name in "dure.exe", "hmux.exe", "hmux-runtime.exe", "uninstall.exe") {
+            if (-not (Test-Path "$packed\$name")) { throw "The signed installer lacks $name" }
+          }
+          $signer = (Get-AuthenticodeSignature $setup).SignerCertificate.Subject
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature $file
+            Write-Output "$($signature.Status) $($signature.SignerCertificate.Subject) $file"
+            if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) { throw "Not signed with a timestamp: $file" }
+            if ($signature.SignerCertificate.Subject -ne $signer) { throw "Signed by another than the installer: $file" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-signed-installer-${{ github.run_id }}
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  # Nobody waits for this run, so a failed one opens an issue.
+  report:
+    name: Report a failed build
+    needs: [inputs, installer, sign]
+    if: >-
+      ${{ always() && github.event_name == 'workflow_run' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: The Windows build of a release failed
+      body: >-
+        The [Windows build](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of ${{ needs.inputs.outputs.tag || 'the last release' }} did not finish. It builds the release's Windows
+        installer, installs it, starts the app, opens a terminal, uninstalls it, and updates the last nightly
+        build to it. With signing turned on, it then signs the installer. The release itself is not
+        affected, and no Windows installer is published yet.

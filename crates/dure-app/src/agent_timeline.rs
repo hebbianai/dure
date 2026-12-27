@@ -413,6 +413,12 @@ pub use input_shown_once::{InputShownOnce, input_shown_once, input_shown_once_on
 mod cut_notice_message;
 pub use cut_notice_message::{cut_notice_messages, cut_notice_with_messages, without_cut_notice};
 
+mod cloud_result;
+pub use cloud_result::{
+    AGENT_CLOUD_PUSH_REQUEST_EVIDENCE_KIND_V1, AGENT_CLOUD_RESULT_EVIDENCE_KIND_V1,
+    AgentCloudPushRequestV1, AgentCloudRepositoryV1, AgentCloudResultStateV1, AgentCloudResultV1,
+};
+
 mod conversation_summary;
 pub use conversation_summary::{
     AGENT_CONVERSATION_SUMMARY_EVIDENCE_KIND_V1, AgentCompactionTriggerV1,
@@ -1704,6 +1710,21 @@ pub struct AgentTimelineFailureV1 {
     /// it. None when Dure's own notice opened the turn, such as a move's,
     /// which nobody sends again.
     pub user_input: Option<String>,
+}
+
+impl AgentTimelineFailureV1 {
+    /// Whether this failure, read now, is the one a recovery holds as
+    /// `held`: the same row. Its message is not compared, because it can be
+    /// another by now. A follow-up still on its way to the provider when the
+    /// turn failed reads as the turn's message until that provider refuses
+    /// it, so a recovery reads the message again when it prepares its turn
+    /// (#4399).
+    #[must_use]
+    pub fn is_still(&self, held: &Self) -> bool {
+        self.item_id == held.item_id
+            && self.created_at_ms == held.created_at_ms
+            && self.reason == held.reason
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

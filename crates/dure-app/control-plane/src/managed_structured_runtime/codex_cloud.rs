@@ -25,6 +25,9 @@ use crate::provider_turn_boundary::TurnBoundary;
 
 pub(super) mod catalog;
 mod events;
+mod result;
+use super::cloud;
+use dure_source_control::forge::Forge;
 use events::{Event, Failure};
 
 // Allow a cold resume to start without letting a silent client hold the queue indefinitely.
@@ -33,6 +36,8 @@ const QUEUED_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 // slow network or a busy computer needs more than a moment, and what it did not
 // deliver is missing from the conversation.
 const LAST_ANSWER_GRACE: Duration = Duration::from_secs(2);
+// How much longer it may bring that turn's branch into the project.
+const RESULT_GRACE: Duration = Duration::from_secs(20);
 
 type Journal = ProviderTimelineJournal<SqliteDomainStore>;
 type Acknowledgment = oneshot::Sender<Result<Value, CommandError>>;
@@ -102,6 +107,10 @@ struct Running {
     child: Child,
     interrupted: bool,
     awaiting_start: bool,
+    /// The turn is over, and its branch is on the way into the project.
+    bringing: bool,
+    /// Somebody waits for this client to end: it stops bringing the branch.
+    hurried: bool,
     drained: Option<oneshot::Receiver<()>>,
     journal: Arc<Journal>,
 }
@@ -114,6 +123,13 @@ struct Clients {
 }
 
 impl Clients {
+    fn client(&mut self, turn: &AgentTimelineActiveTurnV1) -> Option<&mut Running> {
+        self.probe
+            .iter_mut()
+            .chain(self.running.iter_mut())
+            .find(|client| client.turn == *turn)
+    }
+
     fn take(&mut self, turn: &AgentTimelineActiveTurnV1) -> Option<Running> {
         self.probe
             .take_if(|probe| probe.turn == *turn)
@@ -128,6 +144,7 @@ pub(super) struct CodexCloud {
     environment_id: Option<String>,
     first_message: AgentClientMessageIdV1,
     service: Arc<AgentConversationService<SqliteDomainStore>>,
+    forge: Forge,
     active: Arc<Mutex<Clients>>,
     admission: Arc<Admission>,
 }
@@ -148,6 +165,7 @@ impl CodexCloud {
             environment_id,
             first_message,
             service,
+            forge: Forge::on_path(),
             active: Arc::default(),
             admission: Arc::default(),
         }
@@ -251,6 +269,19 @@ impl CodexCloud {
             }
             command => command?,
         };
+        let branch = cloud::result_branch(binding);
+        // The thread remembers what its first message says for every later one.
+        let (input, added) = if binding.provider_conversation_ref.is_none() {
+            let repository = cloud::repository::read(&self.cwd, &self.forge).await;
+            let request = result::request(&branch, &repository);
+            let added = AgentCloudPushRequestV1 {
+                branch: branch.clone(),
+                repository: repository.seen_by,
+            };
+            (format!("{}\n\n{request}", intent.input), Some(added))
+        } else {
+            (intent.input.clone(), None)
+        };
         let mut child = command
             .spawn()
             .map_err(|_| protocol_error("Could not launch Codex CLI."))?;
@@ -272,6 +303,8 @@ impl CodexCloud {
             child,
             interrupted: false,
             awaiting_start: committed.is_some(),
+            bringing: false,
+            hurried: false,
             drained: Some(drained),
             journal: journal.clone(),
         });
@@ -282,7 +315,6 @@ impl CodexCloud {
         }
         drop(slot);
         let active = self.active.clone();
-        let input = intent.input.clone();
         let (ack, receipt) = oneshot::channel();
         let mut stream = Turn {
             turn,
@@ -292,6 +324,10 @@ impl CodexCloud {
             active: active.clone(),
             admission: self.admission.clone(),
             committed,
+            cwd: self.cwd.clone(),
+            branch,
+            added,
+            pushed: None,
         };
         tokio::spawn(async move {
             let _finished = finished;
@@ -424,6 +460,13 @@ struct Turn {
     turn: AgentTimelineActiveTurnV1,
     thread: Option<String>,
     ack: Option<Acknowledgment>,
+    cwd: PathBuf,
+    /// Where the agent was asked to push its changes.
+    branch: String,
+    /// What Dure added to this message, until the conversation says so.
+    added: Option<AgentCloudPushRequestV1>,
+    /// The commit its answer says that it pushed there.
+    pushed: Option<String>,
 }
 
 async fn append(
@@ -446,6 +489,53 @@ async fn append(
         });
     }
     journal.append_once(items).await
+}
+
+/// Ends the turn that a stopped backend left running. Codex says nothing more
+/// after an answer that names its pushed commit, so that turn had finished: it
+/// was only stopped before its branch was in the project.
+pub(super) async fn close_interrupted(
+    journal: &Journal,
+    binding: &AgentInteractionBindingV1,
+    turn: &AgentTimelineActiveTurnV1,
+    input: Option<AgentTimelineItemBodyV1>,
+    cause: &str,
+) -> Result<(), CommandError> {
+    let branch = cloud::result_branch(binding);
+    let snapshot = journal.existing_rows().await?;
+    let pushed = snapshot
+        .rows
+        .iter()
+        .filter(|row| row.item.turn_id.as_ref() == Some(&turn.turn_id))
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some((
+                row.cursor.sequence,
+                result::named_commit(markdown, &branch)?,
+            )),
+            _ => None,
+        })
+        .max_by_key(|(sequence, _)| *sequence);
+    let Some((_, commit)) = pushed else {
+        let resumable = binding.provider_conversation_ref.is_some();
+        return lost_client(journal, turn, input, cause, resumable).await;
+    };
+    let told = snapshot.rows.iter().any(|row| {
+        row.item.turn_id.as_ref() == Some(&turn.turn_id)
+            && AgentCloudResultV1::read(&row.item.body).is_some()
+    });
+    let result = (!told).then(|| {
+        AgentCloudResultV1 {
+            branch: branch.clone(),
+            commit: commit.to_owned(),
+            state: AgentCloudResultStateV1::NotFetched,
+        }
+        .into_body()
+    });
+    let end = result.into_iter().chain([TurnBoundary::Completed.body()]);
+    append(journal, turn, input.into_iter().chain(end)).await
 }
 
 /// Only this turn's exec session ended. Release the local turn and keep the
@@ -512,6 +602,13 @@ impl Turn {
         bodies: [AgentTimelineItemBodyV1; N],
     ) -> Result<(), CommandError> {
         append(&self.journal, &self.turn, bodies).await
+    }
+
+    async fn say_added(&mut self) -> Result<(), CommandError> {
+        match self.added.take() {
+            Some(added) => self.append([added.into_body()]).await,
+            None => Ok(()),
+        }
     }
 
     async fn lost_client(&self, reason: &str) -> Result<(), CommandError> {
@@ -585,6 +682,35 @@ impl Turn {
         .await
     }
 
+    /// Whoever hears that the turn ended finds its branch in the project. A
+    /// Stop, or a next message that waited long enough, ends the fetch.
+    async fn bring_result(&self, commit: String) -> Result<(), CommandError> {
+        if let Some(client) = self.active.lock().await.client(&self.turn) {
+            client.bringing = true;
+        }
+        let hurried = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut clients = self.active.lock().await;
+                if clients
+                    .client(&self.turn)
+                    .is_none_or(|client| client.hurried || client.interrupted)
+                {
+                    return;
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = cloud::bring_result(&self.cwd, &self.branch, &commit) => result,
+            () = hurried => AgentCloudResultV1 {
+                branch: self.branch.clone(),
+                commit: commit.clone(),
+                state: AgentCloudResultStateV1::NotFetched,
+            },
+        };
+        self.append([result.into_body()]).await
+    }
+
     /// A successful probe proves the cloud is free. Give the previous
     /// reader time to finish, then close just its local client and drain
     /// the pipe before publishing the next start. Never wait with its lock.
@@ -605,11 +731,18 @@ impl Turn {
         if let Some(mut drained) = drained
             && timeout(LAST_ANSWER_GRACE, &mut drained).await.is_err()
         {
-            if let Some(old) = self.active.lock().await.running.as_mut() {
-                let _ = old.child.start_kill();
-            }
-            if timeout(Duration::from_secs(4), drained).await.is_err() {
-                return Err(unconfirmed());
+            let bringing = {
+                let clients = self.active.lock().await;
+                clients.running.as_ref().is_some_and(|old| old.bringing)
+            };
+            if !bringing || timeout(RESULT_GRACE, &mut drained).await.is_err() {
+                if let Some(old) = self.active.lock().await.running.as_mut() {
+                    old.hurried = true;
+                    let _ = old.child.start_kill();
+                }
+                if timeout(Duration::from_secs(4), drained).await.is_err() {
+                    return Err(unconfirmed());
+                }
             }
         }
         let mut clients = self.active.lock().await;
@@ -665,6 +798,11 @@ impl Turn {
                 Some(Event::Thread(None)) => return Err(Failure::lost_thread().error),
                 Some(Event::Thread(Some(id))) => match self.thread.as_deref() {
                     None => {
+                        // Before the thread can be resumed: it remembers what
+                        // Dure added, so the conversation has to say it too.
+                        if self.committed.is_none() {
+                            self.say_added().await?;
+                        }
                         self.journal
                             .commit(vec![
                                 AgentTimelineMutationV1::EstablishProviderConversation {
@@ -695,6 +833,7 @@ impl Turn {
                                 CommandError::new("store_failed", "Turn not recorded.")
                             })?;
                         }
+                        self.say_added().await?;
                         for link in links.drain(..) {
                             self.message(link).await?;
                         }
@@ -704,8 +843,18 @@ impl Turn {
                     self.append([AgentTimelineItemBodyV1::Reasoning { text: text.into() }])
                         .await?
                 }
-                Some(Event::Answer(text)) => self.message(text.into()).await?,
-                Some(Event::Completed) if self.ack.is_none() => return Ok(End::Completed),
+                Some(Event::Answer(text)) => {
+                    if let Some(commit) = result::named_commit(text, &self.branch) {
+                        self.pushed = Some(commit.to_owned());
+                    }
+                    self.message(text.into()).await?
+                }
+                Some(Event::Completed) if self.ack.is_none() => {
+                    if let Some(commit) = self.pushed.take() {
+                        self.bring_result(commit).await?;
+                    }
+                    return Ok(End::Completed);
+                }
                 Some(Event::Error(message)) => {
                     let failure = Failure::from_message(message, before_start);
                     if self.ack.is_none() {

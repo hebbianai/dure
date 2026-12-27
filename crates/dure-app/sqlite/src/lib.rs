@@ -71,8 +71,10 @@ mod client_link_delivery;
 mod client_outbox;
 mod client_views;
 mod conversation_account;
+pub use conversation_account::UsageBinding;
 mod error;
 mod held_agent_starts;
+mod open_steps;
 mod operations;
 mod orchestration;
 mod personal_nudges;
@@ -96,6 +98,7 @@ pub use schema::{StoreBackupsSummary, migration_backups_summary};
 mod session_agents;
 mod session_checkout;
 pub mod slow_statements;
+mod stored_projection;
 mod tool_call_input;
 mod work_claims;
 mod workflow;
@@ -110,6 +113,7 @@ pub use agent_runtime_close::RestingTurn;
 pub use agent_runtime_transition::AgentRuntimeStateSnapshotV1;
 pub use agent_spawn::{AgentSpawnListing, RecentAgentStart, RunParentage};
 pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
+pub use open_steps::{OnOpenStep, OpenStep};
 pub use session_agents::sole_lead;
 pub use session_checkout::SessionCheckoutAdmission;
 pub use write_receipts::{KEPT_SOURCE_RECEIPTS, WriteReceiptTrim, WriteReceiptTrimStep};
@@ -159,44 +163,35 @@ impl SqliteDomainStore {
     /// are enabled, so a database requiring a newer host fails closed before
     /// any domain schema or record is changed.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, DomainStoreErrorV1> {
-        Self::open_boxed(path.as_ref().to_owned()).await
+        Self::open_observed(path, &|_| {}).await
+    }
+
+    /// [`Self::open`] that tells `on_step` each step as it begins.
+    pub async fn open_observed(
+        path: impl AsRef<Path>,
+        on_step: OnOpenStep<'_>,
+    ) -> Result<Self, DomainStoreErrorV1> {
+        Self::open_boxed(path.as_ref().to_owned(), on_step).await
     }
 
     /// Boxed, so that this crate compiles the schema and its migrations once: a
     /// program that awaits an `async fn` compiles its body again.
-    fn open_boxed(path: PathBuf) -> DomainStoreFuture<'static, Self> {
-        Box::pin(Self::open_at(path))
+    fn open_boxed(path: PathBuf, on_step: OnOpenStep<'_>) -> DomainStoreFuture<'_, Self> {
+        Box::pin(Self::open_at(path, on_step))
     }
 
-    async fn open_at(path: PathBuf) -> Result<Self, DomainStoreErrorV1> {
-        let (pool, path, schema_info) = schema::open_database(&path).await?;
-        let store = Self {
+    async fn open_at(path: PathBuf, on_step: OnOpenStep<'_>) -> Result<Self, DomainStoreErrorV1> {
+        let (pool, path, schema_info) = schema::open_database(&path, on_step).await?;
+        if let Err(error) = open_steps::rebuild(&pool, on_step).await {
+            pool.close().await;
+            return Err(error);
+        }
+        Ok(Self {
             pool,
             path,
             schema_info,
             busy_retry_delays: schema::BEGIN_IMMEDIATE_RETRY_DELAYS,
-        };
-        if let Err(error) = operations::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = agent_spawn::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_apply::rebuild_receipts(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_native_target_binding::rebuild_bindings(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        if let Err(error) = plugin_apply::rebuild_ownership(&store.pool).await {
-            store.pool.close().await;
-            return Err(error);
-        }
-        Ok(store)
+        })
     }
 
     /// When a row of a conversation's timeline was written, in Unix

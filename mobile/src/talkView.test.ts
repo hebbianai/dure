@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "@/lib/platform/base64";
-import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { TeamMessage, TeamRecentConversation } from "@/lib/team/teamModel";
 import { createImageCache } from "./chatImages";
 import { t } from "./i18n";
 import { turnClock } from "./computerClock";
@@ -35,8 +35,8 @@ const message = (seq: number, body: string, more: object = {}) => ({
 	...more,
 });
 const mine = (seq: number, body: string, more: object = {}) => message(seq, body, { author: "prn-me", ...more });
-const page = (messages: object[], more = false): PersonalOutcome => ({
-	result: { answer: { answer: "messages", with: { messages, more } } },
+const page = (messages: object[], more = false, receipts?: object[]): PersonalOutcome => ({
+	result: { answer: { answer: "messages", with: { messages, more, receipts } } },
 });
 const DONE: PersonalOutcome = { result: { reply: { reply: "done" } } };
 
@@ -99,7 +99,7 @@ describe("talkView", () => {
 		open();
 		await settle();
 		expect(words()).toContain("My question");
-		expect(host.textContent).toContain(t("talk.receipt.sent"));
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 	});
 
 	beforeEach(() => {
@@ -110,7 +110,9 @@ describe("talkView", () => {
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
-	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+	});
+
+	it("shows one receipt for the answered messages and only the wait for the queued one", async () => {
 		query.mockResolvedValue({
 			result: {
 				answer: {
@@ -144,16 +146,28 @@ describe("talkView", () => {
 			),
 		).toHaveLength(1);
 		expect(
-			captions.some((text) => text?.startsWith(`${t("talk.receipt.sent")} · `)),
-		).toBe(true);
+			captions.some((text) => text?.startsWith(`${t("talk.receipt.saved")} · `)),
+		).toBe(false);
 		expect(
 			captions.some(
 				(text) =>
-					text?.includes("current step ends") &&
-					!text.includes(t("talk.receipt.sent")),
+					text?.includes(t("talk.delivery.step", { agent: "login-fix" })) &&
+					!text.includes(t("talk.receipt.saved")),
 			),
 		).toBe(true);
 	});
+	it("keeps the preceding message's receipt when the last message is waiting", async () => {
+		query.mockResolvedValue(page([
+			mine(1, "First"),
+			mine(2, "Next", { notDelivered: [{ agent: AGENT, limit: "agent.step" }] }),
+		], false, [{ seq: 1, status: "sent" }, { seq: 2, status: "sent" }]));
+		open();
+		await settle();
+		const rows = host.querySelectorAll(".chat__messages .chat__row");
+		expect(rows[0].textContent).toContain(t("talk.receipt.saved"));
+		expect(rows[1].textContent).not.toContain(t("talk.receipt.saved"));
+	});
+
 	afterEach(() => {
 		view?.dispose();
 		host.remove();
@@ -265,12 +279,37 @@ describe("talkView", () => {
 		await settle();
 		const wait = t(key, { agent: "login-fix" });
 		expect(host.textContent).toContain(wait);
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 		query.mockResolvedValue(page([mine(1, "While you work")]));
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(query).toHaveBeenCalledTimes(2);
 		expect(host.textContent).not.toContain(wait);
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps following the original message from a hold through a confirmed answer", async () => {
+		vi.useFakeTimers();
+		const current = (status: string, limit?: string) => page(
+			[mine(1, "While you work", limit ? { notDelivered: [{ agent: AGENT, limit }] } : {})],
+			false, [{ seq: 1, status }],
+		);
+		query.mockResolvedValueOnce(current("sent", "agent.step"))
+			.mockResolvedValueOnce(current("sent"))
+			.mockResolvedValueOnce(current("read"))
+			.mockResolvedValue(current("answered"));
+		open();
+		await settle();
+		expect(host.textContent).not.toContain(t("talk.receipt.saved"));
+		for (const status of ["saved", "read", "answered"] as const) {
+			await vi.advanceTimersByTimeAsync(6_000);
+			expect(host.textContent).toContain(t(`talk.receipt.${status}`));
+			expect(words()).toEqual(["While you work"]);
+		}
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(4);
+		expect(command).not.toHaveBeenCalled();
 	});
 
 	it("rereads the loaded page whose wait moved outside the latest page", async () => {
@@ -283,11 +322,11 @@ describe("talkView", () => {
 		query.mockResolvedValueOnce(page([message(2, "Still working"), message(3, "More work")], true));
 		view?.told();
 		await settle();
-		expect(host.textContent).toContain("reads this when its current step ends");
+		expect(host.textContent).toContain(t("talk.delivery.step", { agent: "login-fix" }));
 		query.mockResolvedValueOnce(page([mine(1, "While you work"), message(2, "Still working")], true));
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
-		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(host.textContent).not.toContain(t("talk.delivery.step", { agent: "login-fix" }));
 		expect(words()).toEqual(["While you work", "Still working", "More work"]);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(3);
@@ -351,6 +390,18 @@ describe("talkView", () => {
 		open({ files: false });
 		await settle();
 		expect(host.querySelectorAll(".chat__attach")).toHaveLength(0);
+	});
+
+	it("puts a file between the text and the question, right above its choices", async () => {
+		const attachments = [{ id: "a.md", name: "a.md", mediaType: "text/plain", bytes: 2, sha256: "00" }];
+		const ask: TeamMessage["ask"] = { response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "1", label: "The chart" }, { id: "2", label: "A table" }] }, state: "open" };
+		query.mockResolvedValue(page([message(2, "It is ready.\n\nWhich one?", { attachments, ask })]));
+		open();
+		await settle();
+		const row = host.querySelector(".chat__messages .chat__row")!;
+		expect([...row.querySelectorAll(".chat__p, .chat__files, button:not(.chat__file)")].map((each) => each.textContent)).toEqual([
+			"It is ready.", expect.stringContaining("a.md"), "Which one?", "The chart", "A table",
+		]);
 	});
 
 	it("gives each file a row of its own, however short its name is", async () => {

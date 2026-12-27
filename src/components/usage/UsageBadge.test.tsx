@@ -1240,6 +1240,7 @@ describe("UsageBadge", () => {
 		// What renews it is the note's tooltip and in the description, not a line.
 		expect(row.textContent).not.toContain(t("usage.account.notCheckedHint"));
 		expect(row.getAttribute("aria-description")).toContain(note);
+		expect(row.querySelector('[data-slot="account-menu-usage-note"] .whitespace-nowrap')?.textContent).toBe(at(capturedAt));
 		expect(row.getAttribute("aria-description")).toContain(
 			t("usage.account.notCheckedHint"),
 		);
