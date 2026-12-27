@@ -2706,9 +2706,9 @@ describe("Run account switching", () => {
     const clock = fakeClock();
     const errorOutput = vi.fn();
     const pause = async (ms) => { await clock.sleep(ms); kept.rests(); };
-    const wait = (opts) => collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
-      opts: { ...f.opts, confirmRestart: true, whenIdle: true, ...opts } });
-    expect(await wait({})).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause, errorOutput, environment: {},
+      opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed" } });
     const said = errorOutput.mock.calls[0][0];
     expect(said).toContain("agent_runtime_source_busy (agent_background_work): The session's turn ended");
     expect(said.includes("Still running in the session (1 shell):\n  shell shell-1: Run the release checks")).toBe(named);

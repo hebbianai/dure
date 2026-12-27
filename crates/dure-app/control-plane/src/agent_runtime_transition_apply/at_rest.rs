@@ -484,16 +484,21 @@ pub(crate) async fn ask(
     // would be without it, and the answer still says that the change waits:
     // the move does.
     let choice = &change.choice;
+    let mut restarted = false;
     if choice.interaction_profile.is_some()
         && (choice.account.is_some() || choice.model.is_some() || choice.effort.is_some())
         && reason_code == AgentBusyReason::BackgroundWork.code()
     {
-        Box::pin(try_locked(state, &agent_id, Look::AtRest)).await;
+        restarted = Box::pin(try_locked(state, &agent_id, Look::AtRest))
+            .await
+            .restarted();
     }
+    // The work was read in the session before: it says nothing of a new one.
     let background_work = kept
         .refusal
         .details
         .as_ref()
+        .filter(|_| !restarted)
         .and_then(|details| details.get("backgroundWork"));
     Ok(waiting(&change, &reason_code, background_work))
 }
