@@ -43,18 +43,29 @@ export function useFailureLimit({
 			.then((report) => {
 				if (!shown) return;
 				const account = currentRef.current;
-				const [observed] = account
-					? accountUsageObservations(provider, report, [account], Date.now() / 1000, model)
-					: [];
-				const limit = failureLimitOf({ words, model, observed });
-				if (limit === undefined) return;
+				const limitOf = (ran: string | null | undefined) =>
+					failureLimitOf({
+						words,
+						model: ran,
+						observed: account
+							? accountUsageObservations(provider, report, [account], Date.now() / 1000, ran)[0]
+							: undefined,
+					});
+				const first = limitOf(model);
+				if (first === undefined) return;
+				// The provider named the model of an agent whose own isn't known:
+				// that model's window says when it resets.
+				const limit =
+					first.model !== undefined && first.resetsAtMs === undefined
+						? (limitOf(first.model) ?? first)
+						: first;
 				setKnown((before) =>
 					before?.itemId === itemId &&
 					// The same limit, read since: now with when it resets.
 					!(
 						before.limit.resetsAtMs === undefined &&
 						before.limit.model === limit.model &&
-						before.credentialId === currentCredentialId
+						(before.credentialId ?? currentCredentialId) === currentCredentialId
 					)
 						? before
 						: { itemId, credentialId: currentCredentialId, limit },

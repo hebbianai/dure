@@ -474,6 +474,28 @@ it("knows the model of an agent on the provider's default from what its session 
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
 });
 
+it("says when the limit of the model the provider named resets, for an agent whose own isn't known", async () => {
+	calls.launch.mockReturnValue(agentLaunchSelectionFixture({ loaded: true, model: null }));
+	anotherAccount();
+	const full = modelFull("acc-team");
+	usage = [full, modelFull("acc-spare", 10)];
+	const fixture = chatComposerSessionFixture("claude");
+	const { page } = lostConnection(fixture);
+	const [cause, last] = page.rows;
+	const words = { type: "error" as const, code: "provider_assistant_error", message: "You've hit your Opus limit" };
+	failed("usage_limit", {
+		page: {
+			...page,
+			latestFailure: { itemId: "failed-1", createdAtMs: 12_006, reason: "usage_limit", userInput: "Review the login" },
+			rows: [{ ...cause, item: { ...cause.item, body: words } }, last],
+		},
+	}, agent, true);
+	const resetsAtMs = full.usage.modelWeekly[0].resetsAtMs;
+	const resets = await screen.findByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }));
+	expect(resets.getAttribute("title")).toBe(words.message);
+	expect(screen.getByText(opusLimit)).toBeTruthy();
+});
+
 const terminal = managedAgentFixture({
 	id: "chatty",
 	provider: "claude",
