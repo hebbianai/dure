@@ -752,15 +752,15 @@ jobs:
   # app core and the desktop app link it without its tests. Its tests start
   # real processes (/bin/sh, sleep, ps) and need nothing else installed. It
   # takes no Mac, so pull requests run it too. Its census code differs on
-  # macOS, so the desktop checks also test and lint it there; a pull request
-  # leaves them to its merge queue entry.
+  # Windows, which this job also runs, and on macOS, so the desktop checks also
+  # test and lint it there; a pull request leaves those to its merge queue entry.
   sampler:
     name: Sampler checks (${{ matrix.os }})
     needs: plan
     if: ${{ needs.plan.outputs.run_sampler_checks == 'true' }}
     strategy:
       matrix:
-        os: [ubuntu-24.04]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || matrix.os }}
     # One of its tests waits 31 seconds by design. It keeps no Rust cache: its
     # lockfile has 31 small packages.
@@ -1188,8 +1188,8 @@ jobs:
             exit 1
           fi
       - name: Test and lint the process sampler on macOS
-        # The sampler checks run on Linux; its census code differs here, and
-        # Linux clippy never compiles the macOS code. A step of this job, which
+        # The sampler checks run on Linux and Windows; its census code differs
+        # here, and their clippy never compiles the macOS code. A step of this job, which
         # runs on a hosted Mac anyway, instead of a job that takes another. A
         # change to the sampler waits for this job.
         if: needs.plan.outputs.run_sampler_checks == 'true'

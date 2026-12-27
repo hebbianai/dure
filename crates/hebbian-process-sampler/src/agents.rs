@@ -98,6 +98,10 @@ fn lookup_executable(executable: &str, command: Option<&str>) -> Option<AgentPro
     if basename == "codex" || basename.starts_with("codex-") {
         return Some(AgentProvider::Codex);
     }
+    // Windows' own shell, which every terminal there runs.
+    if cfg!(windows) && basename == "cmd" {
+        return None;
+    }
     let entry = AGENT_BINARIES.iter().find(|spec| spec.name == basename)?;
     match entry.requires {
         None => Some(entry.provider),
@@ -125,9 +129,18 @@ mod tests {
         assert_eq!(classify_agent("/bin/zsh -lc claude"), None);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_shell_of_windows_is_no_agent() {
+        assert_eq!(classify_agent("cmd /d /s /c npm run dev"), None);
+    }
+
     #[test]
     fn every_agent_binary_is_classified_and_every_provider_has_one() {
         for spec in AGENT_BINARIES {
+            if cfg!(windows) && spec.name == "cmd" {
+                continue;
+            }
             let command = format!(
                 "/opt/agents/{}{}",
                 spec.name,
