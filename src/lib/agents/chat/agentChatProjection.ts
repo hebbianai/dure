@@ -7,6 +7,7 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { isCloudChangesRow, readCloudPushRequest, withoutUnpushedLine } from "@/lib/agents/chat/cloudResult";
+import { type LostAnswer, lostAnswer } from "@/lib/agents/chat/lostAnswer";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -63,6 +64,8 @@ export interface AgentChatProjectedRow {
 	 * shows as that turn's one line (`showInputOnce`): how many of the turn's
 	 * messages were. */
 	queuedAgain?: number;
+	/** Absent while Dure still tries, and for every other row. */
+	lostAnswer?: LostAnswer;
 }
 
 export type AgentChatRowSegment =
@@ -490,12 +493,12 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 /** `row` as a notice of its own, outside any turn. */
 function standaloneBlocks(
 	row: AgentTimelineRowV1,
-	queuedAgain?: number,
+	more?: Pick<AgentChatProjectedRow, "queuedAgain" | "lostAnswer">,
 ): AgentChatStandaloneRowBlock[] {
 	return foldToolSnapshots([row]).map((projected) => ({
 		kind: "row",
 		key: `standalone:${projected.key}`,
-		row: queuedAgain ? { ...projected, queuedAgain } : projected,
+		row: { ...projected, ...more },
 		partial: false,
 	}));
 }
@@ -547,7 +550,7 @@ export function projectAgentChatTranscript(
 		const queuedAgain = queuedAgainRows.get(row.item.itemId);
 		if (queuedAgain) {
 			flushPartialRows();
-			blocks.push(...standaloneBlocks(row, queuedAgain));
+			blocks.push(...standaloneBlocks(row, { queuedAgain }));
 			partialAnchor = timelineRevision(row);
 			continue;
 		}
@@ -651,7 +654,8 @@ export function projectAgentChatTranscript(
 				body.type !== "lifecycle" ||
 				presentLifecycleRow(body.state, body.detail).kind !== "hidden"
 			) {
-				blocks.push(...standaloneBlocks(row));
+				const became = lostAnswer(journal, row);
+				blocks.push(...standaloneBlocks(row, became && { lostAnswer: became }));
 			}
 			// The page can begin after everything else of the result's turn.
 			placeCloudResult();

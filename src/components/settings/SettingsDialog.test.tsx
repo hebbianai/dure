@@ -65,6 +65,32 @@ describe("SettingsDialog", () => {
     expect(screen.queryByText("Accounts")).toBeNull();
   });
 
+  it("starts a page at the top and only scrolls to its same-route section for a specific search result", () => {
+    render(<SettingsDialog initialPage="storage" onClose={vi.fn()} />);
+    const content = document.querySelector<HTMLElement>('[data-slot="settings-dialog-scroll-page"]')!;
+    const section = content.querySelector<HTMLElement>('[data-section="storage"]')!;
+    const scroll = vi.fn();
+    section.scrollIntoView = scroll;
+    const page = t("settings.nav.storage");
+    content.scrollTop = 360;
+    fireEvent.click(screen.getByRole("tab", { name: page }));
+    expect(content.scrollTop).toBe(0);
+    expect(scroll).not.toHaveBeenCalled();
+
+    const search = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    fireEvent.change(search, { target: { value: t("settings.nav.keyword.paths") } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(section);
+
+    content.scrollTop = 190;
+    fireEvent.change(search, { target: { value: page } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(content.scrollTop).toBe(0);
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(content);
+  });
+
   it("keeps a single page title above the theme section", () => {
     render(<SettingsDialog onClose={vi.fn()} />);
     const page = document.querySelector('[data-slot="settings-dialog-scroll-page"]');
