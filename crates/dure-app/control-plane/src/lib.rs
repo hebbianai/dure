@@ -124,10 +124,14 @@ pub mod managed_claude_hook;
 pub mod managed_conversation_identity;
 #[cfg(test)]
 mod managed_create_recovery_test_support;
+#[cfg(windows)]
+mod managed_launch;
 mod managed_launch_left;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
 pub mod slow_statement_log;
+#[cfg(windows)]
+pub use managed_launch::managed_launch;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_stop;

@@ -2010,7 +2010,7 @@ async fn amp_login_confirmed(
         .cloned()
         .collect();
     let Some(executable) =
-        dure_provider_adapter::managed_environment::unix_managed_launch_program(&command)
+        dure_provider_adapter::managed_environment::managed_launch_program(&command)
             .map(PathBuf::from)
             .filter(|program| {
                 program.is_absolute() && program.file_name().is_some_and(|name| name == "amp")

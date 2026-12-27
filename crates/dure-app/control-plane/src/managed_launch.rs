@@ -1,0 +1,48 @@
+//! Starts an agent in the console this process was started in, on Windows,
+//! where a program can't replace itself with another one: `managed-launch` of
+//! [`dure_provider_adapter::managed_environment`]. The agent gets Dure's
+//! channel and command directory in its environment and its arguments as they
+//! are, never through a command line of `cmd.exe`. Hmux ends the agent with
+//! this process, which it started.
+
+use std::io;
+use std::process::Command;
+
+use dure_provider_adapter::managed_environment::{INHERITED_LAUNCH_KEYS, WindowsLaunch};
+use tokio::signal::windows::{ctrl_break, ctrl_c};
+
+/// Runs the agent that `arguments` name to its end and returns its exit code.
+///
+/// # Errors
+///
+/// The arguments are not a launch, or the agent doesn't start.
+pub fn managed_launch(arguments: &[String]) -> io::Result<i32> {
+    let launch = WindowsLaunch::parse(arguments)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a managed launch"))?;
+    let mut command = command(&launch)?;
+    // Ctrl+C reaches every program of the console, and is the agent's to
+    // answer. While someone listens for it, it doesn't end this process, and
+    // the agent doesn't inherit that.
+    let _left_to_the_agent = (ctrl_c()?, ctrl_break()?);
+    let status = command
+        .status()
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", launch.program)))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn command(launch: &WindowsLaunch<'_>) -> io::Result<Command> {
+    let mut command = Command::new(launch.program);
+    command.args(launch.arguments);
+    for key in INHERITED_LAUNCH_KEYS {
+        command.env_remove(key);
+    }
+    command.env("DURE_APP_CHANNEL", launch.channel);
+    if let Some(directory) = launch.command_directory {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let entries = std::iter::once(directory.into()).chain(std::env::split_paths(&path));
+        let path = std::env::join_paths(entries)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        command.env("PATH", path);
+    }
+    Ok(command)
+}

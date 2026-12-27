@@ -133,17 +133,50 @@ fn bind_launch_channel(
     let directory = std::env::current_exe()
         .ok()
         .and_then(|executable| agent_command_directory(&executable));
+    #[cfg(unix)]
     wrap_launch_channel(plan, channel, directory.as_deref());
+    #[cfg(windows)]
+    wrap_launch_channel(
+        plan,
+        std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::to_str)
+            .ok_or_else(missing_launch_plan)?,
+        channel,
+        directory.as_deref().and_then(Path::to_str),
+    );
     Ok(())
 }
 
+#[cfg(unix)]
 pub(super) fn wrap_launch_channel(
     plan: &mut AgentProviderLaunchPlanV1,
     channel: &str,
     directory: Option<&Path>,
 ) {
-    let mut command =
+    let prefix =
         dure_provider_adapter::managed_environment::unix_managed_launch_prefix(channel, directory);
+    put_before(plan, prefix);
+}
+
+/// `launcher` is this program, which starts the provider with the channel's
+/// environment ([`crate::managed_launch`]).
+#[cfg(windows)]
+fn wrap_launch_channel(
+    plan: &mut AgentProviderLaunchPlanV1,
+    launcher: &str,
+    channel: &str,
+    directory: Option<&str>,
+) {
+    use dure_provider_adapter::managed_environment::windows_managed_launch_prefix;
+    put_before(
+        plan,
+        windows_managed_launch_prefix(launcher, channel, directory),
+    );
+}
+
+fn put_before(plan: &mut AgentProviderLaunchPlanV1, mut command: Vec<String>) {
     command.push(std::mem::take(&mut plan.executable));
     command.append(&mut plan.arguments);
     plan.executable = command.remove(0);
