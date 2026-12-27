@@ -239,12 +239,13 @@ echo '{{"type":"turn.started"}}'
         assert!(page.queued_inputs.inputs.is_empty());
         let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
         assert!(outcome.turn_completed.is_none() && outcome.exit_to_report().is_none());
+        assert!(outcome.client_exit.is_none() && outcome.activity.working);
         let text = serde_json::to_string(&page.rows).unwrap();
         assert!(
             text.contains(reason) && text.contains("may still be working"),
             "{text}"
         );
-        assert!(text.contains("Check the thread in Codex before asking again."));
+        assert!(!text.contains("Check the thread in Codex"));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
             cloud::without_push_request(
@@ -281,6 +282,7 @@ async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
         None,
         "Dure restarted while the turn was running.",
         false,
+        true,
     )
     .await
     .unwrap();
@@ -791,7 +793,7 @@ async fn a_turn_whose_answer_names_its_commit_is_finished_after_a_restart() {
         markdown: format!("Done.\n\nBranch `{branch}` at `{commit}`"),
     });
     append(&journal, &turn, answers).await.unwrap();
-    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.")
+    close_interrupted(&journal, &binding, &turn, None, "Dure restarted.", true)
         .await
         .unwrap();
     let page = newest_page(&provider.service, &binding).await;

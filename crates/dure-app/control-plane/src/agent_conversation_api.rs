@@ -141,6 +141,8 @@ impl ReadForm {
 #[derive(Clone, Debug)]
 pub enum AgentConversationApiErrorV1 {
     RequestInvalid,
+    /// Resume could not find the original directory on this host.
+    WorkspaceUnavailable,
     NotFound,
     Conflict,
     RuntimeUnavailable,
@@ -185,7 +187,9 @@ impl OwnLoginFailureV1 {
 impl AgentConversationApiErrorV1 {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::RequestInvalid => "agent_conversation_request_invalid",
+            Self::RequestInvalid | Self::WorkspaceUnavailable => {
+                "agent_conversation_request_invalid"
+            }
             Self::NotFound => "agent_conversation_not_found",
             Self::Conflict => "agent_conversation_conflict",
             Self::RuntimeUnavailable => "agent_conversation_runtime_unavailable",

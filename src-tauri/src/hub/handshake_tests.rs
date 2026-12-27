@@ -303,6 +303,7 @@ impl CatalogSource for OneSession {
                 prompt_images: false,
                 paste_images: false,
                 last_conversation: false,
+                resume_session: false,
                 mark_read: false,
                 failure: None,
                 box_id: "this-laptop".into(),
