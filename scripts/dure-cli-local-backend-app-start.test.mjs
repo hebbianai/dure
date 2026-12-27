@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,70 +11,94 @@ import {
 } from "../cli/lib/local-backend-app-start.mjs";
 import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environment.mjs";
 
-const descriptor = { processId: 4060, generation: `local-v1-${"a".repeat(32)}` };
-const started = { processId: descriptor.processId };
 const environmentOf = (pid) => ({ [APP_PROCESS_ENVIRONMENT]: String(pid) });
 const thisApp = { ...environmentOf(process.pid), [APP_IS_OPEN_ENVIRONMENT]: "1" };
 
 let root;
-let earlierApp;
+let processes;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "dure-app-start-"));
-  earlierApp = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  processes = [];
 });
 afterEach(() => {
-  earlierApp.kill("SIGKILL");
+  for (const child of processes) child.kill("SIGKILL");
   rmSync(root, { recursive: true, force: true });
 });
 
-const quit = (app) =>
+function start() {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  processes.push(child);
+  return child;
+}
+const quit = (child) =>
   new Promise((resolve) => {
-    app.once("exit", resolve);
-    app.kill("SIGKILL");
+    child.once("exit", resolve);
+    child.kill("SIGKILL");
   });
-const isGone = (environment = thisApp, of = descriptor, platform = "darwin") =>
-  appThatStartedItIsGone(root, of, environment, platform);
+const note = (backend, app) => noteAppStart(root, backend.pid, environmentOf(app.pid), "darwin");
+const isGone = (backend, environment = thisApp, platform = "darwin") =>
+  appThatStartedItIsGone(root, backend.pid, environment, platform);
+const noteFile = (backend) => join(root, "cache", "backend-app", `${backend.pid}.json`);
+function changeNote(backend, change) {
+  const noted = JSON.parse(readFileSync(noteFile(backend), "utf8"));
+  writeFileSync(noteFile(backend), JSON.stringify({ ...noted, ...change }), { mode: 0o600 });
+}
 
 describe.skipIf(process.platform === "win32")("the app process that started the local backend", () => {
   it("is gone once that app quit, and not before", async () => {
-    noteAppStart(root, started, descriptor, environmentOf(earlierApp.pid), "darwin");
-    expect(isGone()).toBe(false);
-    await quit(earlierApp);
-    expect(isGone()).toBe(true);
+    const [backend, app] = [start(), start()];
+    note(backend, app);
+    expect(isGone(backend)).toBe(false);
+    await quit(app);
+    expect(isGone(backend)).toBe(true);
+  });
+
+  it("is gone when it quit before the backend started", async () => {
+    const [backend, app] = [start(), start()];
+    await quit(app);
+    note(backend, app);
+    expect(isGone(backend)).toBe(true);
   });
 
   it("is gone when another process has its ID now", () => {
-    noteAppStart(root, started, descriptor, environmentOf(earlierApp.pid), "darwin");
-    const path = join(root, "cache", "local-backend", "started-by-app.json");
-    const note = JSON.parse(readFileSync(path, "utf8"));
-    note.app.startedAt = "Thu Jan  1 00:00:00 2026";
-    writeFileSync(path, JSON.stringify(note), { mode: 0o600 });
-    expect(isGone()).toBe(true);
+    const [backend, app] = [start(), start()];
+    note(backend, app);
+    changeNote(backend, { appStartedAt: "Thu Jan  1 00:00:00 2026" });
+    expect(isGone(backend)).toBe(true);
   });
 
-  it("is not asked about a backend that no app started, or that a later start replaced", async () => {
-    expect(isGone()).toBe(false);
-    noteAppStart(root, started, descriptor, {}, "darwin");
-    expect(isGone()).toBe(false);
-    noteAppStart(root, started, descriptor, environmentOf(earlierApp.pid), "darwin");
-    await quit(earlierApp);
-    expect(isGone(thisApp, { ...descriptor, processId: 4061 })).toBe(false);
-    expect(isGone(thisApp, { ...descriptor, generation: `local-v1-${"b".repeat(32)}` })).toBe(false);
-  });
-
-  it("is not noted for a backend that another program started", async () => {
-    noteAppStart(root, { processId: 4061 }, descriptor, environmentOf(earlierApp.pid), "darwin");
-    await quit(earlierApp);
-    expect(isGone()).toBe(false);
+  it("is not asked about a backend that no app started", async () => {
+    const [backend, app] = [start(), start()];
+    noteAppStart(root, backend.pid, {}, "darwin");
+    expect(isGone(backend)).toBe(false);
+    // Nor about one that got the process ID of an earlier backend.
+    note(backend, app);
+    await quit(app);
+    changeNote(backend, { backendStartedAt: "Thu Jan  1 00:00:00 2026" });
+    expect(isGone(backend)).toBe(false);
   });
 
   it("matters only to an open app on a Mac", async () => {
-    noteAppStart(root, started, descriptor, environmentOf(earlierApp.pid), "darwin");
-    await quit(earlierApp);
-    expect(isGone({})).toBe(false);
+    const [backend, app] = [start(), start()];
+    note(backend, app);
+    await quit(app);
+    expect(isGone(backend, {})).toBe(false);
     // An app that still opens does not wait for a new backend.
-    expect(isGone(environmentOf(process.pid))).toBe(false);
-    expect(isGone(thisApp, descriptor, "linux")).toBe(false);
+    expect(isGone(backend, environmentOf(process.pid))).toBe(false);
+    expect(isGone(backend, thisApp, "linux")).toBe(false);
+  });
+
+  it("is noted for the backends that run, and no longer for those that ended", async () => {
+    const [ended, running, latest, app] = [start(), start(), start(), start()];
+    note(ended, app);
+    note(running, app);
+    await quit(ended);
+    // Only notes from before the write are looked at.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    note(latest, app);
+    expect(readdirSync(join(root, "cache", "backend-app")).sort()).toEqual(
+      [running, latest].map(({ pid }) => `${pid}.json`).sort(),
+    );
   });
 
   it("does not reach the backend's own environment", () => {

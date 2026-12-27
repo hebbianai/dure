@@ -752,9 +752,11 @@ function startService({
   // The hub keeps this reason in its run record (`dure diagnostics` shows it)
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
-  return spawnService(executable, argv, {
+  const started = spawnService(executable, argv, {
     cwd: localBackendServiceWorkingDirectory(environment), env: serviceEnvironment,
   });
+  noteAppStart(root, started.processId, environment);
+  return started;
 }
 
 // The exact service that `read` describes (at `generation`, when given), once
@@ -834,7 +836,6 @@ async function recoverRecordedService(descriptor, root, options) {
       startFailure: startFailure(started, descriptor, readDescriptor(root)),
     });
   }
-  noteAppStart(root, started, readDescriptor(root), environment);
   return restarted;
 }
 
@@ -1064,7 +1065,8 @@ async function ensureService(options) {
     }
     // Activation selects the complete immutable installation. Its sibling CLI
     // launches connectors, so an identical binary in another bundle is not the
-    // requested owner. Ordinary compatible connections returned above.
+    // requested owner. Ordinary compatible connections returned above. On a Mac
+    // an open app also replaces the owner that an app now gone has started.
     if (
       observation &&
       currentServiceAuthority(
@@ -1072,25 +1074,11 @@ async function ensureService(options) {
         observation,
         controlPlaneIdentity,
         hmuxIdentity,
-      )
+      ) &&
+      !appThatStartedItIsGone(root, existingDescriptor.processId, options.environment)
     ) {
-      const profile = profileForDescriptor(existingDescriptor);
-      if (!appThatStartedItIsGone(root, existingDescriptor, options.environment)) return profile;
-      // It serves well, so it stays when no other can take its place.
-      try {
-        return await replaceService();
-      } catch (error) {
-        if (isDeepStrictEqual(readDescriptor(root), existingDescriptor) && (await pingObservation(existingDescriptor))) {
-          return profile;
-        }
-        throw error;
-      }
+      return profileForDescriptor(existingDescriptor);
     }
-    return replaceService();
-  }
-
-  // Starts this installation beside the running service and puts it in its place.
-  async function replaceService() {
     const replacementIntent = guardedReplacementIntent({
       root,
       existingDescriptor,
@@ -1120,7 +1108,6 @@ async function ensureService(options) {
     if (!staged) fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
-    noteAppStart(root, started, activated, options.environment);
     const profile = profileForDescriptor(activated);
     options.onSwitch?.(profile);
     await untilTakenOver(activated);
@@ -1141,10 +1128,7 @@ async function ensureService(options) {
     controlPlaneIdentity,
     hmuxIdentity,
   );
-  if (descriptor) {
-    noteAppStart(root, started, descriptor, options.environment);
-    return profileForDescriptor(descriptor);
-  }
+  if (descriptor) return profileForDescriptor(descriptor);
   fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
 }
 
