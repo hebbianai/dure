@@ -116,7 +116,10 @@ async fn suggested(state: &ServiceState, agent: &AgentIdV1) -> Option<ProviderCr
         .flatten()?;
     let now = now_ms().ok()?;
     let (provider, login) = (&selection.provider_id, &selection.execution_profile);
-    let models = [selection.model.as_ref().map(ToString::to_string)];
+    let models = [selection
+        .model
+        .as_ref()
+        .map(|model| model.as_str().to_owned())];
     let model = models[0].as_deref();
     let lookup = async {
         // The target needs room in the window this login has used up.
