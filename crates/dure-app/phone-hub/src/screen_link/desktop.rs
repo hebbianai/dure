@@ -109,10 +109,12 @@ impl DesktopScreen {
         published: Vec<HubFolderQuestion>,
     ) {
         let mut state = self.state();
-        questions.set(published.clone());
+        questions.set(published);
         state.folder_questions_published = true;
         if let Some(attachment) = state.attachment.upgrade() {
-            attachment.publish_folder_questions(published);
+            // Only what a phone is shown: a server can list any number of starts,
+            // and a message past the link's limit would be dropped whole.
+            attachment.publish_folder_questions(questions.get());
         }
     }
 

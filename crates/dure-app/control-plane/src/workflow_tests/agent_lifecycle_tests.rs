@@ -238,6 +238,18 @@ async fn sweep_removes_only_eligible_merged_stopped_ephemeral_agents() {
     // - persistent: PR #11 opened + merged at merge_at (should NOT be removed)
     // - mixed_open: PR #12 merged + PR #13 still open (should NOT be removed)
     // - within_grace: PR #14 merged only 10 minutes before after_grace (should NOT be removed)
+    let checked = |agent, run, number| {
+        let pr = pr_event(PullRequestEventKindV1::Opened, agent, run, number, merge_at);
+        PullRequestEventV1::observed_checks(
+            pr.pull_request,
+            pr.subject,
+            dure_app::PullRequestChecksV1 {
+                state: dure_app::PullRequestCheckStateV1::Passed,
+                head_commit: "a".repeat(40),
+            },
+            after_grace - 1,
+        )
+    };
     state
         .store
         .record_pull_request_events(&[
@@ -277,6 +289,9 @@ async fn sweep_removes_only_eligible_merged_stopped_ephemeral_agents() {
                 15,
                 merge_at - 40_000,
             ),
+            // Passing checks neither grant ownership nor count as a merge.
+            checked(eligible, "run-eligible", 15),
+            checked(mixed_open, "run-mixed", 13),
             pr_event(
                 PullRequestEventKindV1::Opened,
                 persistent,

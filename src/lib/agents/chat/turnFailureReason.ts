@@ -65,6 +65,8 @@ export type TurnFailureRecovery =
 	| "sign_in"
 	| "choose_model"
 	| "check_updates"
+	/** Publish an environment on Codex's own page. */
+	| "set_up_environment"
 	/** Send the failed turn's message again: the cause may pass by itself. */
 	| "retry"
 	/** Tell the agent to go on from where it stopped (#4550). */
@@ -83,9 +85,25 @@ export interface TurnFailurePresentation {
 	 * the colour of what needs them, and red stays with real failures. */
 	readonly atLimit?: true;
 	readonly recoveries: readonly TurnFailureRecovery[];
+	/** The step only the person can do that a cloud start waits for, as the
+	 * question that leads in place of `copy` and `detail` (an i18n key). */
+	readonly asks?: string;
 }
 
 type FailureCopy = Omit<TurnFailurePresentation, "detail">;
+
+/** What a cloud needs of the person first, by the sentence that says so
+ * (`cloudTurnFailure`). */
+const CLOUD_STEPS: Readonly<Record<string, Pick<TurnFailurePresentation, "asks" | "recoveries">>> = {
+	"work.cloud.signIn": {
+		asks: "agents.chat.cloudStep.signIn",
+		recoveries: ["sign_in", "switch_account", "retry"],
+	},
+	"work.cloud.publish": {
+		asks: "agents.chat.cloudStep.environment",
+		recoveries: ["set_up_environment", "retry"],
+	},
+};
 
 /** i18n keys use lowerCamel segments: snake_case segments fall out of the
  * semantic-ID pattern and would bypass the catalogs. Only credential-class
@@ -213,11 +231,13 @@ export function presentTurnFailure(
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: undefined;
 	const { copy, atLimit, recoveries } = refined ?? REASON_COPY[reason];
+	const words = cause?.words;
 	return {
 		copy,
 		detail: causeDetail(cause, reason, copy),
 		...(atLimit && { atLimit }),
 		recoveries,
+		...(words && typeof words !== "string" ? CLOUD_STEPS[words.key] : undefined),
 	};
 }
 

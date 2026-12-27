@@ -47,6 +47,10 @@
  * - `running`: a turn runs. `&cannot-stop`: its provider has no Stop (#4082).
  * - `stopped`: its person had pressed Stop in the turn the agent's provider
  *   ended on, so the computer ended the turn as stopped and queued nothing.
+ * - `unconfirmed`: a message that joined the running turn, whose delivery could
+ *   not be confirmed, with later rows of the turn before that was known (#4513).
+ *   `&from=agent`: an agent on another backend sent it. `&older`: the message
+ *   is on the page before. `&open=older`: that page was loaded.
  */
 import "../src/styles.css";
 import { cloudTurnFailures } from "@/qa/cloudTurnFailures";
@@ -305,6 +309,24 @@ if (shown === "notices" || shown === "diff") {
   };
   // While the message waits again, the computer sends the session's end alone.
   items.push(...(query.has("withdrawn") ? [message, ended, failed] : [ended]));
+} else if (shown === "unconfirmed") {
+  items.push(
+    said("user", "Run the login suite now.", "prompt-2"),
+    ...ran("Bash"),
+    query.get("from") === "agent"
+      ? { kind: "message", sequence: ++sequence, role: "user", text: remoteText(), client_message_id: "steered", notice: REMOTE_NOTICE }
+      : said("user", "Also run the signup suite.", "steered"),
+    said("agent", "The login suite passes. I'm looking at the slowest test."),
+    ...ran("Read", "Read"),
+    {
+      kind: "error",
+      sequence: ++sequence,
+      code: "agent_conversation_turn_unconfirmed",
+      message: "Message delivery could not be confirmed. Check the conversation before sending again.",
+      client_message_id: "steered",
+    },
+    said("agent", "All 42 login tests pass."),
+  );
 } else if (shown === "running") {
   items.push(said("user", "Run the login suite now.", "prompt-2"));
 } else if (shown === "stopped") {
@@ -355,12 +377,23 @@ const timeline: AgentChatTimeline = {
       : [],
 };
 
+/** With `&older`, what the newest page leaves out: up to the message `steered`. */
+const split = query.has("older")
+  ? items.findIndex((item) => item.kind === "message" && item.client_message_id === "steered") + 1
+  : 0;
+const newest: AgentChatTimeline = split > 0
+  ? { ...timeline, items: items.slice(split), older: split, history_complete: false }
+  : timeline;
+
 const limited = query.has("limit")
   ? { displayState: "error" as const, limitResetsAtMs: Date.now() + Number(query.get("limit")) * 60_000 }
   : undefined;
 const chat = createAgentChatView({
   refusals: allowRefusals({ hubId: "laptop", agentId: "qa", terminalEpoch: "qa" }),
-  fetch: async () => ({ outcome: "timeline", timeline }),
+  fetch: async (before) => ({
+    outcome: "timeline",
+    timeline: before === undefined ? newest : { ...timeline, items: items.slice(0, split) },
+  }),
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
   openLink: () => {},
@@ -380,6 +413,9 @@ if (shown === "reconnect" && query.has("open")) {
   const page = () => document.querySelector<HTMLButtonElement>(".agent-chat__card-actions .pair-button--solid");
   // Once the new card takes a press.
   setTimeout(() => page()?.click(), 900);
+} else if (query.get("open") === "older") {
+  // Once the newest page is drawn.
+  setTimeout(() => document.querySelector<HTMLButtonElement>(".agent-chat__older")?.click(), 300);
 } else if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
   const kind = ({ message: "remote_message", move: "account_move" } as Record<string, string>)[query.get("open") ?? ""] ??

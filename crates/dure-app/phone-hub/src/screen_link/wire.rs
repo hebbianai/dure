@@ -150,7 +150,13 @@ pub enum FromScreen {
     SshKeyAsks { asks: Vec<HubSshKeyAsk> },
     /// Every start that waits for the person to trust its folder. As for
     /// [`FromScreen::SshKeyAsks`].
-    FolderQuestions { questions: Vec<HubFolderQuestion> },
+    FolderQuestions {
+        questions: Vec<HubFolderQuestion>,
+        /// Those that wait on a server. A hub before them reads the others
+        /// alone, and shows no phone a server's folder as the computer's.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        on_servers: Vec<HubFolderQuestion>,
+    },
     /// The answer to [`ToScreen::RemoteRowsAsk`] ([`FromScreen::listed`]).
     RemoteRows {
         id: String,

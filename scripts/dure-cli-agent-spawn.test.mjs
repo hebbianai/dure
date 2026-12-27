@@ -496,7 +496,8 @@ describe("agent spawn query contract", () => {
     it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
       const value = trustGatedNativeReceipt();
       expect(guidance(await stopped(value), headless)).toEqual([
-        "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. Show it to them with " +
+        "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, " +
+          "and only they decide that. Show it to them with " +
           `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
         "Once they're past it, the agent starts on the task by itself: do not send the task again.",
       ]);
@@ -509,7 +510,7 @@ describe("agent spawn query contract", () => {
     it("needs no command when the agent's pane is open in the app", async () => {
       const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
       const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
-      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
+      expect(where).toBe("The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. " +
         "Its pane is open in the app.");
     });
 
@@ -523,7 +524,7 @@ describe("agent spawn query contract", () => {
         "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
         "session, then send the prompt again";
       expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
-        "The agent's account is not signed in, and only a person signs it in",
+        "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in",
         "The detail says what becomes of the task once they're past it.",
       ]);
       // A prompt that went in after the question and was not taken up, and a
@@ -560,7 +561,7 @@ describe("agent spawn query contract", () => {
         error_detail: "waiting for the person to answer in Dure whether to trust /work/cedar" };
       const { message, detail } = runReceiptSummary(applied(value), headless).error;
       expect(detail).toContain("/work/cedar");
-      expect(message).toMatch(/only they can answer\. They answer in .* paired phone too\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
+      expect(message).toMatch(/only they can answer\. They answer in .* or on the phone paired with that computer\. Once they trust it, the agent starts by itself\. .*Do not run the command again\./u);
       expect(message).toContain(`runs show ${value.plan.agentId}`);
       expect(formatAgentRun(applied(value), { presentation: headless })).toContain(message);
     });
@@ -583,7 +584,7 @@ describe("agent spawn query contract", () => {
       delete value.completed[1].evidence.startup_gate;
       value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
       const [where, task] = guidance(await stopped(value), headless);
-      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(where).toMatch(/^The agent was started, but was not working yet\. The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
       expect(task).toBe("The detail says what becomes of the task once they're past it.");
     });
 
@@ -3864,7 +3865,7 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const report = JSON.parse(json.stdout);
     expect(Object.keys(report)[0]).toBe("summary");
     expect(report.summary).toMatchObject({
@@ -3878,12 +3879,12 @@ describe("dure run and spawn CLI", () => {
     });
 
     // Its pane is open, and the brief rode the launch command (#3181).
-    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
+    const advice = "The agent was started, but was not working yet. The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
       "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(report.summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
@@ -3910,17 +3911,17 @@ describe("dure run and spawn CLI", () => {
     };
 
     const json = await run(true);
-    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(4);
     const { summary } = JSON.parse(json.stdout);
     expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
       presentation: "headless" });
-    const advice = "Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
+    const advice = "The agent was started, but was not working yet. Dure didn't ask the person about this folder, so the agent asks in its own terminal, and only they decide that. " +
       `Show it to them with dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
       "Once they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(summary.error.message).toBe(advice);
 
     const text = await run(false);
-    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(4);
     expect(text.stdout).toContain(`\n${advice}\npane\theadless`);
   });
 
@@ -3945,7 +3946,7 @@ describe("dure run and spawn CLI", () => {
           PATH: `${remote.bin}:${process.env.PATH}`,
         },
       );
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
       const report = JSON.parse(result.stdout);
       expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
       expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
