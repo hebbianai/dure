@@ -338,10 +338,15 @@ still reaches the parent under the Run's notification policy.
 Links in an answer are what the child says. What GitHub says comes from the
 backend. With its host's `gh` sign-in, it watches a Run's own branch for up to
 30 days and records when a pull request opened, closed, reopened or merged.
+Checks first appear when they pass or fail on an open pull request. Dure
+keeps the last result and its commit until it sees another result or sees
+checks running again. A push with no check rollup adds no event.
 After all pull requests close without merging, it checks every ten minutes
 for up to seven days after the last close. `dure runs list` shows the latest
-state in the `PULL REQUEST` column. `dure runs show` gives the link and times
-(`pullRequests` in `--json`). A repository the backend can't ask about gets
+state and, while open, the checks in the `PULL REQUEST` column. `dure runs show`
+gives the link and times. While the pull request is open, it also shows the
+checked commit and links to failed checks. `--json` keeps `pullRequests[].checks`
+even after a close or merge. A repository the backend can't ask about gets
 one line saying why.
 
 A child that stopped at its provider's usage or rate limit says so, with when the
@@ -406,7 +411,7 @@ the same operation instead of creating a second agent.
 
 A Run into a folder that its provider doesn't trust yet doesn't start: Dure asks
 the person in its main window, for a server in the app on the computer that added
-it. On their own computer, their paired phone asks too. The receipt's error is
+it. The phone paired with that computer asks too. The receipt's error is
 `agent_spawn_waiting_for_folder_trust`. Once they trust the folder, the agent
 starts with its brief by itself, so don't run the command again;
 `dure runs show AGENT_ID` says where it stands. If they don't trust it, the Run
@@ -469,7 +474,9 @@ If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
-start it again. Exit 2 is reserved for a backend failure before any receipt
+start it again. Exit 4 means the start was made but waits, mostly for a person at
+a first-run question: don't start another agent for the task, and read
+`summary.error` and `startWait`. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. `presentation.error.message` gives the `dure runs open` command
 that opens its pane.
 
@@ -750,7 +757,7 @@ before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. The app shows the switch as waiting. Stderr names what it
-waits on. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
+waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
 switches later; only a command killed outright leaves it waiting until its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account

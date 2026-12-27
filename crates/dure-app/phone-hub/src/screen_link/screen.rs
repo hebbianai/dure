@@ -9,6 +9,7 @@ use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScree
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
+use crate::folder_questions::by_place;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::permission::PhonePermission;
@@ -324,7 +325,11 @@ impl Published {
                 return Some(FromScreen::SshKeyAsks { asks });
             }
             if let Some(questions) = waiting.folder_questions.take() {
-                return Some(FromScreen::FolderQuestions { questions });
+                let (questions, on_servers) = by_place(questions);
+                return Some(FromScreen::FolderQuestions {
+                    questions,
+                    on_servers,
+                });
             }
             if let Some(rules) = waiting.rules.take() {
                 return Some(FromScreen::AlertRules { rules });

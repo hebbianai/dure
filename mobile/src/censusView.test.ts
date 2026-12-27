@@ -1157,6 +1157,8 @@ describe("a row whose agent stopped (#4550)", () => {
       ],
       ["ended", "rests", "named"].map((id) => said(id, "The report is ready.", 4)),
     );
+    // One that ended stands under Finished.
+    screen.querySelector<HTMLButtonElement>('[data-group="finished"]')!.click();
     expect(words(screen, "ended")).toBe("The report is ready.");
     expect(words(screen, "rests")).toContain(t("agents.chat.lifecycle.turn_failed"));
     expect(words(screen, "rests")).not.toContain("The report");

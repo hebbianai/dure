@@ -135,8 +135,9 @@ For standard input, use `--prompt-file -` or a positional `-`. A worker started
 by another agent appears in Work under its lead without opening a Space pane.
 Pass `--space` to request a pane. Closing a pane never stops its agent.
 
-Remove the label again if `dure run` fails, so a second lead never starts a
-second worker on the same issue.
+Remove the label again if `dure run` made no start, so that the issue is free for
+another try. Keep it on exits 3 and 4: the start was made, and a second lead must
+not start another worker on the same issue.
 
 Read the receipt before moving on. Exit 0 means setup and prompt delivery
 finished; it does not mean the worker understood anything. Keep, per worker:
@@ -144,15 +145,17 @@ finished; it does not mean the worker understood anything. Keep, per worker:
 `Retry key:` line from stderr, the issue number and the branch. Those
 identities stay the same; a name can change, and two workers can share one.
 
-**The worker may not have started.** A worktree that Dure makes in a project the
+**The worker may wait at its start.** `dure run` then exits 4: the start was made, so
+count the worker and don't dispatch another beside it. `summary.error` says whether
+the brief goes in by itself or has to be sent again. A worktree that Dure makes in a project the
 provider already trusts asks nobody. For any other folder, Dure asks the person in
-its main window, for a server in the app on the computer that added it. On their
-own computer, their paired phone asks too. The Run's error is
+its main window, for a server in the app on the computer that added it. The phone
+paired with that computer asks too. The Run's error is
 `agent_spawn_waiting_for_folder_trust`. Tell the person that the question waits,
 don't start more workers for that project until it is answered, and never run the
 command again: the worker starts by itself once they trust the folder. A Run that
-ends with `agent_spawn_folder_not_trusted` means they said no: report it, and
-don't look for a way around it.
+ends with `agent_spawn_folder_not_trusted` means they said no: report it, remove the
+issue's label, and don't look for a way around it.
 
 Where Dure can't ask (no app is open there, that backend is older, or Dure can't
 edit the provider's settings), a Claude Run stops at Claude Code's own folder-trust prompt before it reads the brief. The

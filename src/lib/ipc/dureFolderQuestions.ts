@@ -244,6 +244,8 @@ export interface FolderQuestionNames {
 	readonly provider: string;
 	readonly account?: string;
 	readonly askedBy?: string;
+	/** The server it waits on, by its backend profile. None: this computer. */
+	readonly server?: { readonly id: string; readonly name: string };
 }
 
 /** Names every question that waits, for the person's own paired phones. The
@@ -258,6 +260,8 @@ export interface FolderTrustedOnPhone {
 	readonly provider: string;
 	/** The phone's name in Dure. */
 	readonly phone: string;
+	/** The backend profile of the server the starts are on. None: this computer. */
+	readonly server?: string;
 	/** The start asked about first. None: it couldn't go on. */
 	readonly receipts: readonly (Record<string, unknown> | undefined)[];
 }
@@ -280,6 +284,7 @@ export const onFolderTrustedOnPhone = (
 				folder: told.folder,
 				provider: told.provider,
 				phone: told.phone,
+				...(text(told.server) ? { server: told.server } : {}),
 				receipts: told.receipts.map(asRecord),
 			});
 	});
