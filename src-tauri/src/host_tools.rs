@@ -40,7 +40,7 @@ impl HostTool {
         match self {
             Self::Hmux => "hmux",
             Self::HmuxRuntime => "hmux-runtime",
-            Self::CheckoutHelper => "dure-git-checkout-helper",
+            Self::CheckoutHelper => dure_session_runtime::host_command::HELPER_NAME,
         }
     }
 
