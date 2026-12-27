@@ -948,6 +948,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
         Some(AgentChatTurn {
             turn_id: "turn-a".to_string(),
             held: false,
+            cannot_stop: false,
         })
     );
     assert_eq!(timeline.live_text.as_deref(), Some("Looking at it"));
@@ -962,6 +963,30 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
     assert_eq!(read["direction"], "tail");
     assert_eq!(read["limit"], 50);
     assert_eq!(read["interactionSessionId"], "interaction-1");
+}
+
+/// The phone hears that a turn can't be stopped only from a backend that says
+/// its provider has no Stop (#4082).
+#[test]
+fn a_turn_whose_provider_has_no_stop_crosses_as_such() {
+    let cannot_stop = |said: Value| {
+        let backend = Scripted::new(move |operation, _| match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+            "agent_conversation.read" => {
+                let mut answer = json!({"schemaVersion": 1, "read": page(true)});
+                if !said.is_null() {
+                    answer["stops"] = said.clone();
+                }
+                Ok(answer)
+            }
+            other => unreachable!("{other}"),
+        });
+        let timeline = shown(read(&chats(&backend), "agent-1", None, None));
+        timeline.turn.expect("a turn").cannot_stop
+    };
+    assert!(cannot_stop(json!(false)));
+    assert!(!cannot_stop(json!(true)));
+    assert!(!cannot_stop(Value::Null));
 }
 
 /// The privacy ruling of #359: tool inputs and outputs and reasoning stay on
@@ -1334,9 +1359,9 @@ fn a_failed_turn_a_refused_follow_up_had_joined_names_its_message() {
         ),
         failure(None)
     );
-    // The store names the newest message under the turn's ID: the follow-up,
-    // where the failure's row carries that ID. The phone is given the message
-    // that opened the turn.
+    // The phone is given the message that opened the turn, whichever of the
+    // turn's messages the store names: here the follow-up, where the
+    // failure's row carries the turn's ID.
     let mut carries = turn(left());
     carries.last_mut().unwrap()["item"]["turnId"] = json!("turn-a");
     assert_eq!(
