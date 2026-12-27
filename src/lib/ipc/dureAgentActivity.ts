@@ -141,7 +141,7 @@ export function parseDureAgentActivityV1(
 		...(Number.isSafeInteger(candidate.attentionSinceUnixMs) && {
 			attentionSinceUnixMs: candidate.attentionSinceUnixMs as number,
 		}),
-		...(candidate.lifecycle === "running" && candidate.activity === "working" && Number.isSafeInteger(candidate.compactingSinceUnixMs) && {
+		...(candidate.lifecycle === "running" && candidate.attention === "none" && Number.isSafeInteger(candidate.compactingSinceUnixMs) && {
 			compactingSinceUnixMs: candidate.compactingSinceUnixMs as number,
 		}),
 		timelineEpoch: candidate.timelineEpoch,

@@ -1,6 +1,7 @@
 // What the agent of a conversation is doing now (#2967), read where the app
 // holds it: the one place the line under its last message reads the store.
 import { agentIndexOf, useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { structuredAgentTierInputs } from "@/lib/agents/structuredAgentRuntime";
@@ -13,25 +14,34 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { t } from "@/lib/i18n";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
-import { type AgentNow, agentNow, workedFor } from "@/lib/work/agentNow";
+import { type AgentNow, agentNow, hostCompactingSince, workedFor } from "@/lib/work/agentNow";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** A Chat's line and its waiting messages read the same live session. */
 export function useChatCompaction(binding: { agentId: string; interactionSessionId: string }) {
 	const agent = useIndexedAgent(binding.agentId);
-	const sinceMs = useChatCompactingSince(agent, binding.interactionSessionId);
+	const sinceMs = useAgentCompactingSince(agent, binding.interactionSessionId);
+	const title = useAgentTitle(sinceMs === undefined ? undefined : agent);
 	return sinceMs === undefined ? undefined : {
 		sinceMs,
-		caption: t("team.notDelivered.compacting", { agent: agent?.name || t("common.agent") }),
+		caption: t("team.notDelivered.compacting", { agent: title || t("common.agent") }),
 	};
 }
 
-function useChatCompactingSince(agent: Agent | undefined, sessionId?: string) {
-	return useStore((state) => agent?.interactionProfile?.kind === "structured_protocol" &&
-		(!sessionId || agent.interactionProfile.interactionSessionId === sessionId)
-		? structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs
-		: undefined);
+/** The transcript and pane badge can show a compaction even between turns. */
+export function useAgentCompactingSince(agent: Agent | undefined, interactionSessionId?: string) {
+	return useStore((state) => {
+		if (!agent) return undefined;
+		const profile = agent.interactionProfile;
+		if (profile?.kind === "structured_protocol") {
+			if (interactionSessionId && profile.interactionSessionId !== interactionSessionId) return undefined;
+			return structuredAgentTierInputs(agent, state.structuredAgentRuntimeTiers, undefined)?.hmux?.compactingSinceUnixMs;
+		}
+		const runtime = state.sessionAgentRuntimeState[agent.sessionId];
+		const observers = state.sessionAgentRuntimeObservers[agent.sessionId];
+		return hostCompactingSince(runtime, hasSessionAgentRuntimeObservation(runtime, observers));
+	});
 }
 
 /** Whether an ended session of one of this app's agents may only rest. This
@@ -76,7 +86,7 @@ export function useAppAgentNow(
 ): AgentNow | undefined | null {
 	const agent = useStore((state) => id === undefined ? undefined : agentIndexOf(state.agents).get(id));
 	const sessionId = agent?.sessionId;
-	const chatSince = useChatCompactingSince(agent);
+	const chatSince = useAgentCompactingSince(agent?.interactionProfile ? agent : undefined);
 	const activity = useStore((state) => (id === undefined ? undefined : state.agentActivity[id]));
 	const resolved = useAgentShownState(id);
 	const runtime = useStore((state) =>

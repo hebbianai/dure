@@ -32,6 +32,8 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
+import { useIndexedAgent } from "@/components/agents/useAgentIndex";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentNow } from "@/components/team/useAgentNow";
 import { AGENT_STEP, canSendAgain, DELIVERY_WAITING } from "@/lib/team/deliveryWait";
 import type { MessageControls } from "@/lib/team/grantedControls";
@@ -363,10 +365,13 @@ export function ThreadLine({
 
 function StepWords({ agent }: { agent: string }) {
 	const { snapshot } = useTeamChannels();
-	const now = useAgentNow(snapshot.directory.get(agent), undefined);
-	return t(now?.kind === "responding" && now.compactingSinceMs !== undefined
-		? "team.notDelivered.compacting" : "team.notDelivered.agentStep", {
-		agent: nameInWords(principalName(snapshot.directory, agent)),
+	const principal = snapshot.directory.get(agent);
+	const now = useAgentNow(principal, undefined);
+	const compacting = now?.kind === "responding" && now.compactingSinceMs !== undefined;
+	const app = useIndexedAgent(principal?.kind === "agent" ? principal.agentId ?? "" : "");
+	const title = useAgentTitle(compacting ? app : undefined);
+	return t(compacting ? "team.notDelivered.compacting" : "team.notDelivered.agentStep", {
+		agent: nameInWords(title ?? principalName(snapshot.directory, agent)),
 	});
 }
 

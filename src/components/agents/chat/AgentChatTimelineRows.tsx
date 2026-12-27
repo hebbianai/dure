@@ -775,7 +775,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 			),
 		});
 	}
-	if (active) {
+	if (active || compaction) {
 		items.push({
 			key: "active",
 			content: (

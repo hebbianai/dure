@@ -641,7 +641,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const waitsForSession = queuedUntilRunning({
       runtimeRepair: false,
       providerExit: !!timeline && agentChatProviderExited(timeline),
-      queuedWithoutTurn,
+      queuedWithoutTurn: queuedWithoutTurn && caption === undefined,
     });
     // A receipt promising delivery at turn end would contradict the row.
     if (notice?.key === "agentChat.sent.queued") {

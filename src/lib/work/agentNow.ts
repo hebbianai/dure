@@ -82,14 +82,17 @@ export function workedFor(sinceMs: number | undefined, nowMs: number): string {
 	return workedForIn(currentLang(), sinceMs, nowMs);
 }
 
+export function hostCompactingSince(runtime: AgentNowFacts["runtime"], observed: boolean | undefined) {
+	return observed !== false && runtime?.lifecycle === "running" ? runtime.compactingSinceUnixMs : undefined;
+}
+
 /** At rest there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
 	const { runtime, observed } = facts;
-	const compactingSinceMs = facts.chatCompactingSinceMs ??
-		(observed !== false && runtime?.lifecycle === "running" ? runtime.compactingSinceUnixMs : undefined);
+	const compactingSinceMs = facts.chatCompactingSinceMs ?? hostCompactingSince(runtime, observed);
 	// A manual /compact can run at the prompt without opening a turn.
 	if (display === "waiting" && compactingSinceMs !== undefined) {
 		return { kind: "responding", display: "working", compactingSinceMs };

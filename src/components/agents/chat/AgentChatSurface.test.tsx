@@ -142,6 +142,78 @@ describe("AgentChatSurface", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("shows an observed terminal compaction between turns and drops it when the stream leaves", () => {
+		const value = session();
+		const agent = agentFixture({ id: value.draftIdentity.agentId });
+		const previous = useStore.getState();
+		const words = t("common.compactingConversation");
+		try {
+			useStore.setState({
+				agents: [agent],
+				sessionAgentRuntimeState: { [agent.sessionId]: {
+					terminalEpoch: "epoch", revision: "1", observedThroughOutputSeq: "1",
+					lifecycle: "running", activity: "waiting", attention: "none",
+					source: "provider_event", compactingSinceUnixMs: Date.now(),
+				} },
+				sessionAgentRuntimeObservers: { [agent.sessionId]: { stream: "epoch" } },
+			});
+			render(<AgentChatSurface session={value} />);
+			expect(screen.getByText(words)).toBeTruthy();
+			act(() => useStore.setState({ sessionAgentRuntimeObservers: { [agent.sessionId]: {} } }));
+			expect(screen.queryByText(words)).toBeNull();
+		} finally {
+			act(() => useStore.setState({
+				agents: previous.agents,
+				sessionAgentRuntimeState: previous.sessionAgentRuntimeState,
+				sessionAgentRuntimeObservers: previous.sessionAgentRuntimeObservers,
+			}));
+		}
+	});
+
+	it("shows manual compaction without a turn until it ends and uses the pane title for queued messages", () => {
+		vi.useFakeTimers();
+		const value = session();
+		value.queuedMessages = [{ clientMessageId: "next", sequence: 1, preview: "Please lint" }];
+		const { agentId, interactionSessionId } = value.draftIdentity;
+		const previous = useStore.getState();
+		const agent = agentFixture({ id: agentId, name: "release", interactionProfile: {
+			schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId,
+		} });
+		const show = (since?: number) => act(() => useStore.setState({
+			agents: [agent],
+			sessionTitle: { [agent.sessionId]: "Release walkthrough" },
+			structuredAgentRuntimeTiers: { local: { [agentId]: {
+				agentId, interactionSessionId, timelineEpoch: "timeline-1", turnCompletedSequence: "0",
+				activity: "waiting", lifecycle: "running", attention: "none", compactingSinceUnixMs: since,
+			} } },
+		}));
+		try {
+			const now = Date.now();
+			show(now);
+			render(<AgentChatSurface session={value} />);
+			const words = t("common.compactingConversation");
+			const status = () => screen.getByText(words).parentElement?.textContent;
+			expect(status()).toBe(words);
+			expect(screen.queryByText(t("agents.chat.streaming"))).toBeNull();
+			const caption = t("team.notDelivered.compacting", { agent: "Release walkthrough" });
+			expect(screen.getByText(caption)).toBeTruthy();
+			act(() => vi.advanceTimersByTime(6_000));
+			expect(screen.getByText(caption)).toBeTruthy();
+			show(now - 60_000);
+			expect(status()).toBe(`${words} · ${compactDuration([[1, "minute"]])}`);
+			show();
+			expect(screen.queryByText(words)).toBeNull();
+			expect(screen.queryByText(caption)).toBeNull();
+			expect(screen.queryByText(t("agents.chat.streaming"))).toBeNull();
+		} finally {
+			vi.useRealTimers();
+			act(() => useStore.setState({
+				agents: previous.agents, sessionTitle: previous.sessionTitle,
+				structuredAgentRuntimeTiers: previous.structuredAgentRuntimeTiers,
+			}));
+		}
+	});
+
 	it("times only compaction and updates the waiting message without a new turn", () => {
 		const value = session();
 		const active = { turnId: "turn-1", clientMessageId: "msg" };
@@ -159,7 +231,7 @@ describe("AgentChatSurface", () => {
 		];
 		value.page.finalCursor = value.page.rows[1].cursor;
 		const { agentId, interactionSessionId } = value.draftIdentity;
-		const agent = agentFixture({ id: agentId, name: "Ada", interactionProfile: {
+		const agent = agentFixture({ id: agentId, name: "ada", displayName: "Ada", interactionProfile: {
 			schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId,
 		} });
 		const previous = useStore.getState();

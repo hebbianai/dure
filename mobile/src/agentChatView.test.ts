@@ -100,6 +100,19 @@ afterEach(() => {
 });
 
 describe("the chat of a chat-owned agent", () => {
+  it("keeps the named compaction caption past the queue delay without a turn", async () => {
+    vi.useFakeTimers();
+    const { container } = open({
+      fetch: async () => answer(timeline({ queued: [{ preview: "Also lint" }] })),
+      agentName: "Release walkthrough",
+      works: () => ({ compactingSinceMs: Date.now() }),
+    });
+    await flush();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(container.querySelector(".chat__row--queued .chat__meta")?.textContent)
+      .toBe("Release walkthrough reads it once it has compacted.");
+  });
+
   it("reads the compaction clock from the live listing without a timeline change", async () => {
     const current = { compactingSinceMs: 60_000, turnClock: turnClock(180_000, () => 1) };
     let works: typeof current | undefined = current;

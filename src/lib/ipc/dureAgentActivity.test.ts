@@ -48,7 +48,12 @@ function event(body: Record<string, unknown>) {
 }
 
 describe("parseDureAgentActivityV1", () => {
-	it("reads a compaction clock only during work and accepts the older form", () => {
+	it("keeps the compaction clock for a running chat between turns", () => {
+		const manual = wire({ activity: "waiting", attention: "none", attentionId: undefined, compactingSinceUnixMs: 123 });
+		expect(parseDureAgentActivityV1(manual)?.compactingSinceUnixMs).toBe(123);
+	});
+
+	it("reads a working compaction clock, ignores it during attention and accepts the older form", () => {
 		const live = wire({ activity: "working", attention: "none", attentionId: undefined });
 		expect(parseDureAgentActivityV1(live)?.compactingSinceUnixMs).toBeUndefined();
 		expect(parseDureAgentActivityV1({ ...live, compactingSinceUnixMs: 123 })?.compactingSinceUnixMs).toBe(123);

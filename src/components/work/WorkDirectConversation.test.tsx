@@ -396,6 +396,8 @@ describe("the terminal the agent runs in (#4106)", () => {
 		const source = directSource(app, "dm", { author: "prn-me", notDelivered: [{ agent: "prn-d", reason: "agent.step" }] });
 		render(<TeamChannelsProvider source={source}><WorkDirectConversation row={directRow(app)} /></TeamChannelsProvider>);
 		expect(await screen.findByText(t("team.notDelivered.compacting", { agent: "Agent solo" }))).toBeTruthy();
+		act(() => useStore.setState({ agents: [{ ...app, displayName: "Release walkthrough" }] }));
+		expect(screen.getByText(t("team.notDelivered.compacting", { agent: "Release walkthrough" }))).toBeTruthy();
 	});
 
 	it("opens for a resting agent's untaken message and stays off a message waiting on a step", async () => {

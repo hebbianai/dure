@@ -192,7 +192,7 @@ export function ChatComposer({
 	const queuedHint = queuedUntilRunning({
 		runtimeRepair: !!runtimeRepair,
 		providerExit: !!providerExit,
-		queuedWithoutTurn,
+		queuedWithoutTurn: queuedWithoutTurn && !compaction,
 	})
 		? t("agents.chat.queuedUntilRunning")
 		: compaction?.caption ?? t("agents.chat.queuedHint");
