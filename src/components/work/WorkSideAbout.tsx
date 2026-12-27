@@ -275,7 +275,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					<Fact label={t("work.side.about.account")}>
-						<WorkAccount agent={agent} />
+						<WorkAccount agent={agent} model={launch.currentModel} />
 					</Fact>
 					{launch.kept && (
 						<KeptChange

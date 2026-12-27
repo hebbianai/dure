@@ -816,7 +816,7 @@ fn every_terminal_state_reconstructs_and_authorize_replay_converges() {
         AgentDispatchStopTerminalTransitionV1::SourceRetained {
             runtime_close: Box::new(close(
                 &authorized.plan,
-                AgentRuntimeCloseAdvanceV1::SourceRetained,
+                AgentRuntimeCloseAdvanceV1::source_retained(None),
             )),
         },
     );
@@ -845,7 +845,7 @@ fn retained_source_and_replaced_checkout_preserve_without_retryable_failures() {
             AgentDispatchStopTerminalTransitionV1::SourceRetained {
                 runtime_close: Box::new(close(
                     &authorized.plan,
-                    AgentRuntimeCloseAdvanceV1::SourceRetained,
+                    AgentRuntimeCloseAdvanceV1::source_retained(None),
                 )),
             },
         ),
@@ -883,7 +883,7 @@ fn terminal_transition_rejects_pre_authorization_and_another_child_attempt() {
     let retained = AgentDispatchStopTerminalTransitionV1::SourceRetained {
         runtime_close: Box::new(close(
             &planned.plan,
-            AgentRuntimeCloseAdvanceV1::SourceRetained,
+            AgentRuntimeCloseAdvanceV1::source_retained(None),
         )),
     };
     assert!(

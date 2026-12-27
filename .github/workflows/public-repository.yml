@@ -744,6 +744,12 @@ jobs:
           foreach ($program in "hmux", "hmux-runtime") {
             New-Item -ItemType File -Force -Path "src-tauri/binaries/$program-x86_64-pc-windows-msvc.exe" | Out-Null
           }
+      - name: Test what keeps sign-in files private on Windows
+        # Access lists, junctions, a second account and a drive without access
+        # lists. It makes a local account and a small drive, so it runs only on
+        # a machine that is thrown away.
+        if: runner.environment == 'github-hosted'
+        run: pnpm private-files:windows
       - name: Compile the desktop app's Windows program
         run: pnpm app:windows:check
 

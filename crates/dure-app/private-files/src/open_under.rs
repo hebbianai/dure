@@ -1,23 +1,20 @@
 //! Opening a person's file inside a folder of theirs, by descriptor. The
 //! folder is opened without following a link, then each part of the path
-//! below it relative to the last (`openat`), again without following a link,
-//! so a folder swapped for a link while the walk runs is never followed out
-//! of the tree. The file must be a plain file this account owns, checked on
-//! the descriptor that is then read (`fstat`).
+//! below it relative to the last (`openat`), again without following a link;
+//! Windows compares the open file's own path instead. So a folder swapped for
+//! a link while the walk runs is never followed out of the tree. The file must
+//! be a plain file this account owns, checked on the descriptor that is then
+//! read (`fstat`).
 
-use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
+
+use crate::Entry;
+use crate::entry::refused;
 
 /// The most parts a path below the folder may have.
 const MAX_DEPTH: usize = 16;
-
-fn refused(why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
-}
 
 /// Open the plain file at `relative` under `root` for reading.
 ///
@@ -50,70 +47,29 @@ pub fn open_owned_file_under(root: &Path, relative: &Path) -> io::Result<File> {
             "the path is too deep",
         ));
     }
-    let root_path = c_string(root.as_os_str())?;
-    // SAFETY: `root_path` is a valid C string for the call.
-    let mut folder = owned(unsafe {
-        libc::open(
-            root_path.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    })?;
-    for name in folders {
-        folder = open_at(
-            folder.as_raw_fd(),
-            name,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )?;
-    }
-    let file = open_at(
-        folder.as_raw_fd(),
-        file_name,
-        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-    )?;
-    // SAFETY: an all-zero `stat` is valid for the call to fill.
-    let mut status: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `file` is an open descriptor and `status` a valid out-pointer.
-    if unsafe { libc::fstat(file.as_raw_fd(), &mut status) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if status.st_mode & libc::S_IFMT != libc::S_IFREG {
+    let file = imp::open(root, folders, file_name)?;
+    let entry = Entry::of(&file)?;
+    if !entry.metadata().is_file() {
         return Err(refused("the path names no plain file"));
     }
-    // SAFETY: `geteuid` reads this process's effective user id and cannot fail.
-    if status.st_uid != unsafe { libc::geteuid() } {
+    if !entry.is_this_accounts() {
         return Err(refused("another account owns the file"));
     }
-    Ok(File::from(file))
+    Ok(file)
 }
 
-fn c_string(name: &OsStr) -> io::Result<CString> {
-    CString::new(name.as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the path holds a NUL"))
-}
+#[cfg(windows)]
+#[path = "open_under/windows.rs"]
+mod imp;
+#[cfg(all(test, windows))]
+pub(crate) use imp::same_path;
+#[cfg(unix)]
+#[path = "open_under/unix.rs"]
+mod imp;
 
-fn open_at(folder: RawFd, name: &OsStr, flags: libc::c_int) -> io::Result<OwnedFd> {
-    let name = c_string(name)?;
-    // SAFETY: `folder` is an open folder and `name` a valid C string.
-    owned(unsafe { libc::openat(folder, name.as_ptr(), flags) })
-}
-
-/// The descriptor an open returned, or why there is none: a link (which
-/// `O_NOFOLLOW` refuses) or a part that is not a folder is refused.
-fn owned(fd: RawFd) -> io::Result<OwnedFd> {
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        return Err(match error.raw_os_error() {
-            Some(libc::ELOOP | libc::EMLINK) => refused("the path goes through a link"),
-            Some(libc::ENOTDIR) => refused("a part of the path is not a folder"),
-            _ => error,
-        });
-    }
-    // SAFETY: the open returned a descriptor this function now owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::imp::c_string;
     use super::*;
     use std::fs;
     use std::io::Read;

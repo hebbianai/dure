@@ -13,6 +13,7 @@
 
 use crate::hub_store::HubEntry;
 use dure_hub_client::{HubPin, HubStream, TimedStream, OPEN_BUDGET};
+use dure_hub_protocol::attach::{Failure, Outcome};
 use dure_hub_protocol::catalog::{self, HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
@@ -62,11 +63,16 @@ pub enum HubClientError {
     /// an update of this phone reads it (#1923).
     PhoneOutdated,
     Gateway(hmux_ssh_transport::CatalogError),
+    Attach(Failure),
 }
 
 impl std::fmt::Display for HubClientError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Attach(code) => {
+                let value = serde_json::to_value(code).map_err(|_| std::fmt::Error)?;
+                formatter.write_str(value.as_str().unwrap_or("unknown"))
+            }
             Self::Gateway(error) => write!(formatter, "{error}"),
             Self::UnusablePin => write!(
                 formatter,
@@ -112,6 +118,7 @@ impl HubClientError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Gateway(error) => error.code(),
+            Self::Attach(_) => "hub_attach_failed",
             Self::UnusablePin => "hub_unusable_pin",
             Self::Unreachable(_) => "hub_unreachable",
             Self::NotThisMachine(_) => "hub_not_this_machine",
@@ -480,23 +487,46 @@ pub(crate) fn dial_within(
     Ok(dure_hub_client::attach_tls(transport, &pin)?)
 }
 
-fn gateway_tls(
-    relay: Option<(&str, &str)>,
-    pinned_fingerprint: &str,
+fn gateway_hello(
+    stream: &mut (impl Read + Write),
     token: &str,
     writable: bool,
     box_id: &str,
-) -> Result<HubStream, HubClientError> {
-    let mut tls = dial_tls(relay, pinned_fingerprint)?;
-    handshake_for(
-        &mut tls,
+    attach_outcome: bool,
+) -> Result<bool, HubClientError> {
+    let ack = handshake_for(
+        stream,
         token,
         HubRequest::Attach {
             writable,
             box_id: box_id.to_string(),
+            attach_outcome,
         },
     )?;
-    Ok(tls)
+    Ok(attach_outcome && ack.attach_outcome)
+}
+
+// After acknowledgement even a clean close is a lost connection. Only the
+// greeting can say that this computer removed the phone.
+fn read_outcome(reader: &mut impl Read) -> Result<(), HubClientError> {
+    match Outcome::read(reader) {
+        Ok(Outcome::Opened) => Ok(()),
+        Ok(Outcome::Failed { code }) => Err(HubClientError::Attach(code)),
+        Err(_) => Err(HubClientError::Attach(Failure::Unknown)),
+    }
+}
+
+fn await_outcome(
+    reader: &mut impl Read,
+    interrupt: Arc<dyn TransportInterrupt>,
+    budget: Duration,
+) -> Result<(), HubClientError> {
+    let watchdog = crate::relay::Watchdog::arm(interrupt, budget);
+    let outcome = read_outcome(reader);
+    if watchdog.fired() {
+        return Err(HubClientError::Attach(Failure::Unknown));
+    }
+    outcome
 }
 
 pub fn resolve_session_successor(
@@ -507,7 +537,8 @@ pub fn resolve_session_successor(
     source: &hmux_client::SessionFence,
 ) -> Result<SessionResolution<crate::catalog::RemoteSession>, HubClientError> {
     let started = Instant::now();
-    let tls = gateway_tls(relay, pinned_fingerprint, token, false, box_id)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    gateway_hello(&mut tls, token, false, box_id, false)?;
     resolve_gateway_session(
         tls,
         source,
@@ -548,13 +579,22 @@ pub fn open_transport(
     token: &str,
     writable: bool,
     box_id: &str,
+    waiting: impl FnOnce(Arc<dyn TransportInterrupt>),
 ) -> Result<(AttachedTransport, Arc<dyn TransportInterrupt>), HubClientError> {
-    let tls = gateway_tls(relay, pinned_fingerprint, token, writable, box_id)?;
+    let mut tls = dial_tls(relay, pinned_fingerprint)?;
+    let promised = gateway_hello(&mut tls, token, writable, box_id, true)?;
     let (reader, writer, interrupt) = tls
         .split()
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-    let (reader, writer, interrupt) = crate::hub_transport::frame_halves(reader, writer, interrupt);
+    let (mut reader, writer, interrupt) =
+        crate::hub_transport::frame_halves(reader, writer, interrupt);
     let handle = Arc::clone(&interrupt) as Arc<dyn TransportInterrupt>;
+    if promised {
+        // Splitting removes the socket deadlines. Bound the whole frame, even
+        // if it arrives a byte at a time, before starting the Hmux handshake.
+        waiting(Arc::clone(&handle));
+        await_outcome(&mut reader, Arc::clone(&handle), REQUEST_TIMEOUT)?;
+    }
     Ok((
         AttachedTransport::relayed(Box::new(reader), Box::new(writer), interrupt),
         handle,
@@ -595,6 +635,78 @@ mod tests {
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
+        }
+    }
+
+    #[test]
+    fn attach_outcome_only_follows_a_promise_and_never_consumes_terminal_data() {
+        let old = hello::encode_ack("d", "p").unwrap();
+        let framed = |body: &[u8]| dure_hub_protocol::frame::encode_bytes(body, 1024).unwrap();
+        let new = framed(
+            br#"{"hub_hello_version":2,"device_id":"d","device_label":"p","attach_outcome":true}"#,
+        );
+        let terminal = framed(br#"{"kind":"failed","code":"verify"}"#);
+        let opened = framed(br#"{"kind":"opened","extra":true}"#);
+        for (ask, prefix) in [
+            (false, old.clone()),
+            (true, old),
+            (true, [new.clone(), opened].concat()),
+        ] {
+            let mut stream = Duplex::new([prefix, terminal.clone()].concat());
+            if gateway_hello(&mut stream, "t", false, "b", ask).unwrap() {
+                read_outcome(&mut stream).unwrap();
+            }
+            let mut remaining = Vec::new();
+            stream.read_to_end(&mut remaining).unwrap();
+            assert_eq!(remaining, terminal);
+            let flag = if ask { r#","attach_outcome":true"# } else { "" };
+            let greeting = format!(
+                r#"{{"hub_hello_version":2,"token":"t","request":{{"kind":"attach","writable":false,"box_id":"b"{flag}}},"removal_notice":true,"tells_held_hosts":true}}"#
+            );
+            assert_eq!(stream.written, framed(greeting.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn attach_outcome_deadline_interrupts_a_silent_peer_as_a_loss() {
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        struct Stop(TcpStream);
+        impl TransportInterrupt for Stop {
+            fn interrupt(&self) {
+                let _ = self.0.shutdown(Shutdown::Both);
+            }
+        }
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(20));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _silent = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut phone, _) = listener.accept().unwrap();
+        phone
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let stop = Arc::new(Stop(phone.try_clone().unwrap()));
+        let error = await_outcome(&mut phone, stop, Duration::ZERO).unwrap_err();
+        assert!(matches!(error, HubClientError::Attach(Failure::Unknown)));
+        assert_eq!(phone.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn attach_outcome_after_ack_never_signals_removal() {
+        use dure_hub_protocol::frame::encode_bytes;
+        for (body, code) in [
+            (
+                encode_bytes(br#"{"kind":"failed","code":"verify"}"#, 1024).unwrap(),
+                "verify",
+            ),
+            (
+                encode_bytes(br#"{"kind":"failed","code":"future","extra":42}"#, 1024).unwrap(),
+                "unknown",
+            ),
+            (Vec::new(), "unknown"),
+            (u32::MAX.to_be_bytes().to_vec(), "unknown"),
+        ] {
+            let error = read_outcome(&mut body.as_slice()).unwrap_err();
+            assert_eq!(error.code(), "hub_attach_failed");
+            assert_eq!(error.to_string(), code);
         }
     }
 

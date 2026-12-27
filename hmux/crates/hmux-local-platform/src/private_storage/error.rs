@@ -100,3 +100,14 @@ impl std::error::Error for StorageError {
         }
     }
 }
+
+/// The system's own error where there is one, so a caller can still tell a
+/// missing entry from one that exists.
+impl From<StorageError> for io::Error {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::Io { source, .. } => source,
+            StorageError::Security { .. } => Self::new(io::ErrorKind::PermissionDenied, error),
+        }
+    }
+}

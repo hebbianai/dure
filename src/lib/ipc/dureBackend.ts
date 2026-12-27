@@ -481,9 +481,8 @@ export function createDureBackendRequester<
 			);
 		}
 		const { backend, routeAuthority, result } = response;
-		// A request waits for the app's backend start, as a send does (a
-		// subscription does not), so its answer proves sends can reach the
-		// backend again.
+		// A request waits for the app's backend start, as a send does, so its
+		// answer proves sends can reach the backend again.
 		dureBackendAnswers.note(routeAuthority.profileId);
 		if (
 			request?.kind === "exact" &&

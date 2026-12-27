@@ -345,7 +345,7 @@ describe("Windows desktop build gate", () => {
       with: { ref: "${{ needs.supply.outputs.sha }}" },
     });
 
-    const { build, smoke } = YAML.parse(
+    const { build, smoke, update } = YAML.parse(
       read(".github/workflows/windows-desktop-build.yml"),
     ).jobs;
     expect(build["runs-on"]).toBe("windows-2025");
@@ -360,14 +360,20 @@ describe("Windows desktop build gate", () => {
     // The installer it uploads is installed and used on a machine of its own,
     // also when one of the build job's tests failed.
     expect(build.outputs.installer).toBe(`\${{ steps.${upload.id}.outcome }}`);
-    expect(smoke.needs).toBe("build");
-    expect(smoke.if).toBe(
-      "${{ !cancelled() && needs.build.outputs.installer == 'success' }}",
-    );
-    expect(smoke["runs-on"]).toBe("windows-2025");
-    expect(smoke.steps.at(-2).with.name).toBe(upload.with.name);
-    const script = "scripts/qa/windows-desktop-smoke.mjs";
-    expect(smoke.steps.at(-1).run).toContain(`node ${script} `);
-    expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
+    for (const [job, script] of [
+      [smoke, "scripts/qa/windows-desktop-smoke.mjs"],
+      [update, "scripts/qa/windows-update-smoke.mjs"],
+    ]) {
+      expect(job.needs).toBe("build");
+      expect(job.if).toBe(
+        "${{ !cancelled() && needs.build.outputs.installer == 'success' }}",
+      );
+      expect(job["runs-on"]).toBe("windows-2025");
+      expect(job.steps.map((step) => step.with?.name)).toContain(
+        upload.with.name,
+      );
+      expect(job.steps.at(-1).run).toContain(`node ${script} `);
+      expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
+    }
   });
 });
