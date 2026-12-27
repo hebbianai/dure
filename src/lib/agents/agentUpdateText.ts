@@ -72,15 +72,24 @@ function stoppedText(
 }
 
 /** What "Restart anyway" asks: it names the processes the restart stops. With
- * none to name, a script the agent started may still run. */
+ * none to name, a script the agent started may still run; `null` is a list
+ * that couldn't be read, which it says too. */
 export function stopBackgroundConfirmText(
-	processes: readonly NamedProcessV1[],
+	processes: readonly NamedProcessV1[] | null,
 ): string {
-	return processes.length === 0
-		? t("agents.update.stopBackgroundConfirm")
-		: t("agents.update.stopProcessesConfirm", {
-				processes: processNames(processes),
-			});
+	if (processes?.length)
+		return t("agents.update.stopProcessesConfirm", {
+			processes: processNames(processes),
+		});
+	const mayRun = t("agents.update.stopBackgroundConfirm");
+	return processes === null
+		? sentences(mayRun, t("agents.update.stopProcessesUnread"))
+		: mayRun;
+}
+
+/** Whether the update worked and a process it was to stop still runs. */
+export function agentUpdateLeftProcesses(state: AgentUpdateRowState): boolean {
+	return state.kind === "updated" && Boolean(state.agreed?.stillRunning.length);
 }
 
 /** A row's state, in full: states wrap and are never cut. */

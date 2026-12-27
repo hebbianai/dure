@@ -36,6 +36,7 @@ import {
 } from "@/lib/agents/agentUpdateRun";
 import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import { stopBackgroundConfirmText } from "@/lib/agents/agentUpdateText";
 import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
@@ -1477,11 +1478,14 @@ describe("Background progress indicator and restarting over background work", ()
 		const confirm = { name: t("agents.update.stopAndUpdate") };
 		expect(screen.getByRole("button", anyway)).toHaveProperty("disabled", true);
 		expect(screen.queryByRole("button", confirm)).toBeNull();
+		const checking = t("agents.update.stopProcessesReading");
+		expect(screen.getByText(checking)).toBeTruthy();
 
 		await act(async () => answer(processes));
+		expect(screen.queryByText(checking)).toBeNull();
 		// Each process that is sent is named: nobody agrees to a hidden one.
 		const names = processes
-			.map(({ processId }) => `${processId} (node)`)
+			.map(({ processId }) => `node (${processId})`)
 			.join(", ");
 		expect(
 			screen.getByText(
@@ -1504,10 +1508,17 @@ describe("Background progress indicator and restarting over background work", ()
 				}),
 			),
 		);
-		expect(
-			await screen.findByText(
-				t("agents.update.state.stillRuns", { processes: "101 (node)" }),
-			),
-		).toBeTruthy();
+		const still = await screen.findByText(
+			t("agents.update.state.stillRuns", { processes: "node (101)" }),
+		);
+		expect(still.className).toContain("text-status-warn");
+	});
+
+	it("says that the processes couldn't be listed, and still lets the person restart (#4681)", () => {
+		const mayRun = t("agents.update.stopBackgroundConfirm");
+		expect(stopBackgroundConfirmText([])).toBe(mayRun);
+		expect(stopBackgroundConfirmText(null)).toBe(
+			sentences(mayRun, t("agents.update.stopProcessesUnread")),
+		);
 	});
 });

@@ -62,7 +62,8 @@ const MOST_NAMED: usize = 8;
 const NAME_CHARS: usize = 32;
 /// The most processes a person is asked to lose, and a restart may stop: few
 /// enough that each is named, as nobody can agree to one they don't see. Any
-/// more keep running, and the answer and the new session's notice name them.
+/// more keep running: the answer names them, and the new session's notice does as
+/// [`names`] shortens them.
 pub(super) const MOST_AGREED: usize = 16;
 /// How long a process that was asked to end has for it.
 const TERMINATE_WAIT: Duration = Duration::from_secs(3);

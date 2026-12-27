@@ -45,6 +45,7 @@ import {
 	updateAgentNow,
 } from "@/lib/agents/agentUpdateRun";
 import {
+	agentUpdateLeftProcesses,
 	agentUpdateRowText,
 	agentUpdateStatusText,
 	stopBackgroundConfirmText,
@@ -84,14 +85,14 @@ function AgentUpdateListRow({
 	// "Restart anyway" first reads which processes it stops, and then asks with
 	// their names: the person agrees to that list and no other.
 	const [stopBackground, setStopBackground] = useState<
-		"reading" | readonly BackgroundProcessV1[] | null
+		"reading" | { processes: readonly BackgroundProcessV1[] | null } | null
 	>(null);
 	const reading = useRef(0);
 	const askStopBackground = async () => {
 		const read = ++reading.current;
 		setStopBackground("reading");
 		const processes = await agentBackgroundProcesses(row.agentId);
-		if (reading.current === read) setStopBackground(processes);
+		if (reading.current === read) setStopBackground({ processes });
 	};
 	const dropStopBackground = () => {
 		reading.current += 1;
@@ -168,7 +169,11 @@ function AgentUpdateListRow({
 					<span
 						className={cn(
 							"mt-0.5 block text-xs break-words",
-							failed ? "text-destructive" : "text-muted-foreground",
+							failed
+								? "text-destructive"
+								: agentUpdateLeftProcesses(row.state)
+									? "text-status-warn"
+									: "text-muted-foreground",
 						)}
 					>
 						{restart?.text ?? agentUpdateRowText(row.state, {
@@ -222,10 +227,15 @@ function AgentUpdateListRow({
 					</Button>
 				) : null}
 			</div>
+			{canStopBackground && stopBackground === "reading" ? (
+				<p role="status" className="px-2 pb-2 text-xs text-muted-foreground">
+					{t("agents.update.stopProcessesReading")}
+				</p>
+			) : null}
 			{toConfirm ? (
 				<div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2">
 					<span className="min-w-0 text-xs break-words text-status-warn">
-						{stopBackgroundConfirmText(toConfirm)}
+						{stopBackgroundConfirmText(toConfirm.processes)}
 					</span>
 					<div className="flex items-center gap-1.5">
 						<Button
@@ -237,7 +247,7 @@ function AgentUpdateListRow({
 								restartAgentOverBackgroundWork(
 									row,
 									agentUpdateBackend,
-									toConfirm,
+									toConfirm.processes ?? [],
 								);
 							}}
 						>

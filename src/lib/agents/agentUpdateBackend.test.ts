@@ -282,9 +282,11 @@ describe("an agent's restart", () => {
 		mocks.backgroundProcesses.mockResolvedValueOnce([process]);
 		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual([process]);
 		mocks.backgroundProcesses.mockRejectedValueOnce(new Error("unsupported"));
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
+		mocks.backgroundProcesses.mockResolvedValueOnce([]);
 		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual([]);
 		mocks.route.mockReturnValue(undefined);
-		await expect(agentBackgroundProcesses(AGENT)).resolves.toEqual([]);
+		await expect(agentBackgroundProcesses(AGENT)).resolves.toBeNull();
 	});
 
 	it("says how an ended session goes on only by itself, and never leaves out that there is no conversation", () => {

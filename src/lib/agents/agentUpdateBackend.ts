@@ -181,21 +181,22 @@ async function update({
 const PROCESSES_READ_MS = 10_000;
 
 /** The processes "Restart anyway" stops, read before the person is asked.
- * None when there are none, or its backend can't say: such a restart stops
- * none, and the question says that a script may still run. */
+ * None when there are none to name; `null` when they couldn't be read in time.
+ * Either way the restart stops none, and the question says that a script may
+ * still run. */
 export async function agentBackgroundProcesses(
 	agentId: string,
-): Promise<readonly BackgroundProcessV1[]> {
+): Promise<readonly BackgroundProcessV1[] | null> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
-			runtimeClient(agentId)?.backgroundProcesses(agentId) ?? [],
-			new Promise<readonly BackgroundProcessV1[]>((resolve) => {
-				timer = setTimeout(() => resolve([]), PROCESSES_READ_MS);
+			runtimeClient(agentId)?.backgroundProcesses(agentId) ?? null,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), PROCESSES_READ_MS);
 			}),
 		]);
 	} catch {
-		return [];
+		return null;
 	} finally {
 		clearTimeout(timer);
 	}

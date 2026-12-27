@@ -1820,7 +1820,7 @@ async fn a_list_of_processes_goes_only_with_the_restart_that_ends_background_wor
         ),
         (
             "too-many",
-            (1..=65)
+            (1..=17)
                 .map(|pid| json!({ "processId": pid, "startTime": "17" }))
                 .collect(),
         ),

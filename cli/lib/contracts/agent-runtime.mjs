@@ -454,9 +454,9 @@ export function parseAgreedProcesses(value) {
     ...(value.others?.length ? { others: named(value.others) } : {}), notice: value.notice };
 }
 
-/** Processes by ID and program, as "4242 (node), 4243 (zsh)". */
+/** Processes by program and ID, as "node (4242), zsh (4243)". */
 export const processNames = (processes) =>
-  processes.map(({ processId, program }) => program ? `${processId} (${program})` : String(processId)).join(", ");
+  processes.map(({ processId, program }) => program ? `${program} (${processId})` : String(processId)).join(", ");
 
 const validStopProcesses = (value) => Array.isArray(value) && value.length > 0 && value.length <= MAX_BACKGROUND_PROCESSES &&
   value.every((one) => record(one) && processId(one.processId) && typeof one.startTime === "string" && START_TIME.test(one.startTime));

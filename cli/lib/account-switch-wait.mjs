@@ -127,8 +127,8 @@ export function formatAccountSwitchWaiting(event, reference) {
  * the processes the person agreed to stop for it. */
 export const leftWorkLines = (work, agreed) => work ? [`Went on without background work: ${work.map(workLabel).join("; ")}`,
   ...(agreed?.stopped.length ? [`Stopped its processes: ${processNames(agreed.stopped)}.`] : []),
-  ...(agreed?.stillRunning.length ? [`Dure tried to stop these processes, but they still run: ${processNames(agreed.stillRunning)}.`] : []),
-  ...(agreed?.others ? [`Dure stopped none of these, and they still run: ${processNames(agreed.others)}.`] : []),
+  ...(agreed?.stillRunning.length ? [`Dure tried to stop these processes, but they still ran after the restart: ${processNames(agreed.stillRunning)}.`] : []),
+  ...(agreed?.others ? [`Dure stopped none of these, and they still ran after the restart: ${processNames(agreed.others)}.`] : []),
   ...(work.some(({ kind }) => ["shell", "monitor"].includes(kind))
     ? [agreed ? "Any other script it started may still run." : "A script it started may still run."] : [])] : [];
 

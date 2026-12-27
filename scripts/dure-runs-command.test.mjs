@@ -2911,8 +2911,8 @@ describe("Run account switching", () => {
     const { said } = await waitMinutes(f, 45, () => {});
     expect(said[1]).toContain("--without-background-work shell-1 --stop-processes '4242:42420,4243:42430,");
     expect(said[1]).toContain("4250:42500' --backend local");
-    expect(said[1]).toContain("Dure stops these processes it started: 4242 (node), 4243 (node), ");
-    expect(said[1]).toContain("4249 (node), 4250 (node). Any other script it started may run on by itself.");
+    expect(said[1]).toContain("Dure stops these processes it started: node (4242), node (4243), ");
+    expect(said[1]).toContain("node (4249), node (4250). Any other script it started may run on by itself.");
   });
 
   it.each([
@@ -2951,8 +2951,8 @@ describe("Run account switching", () => {
       stopProcesses: [{ processId: 4242, startTime: "42420" }, { processId: 4243, startTime: "42430" }] });
     expect(report).toMatchObject({ ok: true, accountSwitch: { agreedProcesses: { stopped: [{ processId: 4242 }] } } });
     expect(formatRunsCommand(report)).toContain("Went on without background work: shell shell-1: Run the release checks\n" +
-      "Stopped its processes: 4242 (node).\nDure tried to stop these processes, but they still run: 4243 (node).\n" +
-      "Dure stopped none of these, and they still run: 4300 (node).\nAny other script it started may still run.");
+      "Stopped its processes: node (4242).\nDure tried to stop these processes, but they still ran after the restart: node (4243).\n" +
+      "Dure stopped none of these, and they still ran after the restart: node (4300).\nAny other script it started may still run.");
   });
 
   it("--stop-processes isn't sent to a backend that names no processes (#4681)", async () => {
