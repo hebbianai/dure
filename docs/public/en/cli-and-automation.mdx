@@ -80,7 +80,7 @@ dure runs notify fix-12                 # show the current setting
 
 ### See each Run's pull request
 
-When a Run was given its own branch, the backend watches that branch on GitHub for 30 days, with your `gh` sign-in on the backend's host, even while the app is closed. It records when a pull request was opened and when it was merged, once each. `dure runs list` shows the newest one in its **PULL REQUEST** column, `dure runs show <agent>` lists them with their links, and `--json` carries them as `pullRequests`. If the backend can't ask GitHub about a repository, for example because `gh` is not signed in there, `dure runs list` says so in one line for that repository. Agents' sessions are never interrupted by it.
+When a Run was given its own branch, the backend watches that branch on GitHub for 30 days, with your `gh` sign-in on the backend's host, even while the app is closed. It records when a pull request opens, closes, reopens or merges. If all pull requests on the branch close without merging, it checks for reopenings every 10 minutes for up to 7 days after the last close. `dure runs list` shows the newest one in its **PULL REQUEST** column, `dure runs show <agent>` lists them with their links, and `--json` carries them as `pullRequests`. If the backend can't ask GitHub about a repository, for example because `gh` is not signed in there, `dure runs list` says so in one line for that repository. Agents' sessions are never interrupted by it.
 
 ## Keep automated messages out of an agent's terminal
 

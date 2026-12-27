@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tokio::fs::{File, OpenOptions};
+use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 pub(super) const MAX_FILES: usize = 16;
@@ -44,6 +44,7 @@ impl TryFrom<FileManifest> for BrowserUploadFile {
             || file.name.len() > 255
             || [".", ".."].contains(&file.name.as_str())
             || file.name.contains(['/', '\\', '\0'])
+            || Path::new(&file.name).file_name() != Some(file.name.as_ref())
             || file.size > MAX_BYTES
             || !digest_valid(&file.sha256)
         {
@@ -164,20 +165,19 @@ impl BrowserUploads {
                 .tempdir_in(&self.root)
                 .map_err(|_| "browser_upload_storage_unavailable")?;
             let path = directory.path().join(&chunk.file.0.name);
-            let file = OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)
-                .await
-                .map_err(|_| "browser_upload_storage_unavailable")?;
+            let destination = path.clone();
+            let file = tokio::task::spawn_blocking(move || {
+                crate::storage::create_read_write(&destination)
+            })
+            .await
+            .map_err(|_| "browser_upload_storage_unavailable")?
+            .map_err(|_| "browser_upload_storage_unavailable")?;
             self.files.insert(
                 id.clone(),
                 StoredFile {
                     _directory: directory,
                     path,
-                    file,
+                    file: File::from_std(file),
                     manifest: chunk.file.clone(),
                     received: 0,
                     hash: Sha256::new(),

@@ -1045,6 +1045,7 @@ dependencies = [
  "chrono",
  "dure-app",
  "dure-private-files",
+ "fs2",
  "futures-util",
  "getrandom 0.4.3",
  "hmux-client",

@@ -324,6 +324,22 @@ describe("durable Run commands", () => {
     expect(lines).toContain("Pull request #9: opened 9h ago (https://github.com/example/app/pull/9)");
     expect(lines).toContain("Pull request #12: merged 2h ago, opened 5h ago (https://github.com/example/app/pull/12)");
   });
+  it.each([
+    ["closed", 2, 3, "closed 2h ago, reopened 3h ago"],
+    ["reopened", 3, 2, "reopened 2h ago, closed 3h ago"],
+  ])("shows a %s pull request and preserves the host times in --json", async (state, closed, reopened, times) => {
+    const f = fixture();
+    const now = Date.UTC(2026, 11, 6, 12);
+    const pr = { number: 12, url: "https://github.com/example/app/pull/12", state,
+      openedAtMs: now - 5 * 3_600_000, closedAtMs: now - closed * 3_600_000, reopenedAtMs: now - reopened * 3_600_000 };
+    f.page.runs[0] = { ...f.entry, pullRequests: [pr] };
+    const list = await collectRunsCommand({ ...f, opts: parseRunsOptions(["list", "--json"]) });
+    const show = await collectRunsCommand({ ...f, opts: parseRunsOptions(["show", f.entry.name, "--json"]) });
+    expect(JSON.parse(JSON.stringify(list)).runs[0].pullRequests).toEqual([pr]);
+    expect(JSON.parse(JSON.stringify(show)).run.pullRequests).toEqual([pr]);
+    expect.soft(formatRunsCommand(list, now)).toContain(`\t#12 ${state}`);
+    expect(formatRunsCommand(show, now)).toContain(`Pull request #12: ${times}, opened 5h ago (${pr.url})`);
+  });
   it("prints a dash for a Run with no observed pull request and ignores malformed entries", async () => {
     const f = fixture();
     f.page.runs[0] = { ...f.entry, pullRequests: [{ number: "12", url: 1 }] };
