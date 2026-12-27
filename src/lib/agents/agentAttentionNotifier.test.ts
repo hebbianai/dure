@@ -509,6 +509,54 @@ describe("desktop notification policy", () => {
     }
   });
 
+  it.each(["limit", "other"])("checks ownsLimit for a terminal_dialog input wait before alerting (%s)", async (result) => {
+    let subscription: EpisodeSubscription | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    mocks.storeState.sessionAgentRuntimeState = {
+      "session-a": { inputReason: "terminal_dialog" },
+    };
+    mocks.ownsLimit.mockResolvedValueOnce(result === "limit");
+    installAgentAttentionNotifier();
+    const eventId = "hmux:session-a:terminal-a:attention:dialog-1";
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": "input" },
+      displayStates: { "agent-a": "input" },
+      episodeIds: { "agent-a": eventId },
+    }, { episodes: {} });
+    expect(mocks.ownsLimit).toHaveBeenCalledWith("agent-a", eventId);
+    await Promise.resolve();
+    await Promise.resolve();
+    const alerts = result === "limit" ? 0 : 1;
+    expect(mocks.systemNotify).toHaveBeenCalledTimes(alerts);
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(alerts);
+  });
+
+  it("does not call ownsLimit for a plain input wait without terminal_dialog", async () => {
+    let subscription: EpisodeSubscription | undefined;
+    mocks.attentionSubscribe.mockImplementation((callback) => {
+      subscription = callback;
+      return () => undefined;
+    });
+    mocks.storeState.agents = [{ id: "agent-a", sessionId: "session-a", name: "Claude", projectId: "project-a" }];
+    installAgentAttentionNotifier();
+    const eventId = "hmux:session-a:terminal-a:attention:question-1";
+    subscription?.({
+      episodes: { "agent-a": 1 },
+      episodeKinds: { "agent-a": "input" },
+      displayStates: { "agent-a": "input" },
+      episodeIds: { "agent-a": eventId },
+    }, { episodes: {} });
+    await Promise.resolve();
+    expect(mocks.ownsLimit).not.toHaveBeenCalled();
+    expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+    expect(mocks.pushAgentNotification).toHaveBeenCalledTimes(1);
+  });
+
   it("delivers one native dispatch for one stable episode", () => {
     let subscription: EpisodeSubscription | undefined;
     mocks.attentionSubscribe.mockImplementation((callback) => {

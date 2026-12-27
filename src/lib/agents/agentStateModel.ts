@@ -283,14 +283,11 @@ export function faultHeld(input: AgentTierInputs): boolean {
   return outcome === undefined && episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS;
 }
 
-/** How long a Claude `terminal_dialog` waits for recovery to classify it as a
- *  limit dialog (`limitsReached`) or rule it out (`faultsOver`) before raising
- *  a generic question alert (#2662, #4724). Matches `LIMIT_DIALOG_DECIDES_WITHIN_MS`. */
-const LIMIT_DIALOG_DECIDES_WITHIN_MS = 30_000;
-
 /** Whether a Claude `terminal_dialog` episode is held back from alerting as a
  *  generic question while recovery decides whether it is a usage-limit dialog
- *  (#2662, #4724). Only the alert waits; the display stays amber (`input`). */
+ *  (#2662, #4724), for the same grace (`SIGN_OUT_RECOVERY_GRACE_MS`) as
+ *  `faultHeld` and backend `passing_fault::dialog_calls_person`. Only the alert
+ *  waits; the display stays amber (`input`). */
 export function dialogHeld(input: AgentTierInputs): boolean {
   const { hmux, faultOver, episodeAgeMs = 0 } = input;
   if (
@@ -304,7 +301,7 @@ export function dialogHeld(input: AgentTierInputs): boolean {
   }
   return (
     faultOutcome(input) === undefined &&
-    episodeAgeMs < LIMIT_DIALOG_DECIDES_WITHIN_MS
+    episodeAgeMs < SIGN_OUT_RECOVERY_GRACE_MS
   );
 }
 

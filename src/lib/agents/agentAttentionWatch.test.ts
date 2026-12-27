@@ -537,12 +537,12 @@ describe("deriveAttentionResolution", () => {
         expect.objectContaining({ agentId: "a", kind: "input" }),
       ]);
 
-      // Fails open after the 30 s grace if recovery never answers.
+      // Fails open after SIGN_OUT_RECOVERY_GRACE_MS (45 s) if recovery never answers.
       const timedOut = deriveAttentionResolution(
         prev({ a: "working" }),
         [dialog()],
         {},
-        { nowMs: 31_000, episodesSeen: held.episodesSeen },
+        { nowMs: 1_000 + SIGN_OUT_RECOVERY_GRACE_MS, episodesSeen: held.episodesSeen },
       );
       expect(timedOut.bumps).toEqual([
         expect.objectContaining({ agentId: "a", kind: "input" }),

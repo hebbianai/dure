@@ -3105,7 +3105,7 @@ async fn claude_limit_dialog_sends_limit_notice_instead_of_question_alert() {
         .await
     );
     state.native_limits.forget(&agent_reset);
-    watched.later(Duration::from_secs(35));
+    watched.later(Duration::from_secs(50));
     state.native_limits.decide(
         &agent_plain,
         "plain-agent-terminal",
@@ -3160,15 +3160,19 @@ async fn claude_limit_dialog_with_active_recovery_waits_for_usage_reading() {
     let state = Arc::new(watched.hosts.state);
     state
         .store
-        .put_provider_recovery_policy(&ProviderRecoveryPolicyPutV1 {
-            schema_version: 1,
-            provider_id: ProviderIdV1::new("claude").unwrap(),
-            enabled: true,
-            continue_after_reset: false,
-            fallback_accounts: Vec::new(),
-            paused_until_ms: None,
-            updated_at_ms: now_ms,
-        })
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "enable-claude-recovery".into(),
+                enabled: true,
+                accounts: Vec::new(),
+                continue_after_reset: false,
+                groups: Vec::new(),
+            },
+            now_ms,
+        )
         .await
         .unwrap();
     state.native_limits.decide(
@@ -3204,9 +3208,7 @@ async fn claude_limit_dialog_with_active_recovery_waits_for_usage_reading() {
 /// another account, neither a Question alert nor a LimitNotice is sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_limit_notice() {
-    use dure_app::{
-        AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentRecoveryAttemptV1,
-    };
+    use dure_app::{ProviderCredentialProfileV1, ProviderRecoveryAccountV1};
 
     let mut watched = Watched::hosting().await;
     let _phone = watched.phone("aa", PushPreference::All);
@@ -3220,6 +3222,7 @@ async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_li
         crate::phone_hub::notices::Notices::new(watched.home.path(), true);
 
     let agent = watched.hosts.add("moving", "claude").await;
+    watched.hosts.converse("moving").await;
     let mut working = state("moving-terminal", 0, None);
     working["activity"] = "working".into();
     watched.hosts.inspect("moving", "claude", &working);
@@ -3232,38 +3235,59 @@ async fn claude_limit_dialog_under_active_recovery_sends_neither_question_nor_li
 
     let now_ms = watched.clock.load(Ordering::SeqCst) as i64;
     let state = Arc::new(watched.hosts.state);
+    let account = |id: &str, name: &str| ProviderRecoveryAccountV1 {
+        profile: ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            reference_id: id.into(),
+            credential_generation: format!("gen-{id}"),
+        },
+        name: name.into(),
+    };
+    state
+        .store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: ProviderIdV1::new("claude").unwrap(),
+                expected_revision: 0,
+                idempotency_key: "claude-move-pool".into(),
+                enabled: true,
+                accounts: vec![
+                    account("account-a", "Work A"),
+                    account("account-b", "Work B"),
+                ],
+                continue_after_reset: false,
+                groups: Vec::new(),
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "moving-terminal".into(),
+        attention_id: "dialog-move".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now_ms,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    assert!(
+        state
+            .store
+            .prepare_agent_recovery(&agent, now_ms, Some((&failure).into()))
+            .await
+            .unwrap()
+            .is_some(),
+        "active native recovery attempt should be prepared"
+    );
+
     let (_, mut events) = state.phone_hub.notices.join().unwrap();
     let clock = Arc::clone(&watched.clock);
     let read_clock = move || clock.load(Ordering::SeqCst);
     let mut pass = HostPass::default();
     let mut watch = AlertWatch::start(&state, Arc::downgrade(&state), Arc::new(read_clock));
-
-    state
-        .store
-        .record_agent_recovery_attempt(&AgentRecoveryAttemptV1::Native(
-            AgentNativeRecoveryRecordV1 {
-                schema_version: 1,
-                attempt_id: OperationIdV1::new("attempt-moving").unwrap(),
-                agent_id: agent.clone(),
-                provider_id: ProviderIdV1::new("claude").unwrap(),
-                native_failure: AgentNativeTurnFailureV1 {
-                    terminal_epoch: "moving-terminal".into(),
-                    attention_id: "dialog-move".into(),
-                    reason: AgentTurnFailureReasonV1::UsageLimit,
-                    observed_at_ms: now_ms,
-                    turn_completed_count: None,
-                    limit_resets_at_ms: None,
-                    source_credential_generation: None,
-                },
-                resume_at_ms: None,
-                continuation: AgentNativeRecoveryContinuationV1::NotStarted,
-                stopped: None,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            },
-        ))
-        .await
-        .unwrap();
 
     pass.read(&state, &mut [&mut watch as &mut dyn HostReader])
         .await

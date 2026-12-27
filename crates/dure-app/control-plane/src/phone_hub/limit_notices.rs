@@ -179,7 +179,7 @@ pub(crate) async fn owns_limit_for_session(
         return false;
     };
     for owner in owners {
-        if current(state, &owner.agent_id, event, None, now)
+        if current(state, &owner.binding.agent_id, event, None, now)
             .await
             .is_ok()
         {

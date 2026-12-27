@@ -242,10 +242,6 @@ pub(crate) async fn chat_reading(
     )))
 }
 
-/// How long recovery gets to decide whether a Claude `terminal_dialog` is a
-/// limit stop before a phone watch falls back to asking the person (#4724).
-pub(crate) const LIMIT_DIALOG_DECIDES_WITHIN_MS: u64 = DECIDES_WITHIN_MS as u64;
-
 /// Read the Host observation already in hand, including unsent text at the prompt.
 pub(crate) async fn terminal_reading(
     state: &ServiceState,

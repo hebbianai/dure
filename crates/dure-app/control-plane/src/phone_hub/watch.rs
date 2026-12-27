@@ -67,12 +67,10 @@ use super::live_states::RowsWriter;
 use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
-use crate::agent_recovery::DialogDecisionV1;
 use crate::agent_recovery::passing_fault::{self, FaultCallV1};
 use crate::backend_log;
 use crate::backend_log::event::{AlertUnsent, phone_alert_not_sent};
 use crate::host_pass::{Between, HostAbsences, HostReader, HostReading, Nudges};
-use crate::limit_stop::LIMIT_DIALOG_DECIDES_WITHIN_MS;
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -775,9 +773,8 @@ impl Watch {
     }
 
     /// Whether a provider's terminal dialog calls the person as a question:
-    /// Claude shows its usage limit as a `terminal_dialog` (#2662, #4724), so
-    /// while recovery has not yet ruled it out as a limit, hold the generic
-    /// question alert until recovery decides or the grace elapses.
+    /// delegates to `agent_recovery::passing_fault::dialog_calls_person` so
+    /// the watch stays provider-agnostic and shares the same grace window.
     async fn dialog_calls(&self, shown: &Shown) -> FaultCallV1 {
         let dialog = shown
             .failure
@@ -791,39 +788,18 @@ impl Watch {
         if !state.phone_hub.notices.on() {
             return FaultCallV1::Now;
         }
-        let writes_limit_dialogs = self
-            .store
-            .agent(&shown.agent_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|agent| {
-                dure_provider_profile::transcript::writes_api_errors(agent.provider_id.as_str())
-            });
-        if !writes_limit_dialogs {
-            return FaultCallV1::Now;
-        }
         let rows = &alerting.rows;
         let now_ms = rows.now_ms();
-        match state.native_limits.dialog_decision(
+        passing_fault::dialog_calls_person(
+            &state,
             &shown.agent_id,
             &shown.reading.terminal_epoch,
             attention_id,
+            rows.wait_age(&shown.key, &shown.reading, now_ms),
             i64::try_from(now_ms).unwrap_or(i64::MAX),
-        ) {
-            DialogDecisionV1::NotALimit => FaultCallV1::Now,
-            // Confirmed as a limit: record the dialog as heard so a subsequent
-            // recovery move commit can never leak it as a Question alert.
-            DialogDecisionV1::Confirmed { .. } => FaultCallV1::Never,
-            DialogDecisionV1::Pending => {
-                let age = rows.wait_age(&shown.key, &shown.reading, now_ms);
-                if age >= LIMIT_DIALOG_DECIDES_WITHIN_MS {
-                    FaultCallV1::Now
-                } else {
-                    FaultCallV1::NotYet
-                }
-            }
-        }
+        )
+        .await
+        .unwrap_or(FaultCallV1::Now)
     }
 
     /// Whether account recovery takes this sign-in, so it is no wait yet:
