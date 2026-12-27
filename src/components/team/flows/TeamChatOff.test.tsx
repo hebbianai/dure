@@ -7,7 +7,7 @@ const space = vi.hoisted(() => ({
 	says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
 	turn: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
 }));
-vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says, usePersonalSpace: () => undefined }));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { turn: space.turn } }));
 
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";

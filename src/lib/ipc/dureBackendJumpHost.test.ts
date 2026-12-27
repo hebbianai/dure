@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
 	failedJumpHostOf,
@@ -52,6 +53,7 @@ describe("a failed request", () => {
 		const jumpHost = { name: NAME, failure: "refused" };
 		const error = failed({ routeCode: "hmux_ssh_jump_host_failed", jumpHost });
 
+		expect(error.message).toContain(t("settings.nav.servers"));
 		expect(failedJumpHostOf(error)).toEqual(jumpHost);
 		expect(error.details).toEqual({ routeCode: "hmux_ssh_jump_host_failed" });
 		const elsewhere = {
