@@ -5,6 +5,7 @@ import { parseHeldDraft, parseHeldPrompts } from "@/lib/agents/heldPrompts";
 import { parseInputReason } from "@/lib/agents/inputReason";
 import { parseAgentQuestionRequest } from "@/lib/agents/questionRequest";
 import { parseStartupGate } from "@/lib/agents/startupGate";
+import { parseTerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { parseProgramStatus } from "@/lib/agents/programStatus";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
@@ -620,6 +621,7 @@ export function validateAgentRuntimeState(
 			? parseHeldPrompts(value.heldPrompts)
 			: undefined;
 	const inputReason = parseInputReason(value, heldPrompts);
+	const turnFailure = parseTerminalTurnFailure(value);
 	return {
 		terminalEpoch: value.terminalEpoch,
 		revision: value.revision,
@@ -654,6 +656,7 @@ export function validateAgentRuntimeState(
 		...(heldPrompts ? { heldPrompts } : {}),
 		...(startupGate ? { startupGate } : {}),
 		...(inputReason ? { inputReason } : {}),
+		...(turnFailure ? { turnFailure } : {}),
 	};
 }
 
