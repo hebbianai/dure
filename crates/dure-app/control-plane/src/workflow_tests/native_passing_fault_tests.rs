@@ -282,7 +282,8 @@ async fn a_turn_that_finished_after_a_try_ends_the_row() {
     assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
     let at = chrono::DateTime::from_timestamp_millis(now_ms().unwrap() + 1).unwrap();
     claude.record(&[
-        json!({"type": "assistant", "timestamp": at.to_rfc3339(), "message": {
+        json!({"type": "assistant", "timestamp": at.to_rfc3339_opts(
+            chrono::SecondsFormat::Millis, true), "message": {
             "role": "assistant", "model": "claude-fable-5-2", "stop_reason": "end_turn",
             "content": [{"type": "text", "text": "Done"}]}}),
         api_error("server_error", None, 0),
