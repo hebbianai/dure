@@ -532,6 +532,25 @@ if (process.argv.includes("capabilities")) {
     expect(calls).toHaveLength(2);
   });
 
+  it.each([
+    ["the probe command fails", { kind: "nonzero", code: 1, stdout: "" }, "hmux_session_query_failed"],
+    ["the probe command can't start", { kind: "unavailable", stdout: "" }, "hmux_session_query_unavailable"],
+    ["Hmux can't read its discovery root", batch([1, 2].map((id) =>
+      ({ ...target(id), status: "lookup_failed", liveness: "unknown", errorCode: "hmux_discovery_failed" }))), "hmux_session_query_failed"],
+  ])("reports an error when %s", async (_, result, code) => {
+    const { report } = await query([1, 2].map(local), { probe: () => result });
+    expect(report).toMatchObject({ kind: "dure.spaces.error", error: { code, upstream: "sessions.list" } });
+  });
+
+  it.each(["stale_transport", "incompatible_protocol"])("names the provider of the pane's own Agent for a %s session", async (status) => {
+    const bound = binding("local", "local");
+    const { report } = await query([pane("agent:a", bound, { agentId: "a", type: "agent" })], {
+      agents: [{ id: "a", provider: "codex", runtimeBinding: { ...bound, ...hostGeneration() } }],
+      probe: () => batch([{ ...healthy(hostGeneration()), status, liveness: "dead" }]),
+    });
+    expect(report.space.panes[0].runtime).toMatchObject({ state: "unavailable", session: { provider: { id: "codex" } } });
+  });
+
   it("splits a Space whose exact IDs would overflow one command argument", async () => {
     const panes = Array.from({ length: 128 }, (_, i) =>
       pane(String(i), { ...binding("local", "local"), sessionId: String(i).padStart(512, "界") }));

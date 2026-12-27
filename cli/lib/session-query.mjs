@@ -165,14 +165,14 @@ function exactBindingGeneration(binding, generation) {
 // Only the pane's own registered Agent can supply a generation or provider
 // for this backend and Session. Other panes may share the same probe receipt.
 export function paneAgentBinding(pane, registry, session) {
-  if (!pane.agentId || !session.liveness.exactGeneration) return {};
+  if (!pane.agentId) return {};
   const { sessionId, workspaceId, source, hostId } = pane.binding;
   const agent = registry.agents?.find((candidate) => candidate.id === pane.agentId &&
     matchingBinding(candidate.runtimeBinding, sessionId, workspaceId, source, hostId));
   if (!agent) return {};
   const exact = exactBindingGeneration(agent.runtimeBinding, session.runtime.generation);
   return {
-    replaced: exact === false,
+    replaced: session.liveness.exactGeneration && exact === false,
     providerId: exact && boundedString(agent.provider, 128) ? agent.provider : null,
   };
 }
@@ -411,7 +411,12 @@ async function probeBoundSessions(options) {
       // Hmux starts its probe clock after process startup.
       timeoutMs: remainingMs, maxCaptureBytes,
     });
-    if (!result?.receipts || result.bytes > maxCaptureBytes) break;
+    // A late or oversized answer leaves its panes unavailable. A failed Hmux is an error.
+    if (result.failure && !["timeout", "aborted", "output_limit"].includes(result.failure.kind)) {
+      const failedAtMs = Date.now();
+      return errorReport("list", commandErrorCode(result.failure), failedAtMs, Math.max(0, failedAtMs - startedAt), limits);
+    }
+    if (!result.receipts || result.bytes > maxCaptureBytes) break;
     maxCaptureBytes -= result.bytes;
     const observedAtMs = Date.now();
     for (const receipt of result.receipts) {
@@ -708,7 +713,7 @@ export async function collectSessionQuery({
             hmuxCommand, execute, signal, targets, projections: probeProjections,
             budgetMs: probeWindowMs, timeoutMs: remainingMs, maxCaptureBytes: MAX_SESSION_QUERY_OUTPUT_BYTES,
           });
-          if (result?.receipts) {
+          if (result.receipts) {
             parsed.sessions = applySelectedProbeReceipts(selected, toProbeIndices, result.receipts, applyProbeReceipt);
           }
         }

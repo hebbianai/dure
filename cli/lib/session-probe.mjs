@@ -47,6 +47,8 @@ export const PROBE_STATUSES_WITH_GENERATION = new Set([
   "generation_changed",
 ]);
 
+const DISCOVERY_FAILURES = new Set(["hmux_discovery_failed", "hmux_discovery_root_invalid"]);
+
 /** Optional receipt keys exist only when their flag was requested; any other key is refused. */
 function parseProbeBatchPayload(result, targets, projections) {
   const optional = new Set(projections.flatMap((projection) => projection.keys));
@@ -118,9 +120,12 @@ export async function probeSessionBatch({ hmuxCommand, execute, signal, targets,
     hmuxCommand, "--json", "session", "probe-batch", "--targets-json", JSON.stringify(targets),
     "--probe-budget-ms", String(budgetMs), ...projections.map((projection) => projection.flag),
   ], { timeoutMs, maxCaptureBytes, signal });
-  if (result.kind !== "success") return null;
+  if (result.kind !== "success") return { receipts: null, failure: result };
+  const receipts = parseProbeBatchPayload(result, targets, projections);
   return {
-    receipts: parseProbeBatchPayload(result, targets, projections),
+    receipts,
+    // Hmux still exits 0 when it can't read its discovery root, and says so for every target.
+    ...(receipts?.every(({ errorCode }) => DISCOVERY_FAILURES.has(errorCode)) ? { failure: { kind: "nonzero" } } : {}),
     bytes: Buffer.byteLength(result.stdout ?? ""),
   };
 }
