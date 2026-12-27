@@ -359,6 +359,12 @@ test("what a killed download left goes, and nothing else does", () =>
 			`.provision-${gone}-toolong7`,
 			"something-else",
 		];
+		const hex = "0123456789abcdef";
+		const versions = path.join(runtimeRoot, "sdk-0.3.234", "cli-2.1.234");
+		fs.mkdirSync(versions, { mode: 0o700, recursive: true });
+		folder(versions, `.${TARGET}.${gone}.${hex}.stage`);
+		folder(versions, `.${TARGET}.${process.pid}.${hex}.stage`);
+		folder(runtimeRoot, `.verify-${gone}-${hex}`);
 		folder(runtimeRoot, `.provision-${gone}-killed`);
 		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 59 });
 		for (const name of stays) folder(runtimeRoot, name);
@@ -376,6 +382,7 @@ test("what a killed download left goes, and nothing else does", () =>
 			fs.readdirSync(runtimeRoot).sort(),
 			[...stays, `.provision-${gone}-young1`, `.provision-${gone}-linked`, "sdk-0.3.234"].sort(),
 		);
+		assert.deepEqual(fs.readdirSync(versions).sort(), [`.${TARGET}.${process.pid}.${hex}.stage`, TARGET].sort());
 		assert.deepEqual(fs.readdirSync(path.join(root, "elsewhere")), ["claude-source"]);
 	}));
 

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -8,6 +9,8 @@ import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost, hostContractError } from "./shared-sdk-host.mjs";
 
 const MAX_CAPABILITY_BYTES = 256;
+/** Connections that may wait to prove themselves; the oldest gives way. */
+const MAX_UNPROVEN_CONNECTIONS = 16;
 const MAX_QUEUED_REQUESTS = 128;
 
 function serverError(reason) {
@@ -26,6 +29,12 @@ function readCapability(target) {
 	}
 	fs.unlinkSync(target);
 	return capability;
+}
+
+const digest = (value) => createHash("sha256").update(value).digest();
+
+function sameCapability(offered, capability) {
+	return typeof offered === "string" && timingSafeEqual(digest(offered), digest(capability));
 }
 
 function serverConfiguration(configuration) {
@@ -90,6 +99,8 @@ function requestPayload(frame) {
 export async function startSharedClaudeSdkHostServer(configuration) {
 	const { endpoint, capability, host } = serverConfiguration(configuration);
 	const sockets = new Set();
+	// Every program on the computer can find a Windows pipe and connect.
+	const unproven = new Set();
 	let closed = false;
 	let closeResolve;
 	const closedPromise = new Promise((resolve) => {
@@ -98,6 +109,8 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 
 	const server = net.createServer((socket) => {
 		sockets.add(socket);
+		unproven.add(socket);
+		if (unproven.size > MAX_UNPROVEN_CONNECTIONS) unproven.values().next().value.destroy();
 		const decoder = new HostFrameDecoder();
 		let connection;
 		// Keep the deadline fixed, but let the loop read an attach that was
@@ -146,7 +159,7 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				expectedRequestSequence++,
 			);
 			// Only an authenticated controller may learn why the host refused it.
-			if (!connection && (frame.kind !== "attach" || frame.capability !== capability)) {
+			if (!connection && (frame.kind !== "attach" || !sameCapability(frame.capability, capability))) {
 				socket.destroy();
 				return;
 			}
@@ -159,6 +172,7 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 						cursors: frame.cursors,
 					});
 					clearTimeout(deadline);
+					unproven.delete(socket);
 					unsubscribe = connection.onEvent((identity, event) => {
 						send({ kind: "event", identity, event });
 					});
@@ -308,6 +322,7 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				}
 			} catch (error) {
 				reject(requestSequence, error);
+				if (!connection) setImmediate(() => socket.end());
 			}
 		};
 
@@ -349,12 +364,14 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 		// lets the controller go, once. Without this listener the error ended
 		// the Host and every Query it ran (#2467).
 		socket.on("error", (error) => {
+			if (!connection) return;
 			process.stderr.write(
 				`${new Date().toISOString()} dure-claude-sdk-host: controller connection ${error?.code ?? "failed"} ${error?.syscall ?? ""}\n`,
 			);
 		});
 		socket.on("close", () => {
 			clearTimeout(deadline);
+			unproven.delete(socket);
 			unsubscribe?.();
 			connection?.detach();
 			sockets.delete(socket);

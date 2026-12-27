@@ -188,14 +188,22 @@ test("the listener precedes host.json and an empty supervisor probe leaves the h
 test("no bytes go to a peer without an authenticated attach frame", async () => {
 	const boundary = createBoundary();
 	const server = await startSharedClaudeSdkHostServer({
-		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 60,
+		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 600_000,
 	});
 	try {
 		const attach = { kind: "attach", requestSequence: 1, hostGeneration, clientGeneration: "test", capability };
+		const { capability: _, ...without } = attach;
+		const proven = encodeHostFrame({ ...attach, requestSequence: 2 });
+		// The deadline is far away: each of these closes the connection itself.
 		for (const bytes of [
 			encodeHostFrame({ ...attach, capability: "wrong" }),
+			encodeHostFrame({ ...attach, capability: "" }),
+			encodeHostFrame({ ...attach, capability: capability.slice(0, -1) }),
+			encodeHostFrame({ ...attach, capability: `${capability}0` }),
+			encodeHostFrame({ ...attach, capability: [capability] }),
+			encodeHostFrame(without),
 			encodeHostFrame({ ...attach, kind: "request" }),
-			encodeHostFrame(attach).subarray(0, 3),
+			Buffer.concat([encodeHostFrame({ ...attach, capability: "wrong" }), proven]),
 		]) {
 			const peer = net.createConnection(boundary.endpoint);
 			peer.resume();
@@ -205,6 +213,33 @@ test("no bytes go to a peer without an authenticated attach frame", async () => 
 			assert.equal(peer.bytesRead, 0);
 		}
 	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("connections that never prove themselves don't keep a controller out", async () => {
+	const boundary = createBoundary();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary, createQuery: createQueryFactory(), hostGeneration, attachTimeoutMs: 600_000,
+	});
+	const strangers = [];
+	try {
+		for (let count = 0; count < 20; count += 1) {
+			const peer = net.createConnection(boundary.endpoint);
+			peer.on("error", () => {});
+			peer.closed = once(peer, "close");
+			peer.resume();
+			strangers.push(peer);
+			await once(peer, "connect");
+		}
+		// The oldest gave way, and the rest still wait.
+		await Promise.all(strangers.slice(0, 4).map((peer) => peer.closed));
+		const { client } = await connection(boundary.endpoint, "attached");
+		assert.deepEqual((await client.snapshot()).queries, []);
+		await client.detach();
+	} finally {
+		for (const peer of strangers) peer.destroy();
 		await server.close();
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}
@@ -776,6 +811,39 @@ test("a cold production host accepts its controller before a Query needs a runti
 		await production.server.closed;
 	} finally {
 		await production?.server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+test("the production entrypoint publishes host.json and accepts its first attach", { timeout: 30_000 }, async () => {
+	const boundary = createBoundary();
+	const marker = path.join(boundary.root, "host.json");
+	const host = spawn(process.execPath, [
+		fileURLToPath(new URL("./shared-sdk-host-entrypoint.mjs", import.meta.url)),
+		"--capability-file", boundary.capabilityFile,
+		"--endpoint", boundary.endpoint,
+		"--host-generation", hostGeneration,
+		"--state-dir", boundary.root,
+	], { stdio: ["ignore", "ignore", "pipe"] });
+	let stderr = "";
+	host.stderr.on("data", (chunk) => { stderr += chunk; });
+	const exited = once(host, "exit");
+	try {
+		while (!fs.existsSync(marker)) {
+			assert.equal(host.exitCode, null, stderr);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		const { client, snapshot } = await connection(boundary.endpoint, "client-entrypoint");
+		assert.deepEqual(snapshot.queries, []);
+		const { fixture, hostGeneration: published } = JSON.parse(fs.readFileSync(marker, "utf8"));
+		assert.deepEqual({ fixture, published }, { fixture: false, published: hostGeneration });
+		await client.beginDrain();
+		await client.shutdown();
+		assert.deepEqual(await exited, [0, null], stderr);
+		assert.equal(fs.existsSync(marker), false);
+	} finally {
+		if (host.exitCode === null && host.signalCode === null) host.kill("SIGKILL");
+		await exited;
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}
 });

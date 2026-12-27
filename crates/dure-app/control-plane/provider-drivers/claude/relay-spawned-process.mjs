@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -15,6 +16,7 @@ import {
 	RelayFrameKind,
 	encodeRelayFrame,
 	relayIdentityMatches,
+	relayProof,
 	relayProtocolError,
 } from "./process-relay-protocol.mjs";
 
@@ -207,8 +209,13 @@ class RelaySpawnedProcess {
 		const socket = net.createConnection({ path: this.#configuration.endpoint });
 		this.#socket = socket;
 		let connected = false;
-		socket.on("connect", () => {
-			connected = true;
+		const { endpoint, launchCapability } = this.#configuration;
+		let expected = this.#configuration.relayProves
+			? Buffer.from(relayProof(launchCapability, endpoint), "ascii")
+			: undefined;
+		let proof = Buffer.alloc(0);
+		let proofDeadline;
+		const sayHello = () => {
 			try {
 				this.#helloSequence = this.#send(
 					RelayFrameKind.hello,
@@ -218,8 +225,33 @@ class RelaySpawnedProcess {
 			} catch (error) {
 				this.#fail(error);
 			}
+		};
+		socket.on("connect", () => {
+			connected = true;
+			if (!expected) {
+				sayHello();
+				return;
+			}
+			proofDeadline = setTimeout(
+				() => this.#fail(relayProtocolError("relay_unproven")),
+				this.#configuration.proofWaitMs,
+			);
 		});
+		socket.on("close", () => clearTimeout(proofDeadline));
 		socket.on("data", (chunk) => {
+			if (this.#state === "failed") return;
+			if (expected) {
+				proof = Buffer.concat([proof, chunk]);
+				if (proof.length < expected.length) return;
+				if (!timingSafeEqual(proof.subarray(0, expected.length), expected)) {
+					this.#fail(relayProtocolError("relay_unproven"));
+					return;
+				}
+				chunk = proof.subarray(expected.length);
+				expected = undefined;
+				clearTimeout(proofDeadline);
+				sayHello();
+			}
 			try {
 				for (const frame of this.#decoder.push(chunk)) this.#receive(frame);
 			} catch (error) {
@@ -613,8 +645,20 @@ class RelaySpawnedProcess {
 	}
 }
 
-export function createClaudeRelaySpawner(configuration, { exitPlatform = process.platform } = {}) {
-	const parsed = { ...relayConfiguration(configuration), exitPlatform };
+export function createClaudeRelaySpawner(
+	configuration,
+	{
+		exitPlatform = process.platform,
+		proofWaitMs = RELAY_ENDPOINT_WAIT_MS,
+		relayProves = process.platform === "win32",
+	} = {},
+) {
+	const parsed = {
+		...relayConfiguration(configuration),
+		exitPlatform,
+		proofWaitMs,
+		relayProves,
+	};
 	let consumed = false;
 	return (options) => {
 		if (consumed) throw relayProtocolError("relay_binding_already_consumed");

@@ -21,7 +21,9 @@ const ROOM_MARGIN_BYTES = 16 * 1024 * 1024;
 const FULL = new Set(["ENOSPC", "EDQUOT"]);
 /** A download's folder, named with the process that makes it. */
 const stagingPrefix = () => `.provision-${process.pid}-`;
-const STAGING = /^\.provision-(\d{1,10})-[A-Za-z0-9]{6}$/u;
+/** What a download, the check of its program and its installation work in. */
+const STAGING =
+	/^\.(?:provision-(\d{1,10})-[A-Za-z0-9]{6}|verify-(\d{1,10})-[0-9a-f]{16}|[a-z0-9-]+\.(\d{1,10})\.[0-9a-f]{16}\.stage)$/u;
 
 const megabytes = (bytes) => Math.ceil(bytes / (1024 * 1024));
 
@@ -212,18 +214,18 @@ function mayRun(pid) {
  * account with a download's own name, which says whose it was. Two containers
  * can share a home and not see each other's processes, so a young one stays
  * too. Whatever goes wrong here never stops the new download. */
-function removeLeftovers(runtimeRoot) {
+function removeLeftovers(directory) {
 	const before = Date.now() - 2 * DOWNLOAD_LIMIT_MS;
 	let names = [];
 	try {
-		names = fs.readdirSync(runtimeRoot);
+		names = fs.readdirSync(directory);
 	} catch {
 		// Making this download's own folder shows what is wrong.
 	}
 	for (const name of names) {
-		const owner = STAGING.exec(name)?.[1];
+		const owner = STAGING.exec(name)?.slice(1).find(Boolean);
 		if (owner === undefined) continue;
-		const leftover = path.join(runtimeRoot, name);
+		const leftover = path.join(directory, name);
 		try {
 			const stat = fs.lstatSync(leftover);
 			if (!ownedDirectory(stat)) continue;
@@ -278,6 +280,7 @@ async function provisionedArtifact(tuple, runtimeSource, dependencies) {
 	const readRoom = dependencies.readRoom ?? claudeRuntimeRoom;
 	const room = () => readRoom({ executableSize: runtimeSource.executableSize, runtimeRoot });
 	removeLeftovers(runtimeRoot);
+	removeLeftovers(path.dirname(claudeRuntimeFolder(tuple)));
 	const before = room();
 	if (lacksRoom(before)) throw noRoom(before);
 	const stop = new AbortController();

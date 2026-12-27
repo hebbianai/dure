@@ -17,6 +17,7 @@ import {
 	RelayFrameDecoder,
 	RelayFrameKind,
 	encodeRelayFrame,
+	relayProof,
 } from "./process-relay-protocol.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
 
@@ -25,6 +26,7 @@ const identity = Object.freeze({
 	queryEpoch: "query-test-1",
 	relayId: "relay-test-1",
 });
+const standInCapability = "stand-in-capability-0123456789";
 const relayBinary = process.env.DURE_CLAUDE_PROCESS_RELAY_BIN;
 const fixtureDirectory = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -143,8 +145,16 @@ function nativeSpawn(endpoint, launchCapability, stateDirectory, options = {}) {
 	return { abortController, child };
 }
 
-function createEchoServer(observeFrame = () => {}, exitCode = 0) {
+/** Stands in for the relay at `endpoint`, which proves itself on Windows. */
+function createRelayServer(endpoint, serve) {
 	return net.createServer((socket) => {
+		if (windows) socket.write(relayProof(standInCapability, endpoint));
+		serve(socket);
+	});
+}
+
+function createEchoServer(endpoint, observeFrame = () => {}, exitCode = 0) {
+	return createRelayServer(endpoint, (socket) => {
 		const decoder = new RelayFrameDecoder();
 		let relaySequence = 1;
 		let stdoutSequence;
@@ -221,7 +231,7 @@ async function withEchoRelay(run, observeFrame, exitCode) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
 	setPrivateMode(root, 0o700);
 	const endpoint = fixtureEndpoint(root, "relay.sock");
-	const server = createEchoServer(observeFrame, exitCode);
+	const server = createEchoServer(endpoint, observeFrame, exitCode);
 	server.listen(endpoint);
 	await once(server, "listening");
 	setPrivateMode(endpoint, 0o600);
@@ -260,15 +270,81 @@ test("relay codec reassembles fragmented binary frames with authoritative identi
 
 test("a relay endpoint cannot be relative to the host's working directory", () => {
 	assert.throws(() => createClaudeRelaySpawner({
-		endpoint: "relay.sock", identity, launchCapability: "capability-test-0123456789",
+		endpoint: "relay.sock", identity, launchCapability: standInCapability,
 	}), /endpoint_invalid/u);
+});
+
+test("the host sends nothing to a relay that doesn't prove itself first", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
+	setPrivateMode(root, 0o700);
+	const endpoint = fixtureEndpoint(root, "relay.sock");
+	const proof = relayProof(standInCapability, endpoint);
+	let says;
+	let received;
+	let peer;
+	const server = net.createServer((socket) => {
+		peer = socket;
+		socket.on("error", () => {});
+		socket.on("data", (chunk) => received.push(chunk));
+		for (const part of says) socket.write(part);
+	});
+	server.listen(endpoint);
+	await once(server, "listening");
+	setPrivateMode(endpoint, 0o600);
+	const start = (proofWaitMs) => {
+		received = [];
+		const child = createClaudeRelaySpawner(
+			{ endpoint, identity, launchCapability: standInCapability },
+			{ proofWaitMs, relayProves: true },
+		)({
+			command: process.execPath,
+			commandIdentity: nodeExecutableIdentity,
+			args: ["fake-claude"],
+			cwd: process.cwd(),
+			env: { DURE_RELAY_TEST: "1" },
+			signal: new AbortController().signal,
+		});
+		child.stdin.on("error", () => {});
+		return child;
+	};
+	try {
+		for (const stranger of [
+			[relayProof("another-capability-0123456789", endpoint)],
+			[relayProof(standInCapability, `${endpoint}2`)],
+			["0".repeat(proof.length)],
+		]) {
+			says = stranger;
+			const [error] = await once(start(60_000), "error");
+			assert.match(error.message, /relay_unproven/u);
+			assert.deepEqual(received, []);
+		}
+		// One that says nothing, or stops halfway, is given up on.
+		for (const silent of [[], [proof.slice(0, -1)]]) {
+			says = silent;
+			const [error] = await once(start(50), "error");
+			assert.match(error.message, /relay_unproven/u);
+			assert.deepEqual(received, []);
+		}
+		says = [proof.slice(0, 10), proof.slice(10)];
+		const child = start(60_000);
+		child.on("error", () => {});
+		const heard = Date.now() + 5_000;
+		while (received.length === 0 && Date.now() < heard) await delay(10);
+		const [hello] = new RelayFrameDecoder().push(Buffer.concat(received));
+		assert.equal(hello.kind, RelayFrameKind.hello);
+		assert.equal(hello.metadata.launchCapability, standInCapability);
+	} finally {
+		peer?.destroy();
+		server.close();
+		fs.rmSync(root, { recursive: true, force: true });
+	}
 });
 
 test("connection waits for a relay endpoint that binds after spawn", { timeout: 5_000 }, async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-node-"));
 	setPrivateMode(root, 0o700);
 	const endpoint = fixtureEndpoint(root, "relay.sock");
-	const server = createEchoServer();
+	const server = createEchoServer(endpoint);
 	try {
 		// The relay binds its endpoint only after its hmux session boots; the
 		// spawner must wait out that boot instead of failing on the missing
@@ -276,7 +352,7 @@ test("connection waits for a relay endpoint that binds after spawn", { timeout: 
 		const spawn = createClaudeRelaySpawner({
 			endpoint,
 			identity,
-			launchCapability: "capability-test-0123456789",
+			launchCapability: standInCapability,
 		});
 		const child = spawn({
 			command: process.execPath,
@@ -312,7 +388,7 @@ test("connection waits for relay endpoint permission publication", { skip: unixM
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-relay-mode-"));
 	setPrivateMode(root, 0o700);
 	const endpoint = fixtureEndpoint(root, "relay.sock");
-	const server = createEchoServer();
+	const server = createEchoServer(endpoint);
 	server.listen(endpoint);
 	await once(server, "listening");
 	setPrivateMode(endpoint, 0o660);
@@ -320,7 +396,7 @@ test("connection waits for relay endpoint permission publication", { skip: unixM
 		const spawn = createClaudeRelaySpawner({
 			endpoint,
 			identity,
-			launchCapability: "capability-mode-0123456789",
+			launchCapability: standInCapability,
 		});
 		const child = spawn({
 			command: process.execPath,
@@ -355,7 +431,7 @@ test("virtual SpawnedProcess handshakes and preserves one stdin/stdout byte sequ
 		const spawn = createClaudeRelaySpawner({
 			endpoint,
 			identity,
-			launchCapability: "capability-test-0123456789",
+			launchCapability: standInCapability,
 		});
 		const child = spawn({
 			command: process.execPath,
@@ -391,7 +467,7 @@ test("only signed Windows exit codes become unsigned process statuses", async ()
 	]) {
 		await withEchoRelay(async (endpoint) => {
 			const spawn = createClaudeRelaySpawner({
-				endpoint, identity, launchCapability: "exit-capability-0123456789",
+				endpoint, identity, launchCapability: standInCapability,
 			}, { exitPlatform });
 			const child = spawn({
 				command: process.execPath, commandIdentity: nodeExecutableIdentity,
@@ -414,7 +490,7 @@ test("a relay stop remains requested when Windows reports only an exit code", { 
 		const frames = [];
 		await withEchoRelay(async (endpoint) => {
 			const spawn = createClaudeRelaySpawner({
-				endpoint, identity, launchCapability: "signal-capability-0123456789",
+				endpoint, identity, launchCapability: standInCapability,
 			});
 			const child = spawn({
 				command: process.execPath, commandIdentity: nodeExecutableIdentity,
@@ -438,7 +514,7 @@ test("a host failure travels on the stop frame sent after it is recorded", { tim
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
 				identity,
-				launchCapability: "failure-capability-0123456789",
+				launchCapability: standInCapability,
 			});
 			const child = spawn({
 				command: process.execPath,
@@ -492,7 +568,7 @@ test(
 		const stdinEof = new Promise((resolve) => {
 			resolveStdinEof = resolve;
 		});
-		const server = net.createServer((socket) => {
+		const server = createRelayServer(endpoint, (socket) => {
 			peer = socket;
 			const decoder = new RelayFrameDecoder();
 			socket.on("data", (chunk) => {
@@ -524,7 +600,7 @@ test(
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
 				identity,
-				launchCapability: "credit-capability-0123456789",
+				launchCapability: standInCapability,
 			});
 			const child = spawn({
 				command: process.execPath,
@@ -645,7 +721,7 @@ test(
 			setPrivateMode(root, 0o700);
 			const endpoint = fixtureEndpoint(root, "relay.sock");
 			let peer;
-			const server = net.createServer((socket) => {
+			const server = createRelayServer(endpoint, (socket) => {
 				peer = socket;
 				const decoder = new RelayFrameDecoder();
 				let relaySequence = 1;
@@ -674,7 +750,7 @@ test(
 				const spawn = createClaudeRelaySpawner({
 					endpoint,
 					identity,
-					launchCapability: "order-capability-0123456789",
+					launchCapability: standInCapability,
 				});
 				const child = spawn({
 					command: process.execPath,
@@ -718,7 +794,7 @@ test(
 		const endpoint = fixtureEndpoint(root, "relay.sock");
 		let peer;
 		let relaySequence = 1;
-		const server = net.createServer((socket) => {
+		const server = createRelayServer(endpoint, (socket) => {
 			peer = socket;
 			const decoder = new RelayFrameDecoder();
 			socket.on("data", (chunk) => {
@@ -759,7 +835,7 @@ test(
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
 				identity,
-				launchCapability: "early-exit-capability-0123456789",
+				launchCapability: standInCapability,
 			});
 			const child = spawn({
 				command: process.execPath,
@@ -798,7 +874,7 @@ test(
 		setPrivateMode(root, 0o700);
 		const endpoint = fixtureEndpoint(root, "relay.sock");
 		let relaySequence = 1;
-		const server = net.createServer((socket) => {
+		const server = createRelayServer(endpoint, (socket) => {
 			const decoder = new RelayFrameDecoder();
 			socket.on("data", (chunk) => {
 				for (const frame of decoder.push(chunk)) {
@@ -831,7 +907,7 @@ test(
 			const spawn = createClaudeRelaySpawner({
 				endpoint,
 				identity,
-				launchCapability: "vanish-capability-0123456789",
+				launchCapability: standInCapability,
 			});
 			const child = spawn({
 				command: process.execPath,

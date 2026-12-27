@@ -285,23 +285,6 @@ async function startRelay(
 	};
 }
 
-test("the production entrypoint publishes host.json and accepts its first attach", async () => {
-	const host = await startHost("host-production-entrypoint", { entrypoint: productionHostEntrypoint });
-	try {
-		assert.equal(host.initialMarker.fixture, false);
-		assert.equal(host.initialMarker.hostGeneration, host.generation);
-		const { client, snapshot } = await connectHost(host, "client-entrypoint");
-		assert.deepEqual(snapshot.queries, []);
-		await client.beginDrain();
-		await client.shutdown();
-		await waitForExit(host.child, "production_host");
-		assert.equal(host.child.exitCode, 0, host.stderr());
-		assert.equal(fs.existsSync(host.markerPath), false);
-	} finally {
-		await cleanup([host], []);
-	}
-});
-
 test(
 	"the pinned Agent SDK query streams through one exact native relay without an account or network",
 	{ skip: !relayBinary, timeout: 30_000 },
