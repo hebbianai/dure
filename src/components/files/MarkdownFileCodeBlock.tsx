@@ -14,6 +14,7 @@ export function MarkdownFileCodeBlock({ node, ...props }: ComponentProps<typeof 
 	const source = node && Array.isArray(classes) && classes.includes("language-svg") ? codeBlockText(node) : "";
 	const diagram = useMemo(() => source ? markdownSvg(source) : undefined, [source]);
 	const [sourceMode, setSourceMode] = useState(false);
+	const [loadedWidth, setLoadedWidth] = useState(0);
 	if (!diagram) return <MarkdownCodeBlock node={node} {...props} />;
 
 	return (
@@ -30,11 +31,14 @@ export function MarkdownFileCodeBlock({ node, ...props }: ComponentProps<typeof 
 			{sourceMode ? (
 				<pre {...props} className="svg-source" />
 			) : (
-				<div className="bg-white p-3">
+				<div className="overflow-x-auto bg-white p-3">
 					<img
 						className="mx-auto h-auto max-w-full object-contain [color-scheme:light]"
 						src={diagram.src}
 						width={diagram.width}
+						// Smaller than half its own size its words are hard to read: it scrolls, as wide code does.
+						style={{ minWidth: (diagram.width ?? loadedWidth) / 2 }}
+						onLoad={(event) => setLoadedWidth(event.currentTarget.naturalWidth)}
 						alt={diagram.title || t("agents.chat.image.label")}
 					/>
 				</div>

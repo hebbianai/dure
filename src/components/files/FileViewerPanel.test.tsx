@@ -472,6 +472,16 @@ describe("SVG fences in rendered Markdown", () => {
     expect(screen.getByRole("img", { name: t("agents.chat.image.label") }).hasAttribute("width")).toBe(false);
   });
 
+  it("never shrinks a diagram below half its own width", async () => {
+    const sized = svg.replace("<svg", '<svg width="1360" height="120"');
+    await open(`${fence(diagram)}\n\n${fence(`${sized}<title>Wide</title></svg>`)}`);
+    expect(screen.getByRole("img", { name: "A & B" }).style.minWidth).toBe("120px");
+    const wide = screen.getByRole("img", { name: "Wide" });
+    Object.defineProperty(wide, "naturalWidth", { value: 1360 });
+    fireEvent.load(wide);
+    expect(wide.style.minWidth).toBe("680px");
+  });
+
   it.each([
     ["malformed XML", fence(`${svg}<g></svg>`)],
     ["an outside image", fence(`${svg}<image href="side.png"/></svg>`)],
