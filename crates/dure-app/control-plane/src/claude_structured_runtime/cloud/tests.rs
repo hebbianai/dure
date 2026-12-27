@@ -910,7 +910,10 @@ async fn interrupted_initial_launch_closes_turn_as_unconfirmed() {
 
     let page = newest_page(&service, &binding).await;
     assert_eq!(page.active_turn, None);
-    assert_eq!(turn_boundaries(&page), ["TurnStarted", "TurnFailed"]);
+    assert_eq!(
+        turn_boundaries(&page),
+        ["TurnStarted", "TurnFailed provider_error"]
+    );
     assert_eq!(unconfirmed_errors(&page, &first.turn_id), 1);
     let failure_id = page.latest_failure.as_ref().unwrap().item_id.clone();
     assert_eq!(
