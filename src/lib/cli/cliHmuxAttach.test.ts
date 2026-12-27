@@ -47,7 +47,7 @@ function harness(existing = false) {
 	);
 	const resolvePlacement = vi.fn(async () => undefined);
 	const activeSpaceId = vi.fn(() => "space-active");
-	const getDockview = vi.fn(() => api);
+	const mountSpace = vi.fn(async () => api);
 	const openAndCommit = vi.fn<CliHmuxAttachDependencies["openAndCommit"]>(() => ({
 		panel,
 		paneOwnership: existing ? "pre_existing" : "created_by_request",
@@ -63,7 +63,7 @@ function harness(existing = false) {
 		retarget,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		openAndCommit,
 		preparePaneRemoval,
 		waitForActivation,
@@ -79,7 +79,7 @@ function harness(existing = false) {
 		retarget,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		openAndCommit,
 		preparePaneRemoval,
 		waitForActivation,
@@ -127,7 +127,7 @@ describe("handleCliHmuxAttach", () => {
 		expect((result as { pane: object }).pane).not.toHaveProperty("attachment");
 		expect(run.resolvePlacement).not.toHaveBeenCalled();
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.getPanel).not.toHaveBeenCalled();
 		expect(run.openAndCommit).not.toHaveBeenCalled();
 		expect(run.waitForActivation).not.toHaveBeenCalled();
@@ -161,7 +161,7 @@ describe("handleCliHmuxAttach", () => {
 		const run = harness();
 		const dependencies = {
 			...run.dependencies,
-			getDockview: vi.fn(() => undefined),
+			mountSpace: vi.fn(async () => undefined),
 		};
 
 		await expect(
@@ -192,7 +192,7 @@ describe("handleCliHmuxAttach", () => {
 
 		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.retarget).not.toHaveBeenCalled();
-		expect(run.getDockview).toHaveBeenCalledWith("space-active");
+		expect(run.mountSpace).toHaveBeenCalledWith("space-active");
 		expect(run.openAndCommit).toHaveBeenCalledOnce();
 		expect(run.openAndCommit).toHaveBeenCalledWith(
 			"space-active",
@@ -278,7 +278,7 @@ describe("handleCliHmuxAttach", () => {
 		).resolves.toBeNull();
 		expect(run.resolvePlacement).toHaveBeenCalledOnce();
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.openAndCommit).not.toHaveBeenCalled();
 		expect(run.waitForActivation).not.toHaveBeenCalled();
 		expect(run.removePanel).not.toHaveBeenCalled();

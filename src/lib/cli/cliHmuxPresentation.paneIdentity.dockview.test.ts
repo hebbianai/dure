@@ -47,7 +47,7 @@ function setup() {
 		claim: vi.fn(async () => true),
 		resolvePlacement: vi.fn(async () => undefined),
 		activeSpaceId: () => desktopId,
-		getDockview: () => api,
+		mountSpace: async () => api,
 		openAndCommit: openAndCommitHmuxStandaloneTerminalOn,
 		preparePaneRemoval: preparePaneProjectionRemoval,
 		waitForActivation: vi.fn<CliHmuxAttachDependencies["waitForActivation"]>(

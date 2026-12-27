@@ -27,8 +27,8 @@ import {
 import type { TerminalDefaultColors } from "@/lib/terminal/state/terminalDefaultColors";
 import { terminalEnvironmentParam } from "@/lib/terminal/terminalEnvironmentParam";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
+import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { resolvePaneReference } from "@/lib/workspace/dock";
-import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openAndCommitHmuxStandaloneTerminalOn } from "@/lib/workspace/dock/standaloneShellTerminal";
 import { preparePaneProjectionRemoval } from "@/lib/workspace/pane/paneCloseCoordinator";
 import {
@@ -70,7 +70,7 @@ export interface CliHmuxCreateDependencies {
 		params: Record<string, unknown>,
 	): Promise<CliHmuxCreatePlacement | undefined>;
 	activeSpaceId(): string;
-	getDockview(desktopId: string): DockviewApi | undefined;
+	mountSpace(desktopId: string): Promise<DockviewApi | undefined>;
 	homeDir(): Promise<string>;
 	terminalDefaultColors(): TerminalDefaultColors;
 	createStandalone(
@@ -99,7 +99,7 @@ const defaultDependencies: CliHmuxCreateDependencies = {
 	resolvePlacement: (params) =>
 		resolveCliHmuxPlacement(params, resolvePaneReference),
 	activeSpaceId: () => useStore.getState().activeSpaceId,
-	getDockview,
+	mountSpace: (desktopId) => mountSpace(desktopId),
 	homeDir,
 	terminalDefaultColors: currentTerminalDefaultColors,
 	createStandalone: (request) => hmux.createStandalone(request),
@@ -234,13 +234,13 @@ export async function handleCliHmuxCreate(
 		if (route.kind === "elsewhere") return null;
 		if (!(await claim())) return null;
 		const desktopId = route.spaceId ?? dependencies.activeSpaceId();
-		const api = dependencies.getDockview(desktopId);
 		if (!dependencies.spaceExists(desktopId)) {
 			throw new PaneCommandError(
 				"pane_not_found",
 				`desktop ${desktopId} is not mounted`,
 			);
 		}
+		const api = await dependencies.mountSpace(desktopId);
 		if (!api) throw spaceNotMountedError(desktopId);
 		const cwd = params.cwd ? String(params.cwd) : undefined;
 		const placement = await dependencies.resolvePlacement(params);

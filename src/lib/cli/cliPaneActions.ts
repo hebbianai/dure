@@ -30,6 +30,10 @@ const NOT_MOUNTED_GRACE_MS = 900;
  * 45 s for an action. */
 const WAKE_TIMEOUT_MS = { "pane.state": 1_200, "pane.act": 3_000 };
 const WAKE_RECHECK_MS = 50;
+/** For a Space this window hasn't opened yet. The request isn't claimed then,
+ * and the server waits 5 s for a claim. */
+const MOUNT_TIMEOUT_MS = 2_500;
+const REGISTER_TIMEOUT_MS = 1_000;
 
 /** How long this window leaves the request to a window that can say more. Two
  * windows can hold one Space: the pane may be detached here and attached
@@ -58,6 +62,24 @@ async function wakePane(
 		if (status !== "detached" && status !== "connecting") return;
 		await dependencies.delay(WAKE_RECHECK_MS);
 	}
+}
+
+/** Opens the Space of a pane that no window has mounted, behind what is on
+ * screen, and waits for the pane to say what it can do. */
+async function mountPane(
+	paneId: string,
+	dependencies: CliPaneActionDependencies,
+): Promise<PaneActionSnapshot | undefined> {
+	const { mountPaneSpace } = await import(
+		"@/lib/workspace/desktop/mountSpace"
+	);
+	if (!(await mountPaneSpace(paneId, MOUNT_TIMEOUT_MS))) return undefined;
+	for (let waitedMs = 0; waitedMs < REGISTER_TIMEOUT_MS; waitedMs += WAKE_RECHECK_MS) {
+		const snapshot = paneActionSnapshot(paneId);
+		if (snapshot) return snapshot;
+		await dependencies.delay(WAKE_RECHECK_MS);
+	}
+	return paneActionSnapshot(paneId);
 }
 
 function notMountedPayload(paneId: string, mutation = false) {
@@ -113,6 +135,7 @@ export async function dispatchCliPaneActionRequest(
 		await dependencies.delay(graceMs - waitedMs);
 		waitedMs = graceMs;
 	}
+	snapshot ??= await mountPane(paneId, dependencies);
 	if (!snapshot) {
 		if (!(await dependencies.claim(reqId))) return true;
 		await dependencies.complete(

@@ -15,12 +15,9 @@ import {
 	isDureDomainIdV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { isRecord } from "@/lib/payloadGuards";
-import { requestDesktopPrewarm } from "@/lib/workspace/desktop/desktopPrewarm";
+import { mountSpace } from "@/lib/workspace/desktop/mountSpace";
 import { dockPanelParameters } from "@/lib/workspace/dock/dockPanelParameters";
-import {
-	getDockview,
-	waitForDesktopDockview,
-} from "@/lib/workspace/dock/dockRegistry";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openOrFocusPanel } from "@/lib/workspace/dock/openOrFocusPanel";
 import { createPaneId } from "@/lib/workspace/pane/paneIdentity";
 import { spaceWindowLabel } from "@/lib/workspace/window/windowLabel";
@@ -104,8 +101,7 @@ interface Dependencies {
 	resolveRoute: typeof resolveSelectedDureBackendRouteAuthority;
 	client: typeof createDureBrowserClient;
 	dockview(spaceId: string): DockviewApi | undefined;
-	prepareSpace(spaceId: string): void;
-	waitForSpace(spaceId: string): Promise<DockviewApi | undefined>;
+	mountSpace(spaceId: string): Promise<DockviewApi | undefined>;
 	open: typeof openOrFocusPanel;
 }
 
@@ -126,8 +122,7 @@ const dependencies: Dependencies = {
 	resolveRoute: resolveSelectedDureBackendRouteAuthority,
 	client: createDureBrowserClient,
 	dockview: getDockview,
-	prepareSpace: requestDesktopPrewarm,
-	waitForSpace: waitForDesktopDockview,
+	mountSpace: (spaceId) => mountSpace(spaceId),
 	open: openOrFocusPanel,
 };
 
@@ -169,11 +164,7 @@ export async function presentBrowserPage(
 			"The requested Browser page is no longer available.",
 		);
 	runtime.assertSpace(request);
-	let api = runtime.dockview(request.spaceId);
-	if (!api) {
-		runtime.prepareSpace(request.spaceId);
-		api = await runtime.waitForSpace(request.spaceId);
-	}
+	const api = await runtime.mountSpace(request.spaceId);
 	runtime.assertSpace(request);
 	if (!api || runtime.dockview(request.spaceId) !== api)
 		fail(

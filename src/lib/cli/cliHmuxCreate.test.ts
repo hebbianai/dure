@@ -54,8 +54,8 @@ function harness() {
 	);
 	const activeSpaceId = vi.fn(() => "space-active");
 	const spaceExists = vi.fn(() => true);
-	const getDockview = vi.fn<CliHmuxCreateDependencies["getDockview"]>(
-		() => api,
+	const mountSpace = vi.fn<CliHmuxCreateDependencies["mountSpace"]>(
+		async () => api,
 	);
 	const homeDir = vi.fn(async () => "/home/test");
 	const readTerminalDefaultColors = vi.fn(() => terminalDefaultColors);
@@ -89,7 +89,7 @@ function harness() {
 		spaceExists,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		homeDir,
 		terminalDefaultColors: readTerminalDefaultColors,
 		createStandalone,
@@ -111,7 +111,7 @@ function harness() {
 		spaceExists,
 		resolvePlacement,
 		activeSpaceId,
-		getDockview,
+		mountSpace,
 		homeDir,
 		readTerminalDefaultColors,
 		createStandalone,
@@ -219,7 +219,7 @@ describe("handleCliHmuxCreate", () => {
 
 	it("leaves a routed request unclaimed for the mounted target window", async () => {
 		const run = harness();
-		run.getDockview.mockReturnValue(undefined);
+		run.mountSpace.mockResolvedValue(undefined);
 		const routeToSpaceOwner = vi.fn(async () => ({
 			kind: "elsewhere" as const,
 		}));
@@ -241,7 +241,7 @@ describe("handleCliHmuxCreate", () => {
 			params: { spaceId: "space-in-other-window" },
 		});
 		expect(run.claim).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.createStandalone).not.toHaveBeenCalled();
 	});
 
@@ -263,7 +263,7 @@ describe("handleCliHmuxCreate", () => {
 				},
 			),
 		);
-		source.getDockview.mockReturnValue(undefined);
+		source.mountSpace.mockResolvedValue(undefined);
 		const target = harness();
 		const params = { spaceId: "space-in-other-window" };
 
@@ -320,7 +320,7 @@ describe("handleCliHmuxCreate", () => {
 		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.claim).toHaveBeenCalledWith("request-lost");
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.resolvePlacement).not.toHaveBeenCalled();
 		expect(run.homeDir).not.toHaveBeenCalled();
 		expect(run.createStandalone).not.toHaveBeenCalled();
@@ -348,7 +348,7 @@ describe("handleCliHmuxCreate", () => {
 		});
 		expect(run.claim).toHaveBeenCalledOnce();
 		expect(run.activeSpaceId).not.toHaveBeenCalled();
-		expect(run.getDockview).not.toHaveBeenCalled();
+		expect(run.mountSpace).not.toHaveBeenCalled();
 		expect(run.resolvePlacement).not.toHaveBeenCalled();
 		expect(run.createStandalone).not.toHaveBeenCalled();
 		expect(run.removePane).not.toHaveBeenCalled();
@@ -369,7 +369,7 @@ describe("handleCliHmuxCreate", () => {
 		);
 
 		expect(run.claim).toHaveBeenCalledOnce();
-		expect(run.getDockview).toHaveBeenCalledWith("space-requested");
+		expect(run.mountSpace).toHaveBeenCalledWith("space-requested");
 		expect(run.homeDir).not.toHaveBeenCalled();
 		expect(run.createStandalone).toHaveBeenCalledOnce();
 		expect(run.createStandalone).toHaveBeenCalledWith({
@@ -492,7 +492,7 @@ describe("handleCliHmuxCreate", () => {
 
 	it("fails before placement or session creation when the requested Space is not mounted", async () => {
 		const run = harness();
-		run.getDockview.mockReturnValue(undefined);
+		run.mountSpace.mockResolvedValue(undefined);
 
 		await expect(
 			handleCliHmuxCreate(
