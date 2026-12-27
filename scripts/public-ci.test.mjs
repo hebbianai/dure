@@ -1298,13 +1298,14 @@ describe("public CI workflow wiring", () => {
     const plane = `${cargoTest} -p dure-control-plane`;
     expect(packageScripts["app:verify:library"]).toBe(`${plane} --lib`);
     expect(packageScripts["app:verify:programs"]).toBe(`${plane} --profile dev --bins --test '*' && ${plane} --profile dev --doc`);
-    // A program without Cargo's test harness lists no test, so no slice would run it.
+    // A program without Cargo's test harness lists no test, so no slice would run it,
+    // and Cargo builds no new file of a package that names its tests itself.
     const manifests = execFileSync("git", ["-C", repositoryRoot, "ls-files", "crates/dure-app/Cargo.toml", "crates/dure-app/**/Cargo.toml"], {
       env: withoutLocalGitOverrides(),
       encoding: "utf8",
     }).trim().split("\n");
     expect(manifests.length).toBeGreaterThan(10);
-    for (const path of manifests) expect(readFileSync(resolve(repositoryRoot, path), "utf8"), path).not.toMatch(/^\s*harness\s*=\s*false/m);
+    for (const path of manifests) expect(readFileSync(resolve(repositoryRoot, path), "utf8"), path).not.toMatch(/^\s*(?:harness|autotests)\s*=\s*false/m);
     const cache = build.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     // The sets share the control plane's copy.
     expect(cache.with).toEqual({
