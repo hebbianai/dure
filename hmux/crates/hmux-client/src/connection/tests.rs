@@ -2539,6 +2539,20 @@ impl<F: Fn() -> Instant> crate::FrameHold for HeldUntil<F> {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn delivery_without_frames_returns_the_records_between_them() {
+    let (mut surface, mut host) = agent_prompt_surface();
+    write_viewport_revision(&mut host, 2);
+    write_bell(&mut host, 3, 2);
+    write_viewport_revision(&mut host, 4);
+    host.close_write().unwrap();
+
+    assert_delivered_event(surface.read_delivery_record_without_frames().unwrap());
+    assert!(surface.read_delivery_record_without_frames().is_err());
+    assert_eq!(surface.buffered_delivery_usage_for_test(), (0, 0));
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn held_delivery_releases_only_the_newest_frame_once_it_is_due() {
     let (mut surface, mut host) = agent_prompt_surface();
     write_viewport_revision(&mut host, 2);

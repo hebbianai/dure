@@ -30,6 +30,7 @@ import {
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
 import { waitForExactHmuxPaneAttachment } from "@/lib/hmux/hmuxPaneAttachment";
+import { wakeRestingSpace } from "@/lib/workspace/desktop/spacesRest";
 import {
 	inspectHmuxSessionsExact,
 	sessionFromExactHmuxInspection,
@@ -267,15 +268,18 @@ export const cliManagedRunPresentationDependencies: CliManagedRunPresentationDep
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	openAgent: openRunAgentPanel,
-	waitForAttachment: (identity) =>
-		waitForExactHmuxPaneAttachment(
+	waitForAttachment: (identity) => {
+		// An agent's pane attaches nothing while its Space rests.
+		wakeRestingSpace(identity.desktopId);
+		return waitForExactHmuxPaneAttachment(
 			{
 				...identity,
 				windowLabel: getCurrentWebviewWindow().label,
 			},
 			({ ownerId, sessionId, workspaceId }) =>
 				hmux.paneAttachmentStatus(ownerId, sessionId, workspaceId),
-		),
+		);
+	},
 };
 
 function errorPayload(error: unknown) {

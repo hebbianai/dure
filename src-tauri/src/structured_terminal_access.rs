@@ -158,6 +158,10 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
     /// Follows the agent's state without seeing its screen: a read-only
     /// attachment that delivers control records only.
     Semantic,
+    /// Follows a terminal whose view is released: a read-only attachment that
+    /// delivers its first frame, which says where its events begin, and after
+    /// it every record but the frames.
+    Alerts,
     /// Keeps the picture of a pane nobody can see: a read-only attachment
     /// that delivers the newest frame once per interval.
     Hidden,
@@ -168,7 +172,9 @@ pub(crate) enum RequestedTerminalSurfaceAccess {
 impl RequestedTerminalSurfaceAccess {
     pub(crate) fn surface_access(self) -> TerminalSurfaceAccess {
         match self {
-            Self::Semantic | Self::Hidden | Self::ReadOnly => TerminalSurfaceAccess::ReadOnly,
+            Self::Semantic | Self::Alerts | Self::Hidden | Self::ReadOnly => {
+                TerminalSurfaceAccess::ReadOnly
+            }
             Self::Writer => TerminalSurfaceAccess::Writer,
         }
     }
@@ -177,6 +183,7 @@ impl RequestedTerminalSurfaceAccess {
     pub(crate) fn delivery(self, webview: &str) -> StructuredTerminalDelivery {
         match self {
             Self::Semantic => StructuredTerminalDelivery::Control,
+            Self::Alerts => StructuredTerminalDelivery::Alerts,
             Self::Hidden | Self::ReadOnly | Self::Writer => StructuredTerminalDelivery::Viewport(
                 FramePace::new(self == Self::Hidden, BackgroundTurns::of(webview)),
             ),
@@ -192,6 +199,8 @@ pub(crate) enum StructuredTerminalDelivery {
     /// Terminal and control records, for a pane that presents the viewport.
     /// Only its frames are paced: no other record ever waits.
     Viewport(Arc<FramePace>),
+    /// The attach-time records, then every record but the frames.
+    Alerts,
     /// Control records only. Terminal records are still applied by the
     /// client, which keeps semantic state ordered, but never cross IPC.
     Control,
@@ -204,7 +213,7 @@ impl StructuredTerminalDelivery {
         surface: &'a TerminalSurfaceAttachment,
     ) -> &'a [Vec<u8>] {
         match self {
-            Self::Viewport(_) => surface.initial_delivery_records(),
+            Self::Viewport(_) | Self::Alerts => surface.initial_delivery_records(),
             Self::Control => &[],
         }
     }
@@ -230,6 +239,7 @@ impl StructuredTerminalDelivery {
     ) -> Result<ConnectionRecord, ClientError> {
         match self {
             Self::Viewport(pace) => surface.read_held_delivery_record(&**pace),
+            Self::Alerts => surface.read_delivery_record_without_frames(),
             Self::Control => surface.read_control_record().map(ConnectionRecord::Control),
         }
     }
@@ -254,6 +264,7 @@ mod tests {
         let parse = |value: &str| serde_json::from_str::<RequestedTerminalSurfaceAccess>(value);
         let cases = [
             ("\"semantic\"", TerminalSurfaceAccess::ReadOnly, None),
+            ("\"alerts\"", TerminalSurfaceAccess::ReadOnly, None),
             ("\"hidden\"", TerminalSurfaceAccess::ReadOnly, Some(true)),
             (
                 "\"read_only\"",
@@ -267,7 +278,7 @@ mod tests {
             assert_eq!(requested.surface_access(), access, "{wire}");
             let delivered = match requested.delivery("webview") {
                 StructuredTerminalDelivery::Viewport(pace) => Some(pace.hidden),
-                StructuredTerminalDelivery::Control => None,
+                StructuredTerminalDelivery::Alerts | StructuredTerminalDelivery::Control => None,
             };
             assert_eq!(delivered, hidden, "{wire}");
         }
