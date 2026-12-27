@@ -8,7 +8,10 @@ import type { ReactNode } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
-import { ChatTurnFailureSurfaceProvider } from "@/components/agents/chat/ChatTurnFailureActions";
+import {
+	type ChatTurnFailureRecovery,
+	ChatTurnFailureSurfaceProvider,
+} from "@/components/agents/chat/ChatTurnFailureActions";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import {
 	NativeAgentRequestCards,
@@ -20,10 +23,13 @@ import {
 } from "@/components/agents/useAgentDisplayState";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { FailedTurnBar } from "@/components/team/TeamAgentNow";
+import { useAppAgentNow } from "@/components/team/useAgentNow";
+import { signsInOnItsHost } from "@/components/work/WorkAccount";
+import { useWorkLaunchSelection } from "@/components/work/useWorkLaunchSelection";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkFailedTurnSwitch } from "@/components/work/useWorkFailedTurnSwitch";
 import { useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
@@ -31,9 +37,10 @@ import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agen
 import { canResendFailedTurn } from "@/lib/agents/chat/failedTurnResend";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
-import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { limitedToModel, presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
+import { type LatestTurnFailure, latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
+import { presentTurnFailure, stoppedByLimit } from "@/lib/agents/chat/turnFailureReason";
 import { presentedModel } from "@/lib/agents/agentLaunchSelectionSurface";
+import { terminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
@@ -83,7 +90,7 @@ function TerminalAgentAsks({
 	line: ReactNode;
 	onOpenTerminal?: (() => void) | null;
 }) {
-	const { runtime } = useNativeAgentResponseState(agent);
+	const { runtime, state } = useNativeAgentResponseState(agent);
 	// This conversation's one answer, kept for the agent's terminal
 	// generation as its Chat keeps its own.
 	const [requestAnswer, setRequestAnswer] =
@@ -116,7 +123,14 @@ function TerminalAgentAsks({
 		runtime?.lifecycle === "running" &&
 		runtime.attention !== "none" &&
 		requestAnswer.attentionId === runtime.attentionId;
-	return answered ? null : line;
+	if (answered) return null;
+	const failure = state === "error" ? terminalTurnFailure(runtime) : undefined;
+	// Its host's own terminal changes the account of an agent without a backend.
+	return failure && !signsInOnItsHost(agent) ? (
+		<TerminalAgentFailedTurn agent={agent} failure={failure} />
+	) : (
+		line
+	);
 }
 
 /** The waits a Chat Agent's session holds a request for. */
@@ -176,19 +190,75 @@ function ChatAgentFailedTurn({
 			</AsksPlace>
 		);
 	if (!failure) return line;
-	const said = presentTurnFailure(failure.reason, failure.cause);
-	const presentation = recovery.limitedModel ? limitedToModel(said, recovery.limitedModel) : said;
 	const closed = disabled || launchSelection?.presentation.switching === true;
 	const resends = canResendFailedTurn(session, closed || session.liveText.read().length > 0);
+	return (
+		<FailedTurnCard
+			failure={failure}
+			recovery={recovery}
+			move={move}
+			choosesModel={launchSelection !== undefined}
+			// Why a send did not go is said under the failure.
+			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+		>
+			{session.actionError && (
+				<ActionErrorText
+					className="mt-0.5 basis-full"
+					presentation={presentActionError(session.actionError)}
+				/>
+			)}
+		</FailedTurnCard>
+	);
+}
+
+/** Why a terminal agent's last turn failed, as its Host says, with the ways
+ * on a Chat's card has (#4493). */
+function TerminalAgentFailedTurn({ agent, failure }: { agent: Agent; failure: LatestTurnFailure }) {
+	const { launch } = useWorkLaunchSelection(agent);
+	const now = useAppAgentNow(agent.id, undefined);
+	const move = useWorkFailedTurnSwitch(agent, failure, undefined, launch?.loaded ? launch.model : null);
+	const recovery = { ...useWorkTurnRecovery(agent, failure.createdAtMs), ...move.recovery };
+	return (
+		<FailedTurnCard
+			failure={failure}
+			reported={now?.kind === "waits" ? now.reported : undefined}
+			recovery={recovery}
+			move={move}
+			choosesModel={launch !== undefined}
+		/>
+	);
+}
+
+/** The card of a failed turn: why, what its last way on came to, and the ways
+ * on. */
+function FailedTurnCard({
+	failure,
+	reported,
+	recovery,
+	move,
+	choosesModel,
+	resend,
+	children,
+}: {
+	failure: LatestTurnFailure;
+	/** What the agent's program says of itself. */
+	reported?: string;
+	recovery: ChatTurnFailureRecovery;
+	move: ReturnType<typeof useWorkFailedTurnSwitch>;
+	choosesModel: boolean;
+	resend?: () => void;
+	children?: ReactNode;
+}) {
+	const said = presentTurnFailure(failure.reason, failure.cause);
+	const presentation = recovery.limit ? stoppedByLimit(said, recovery.limit, currentLang()) : said;
 	return (
 		<ChatTurnFailureSurfaceProvider
 			recovery={recovery}
 			// About holds the agent's model, as it does its account.
-			openModelPicker={launchSelection && recovery.chooseAccount}
-			// Why a send did not go is said under the failure.
-			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
+			openModelPicker={choosesModel ? recovery.chooseAccount : undefined}
+			resend={resend}
 		>
-			<FailedTurnBar failure={presentation}>
+			<FailedTurnBar failure={presentation} reported={reported}>
 				{recovery.answered && (
 					<span className="mt-0.5 basis-full text-muted-foreground">{t("agents.row.switchingAccount")}</span>
 				)}
@@ -196,12 +266,7 @@ function ChatAgentFailedTurn({
 					<span className="mt-0.5 basis-full text-muted-foreground">{move.note}</span>
 				)}
 				{move.confirmation && <div className="mt-1 basis-full">{move.confirmation}</div>}
-				{session.actionError && (
-					<ActionErrorText
-						className="mt-0.5 basis-full"
-						presentation={presentActionError(session.actionError)}
-					/>
-				)}
+				{children}
 			</FailedTurnBar>
 			{move.dialog}
 		</ChatTurnFailureSurfaceProvider>

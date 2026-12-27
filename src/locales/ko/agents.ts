@@ -261,6 +261,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.lifecycle.turn_failed": "응답 실패",
 	"agents.chat.turnFailure.usageLimit": "응답 실패: 이 계정의 사용량 한도에 도달했습니다.",
 	"agents.chat.turnFailure.modelLimit": "응답 실패: 이 계정의 {model} 사용량 한도에 도달했습니다. 다른 모델은 아직 쓸 수 있습니다.",
+	"agents.chat.turnFailure.resets": "{time}에 재설정",
 	"agents.chat.turnFailure.rateLimit": "응답 실패: 프로바이더가 이 계정의 요청을 제한하고 있습니다.",
 	"agents.chat.turnFailure.authenticationFailed": "응답 실패: 이 계정의 로그인이 더 이상 유효하지 않습니다.",
 	"agents.chat.turnFailure.contextWindowExceeded": "응답 실패: 대화가 모델의 컨텍스트 창을 초과했습니다.",

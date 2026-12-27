@@ -10,13 +10,15 @@ import { presentActionError } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { chatSignInLabel } from "@/lib/agents/chat/chatSignIn";
 import { presentTurnFailure, type TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import type { TerminalTurnFailure } from "@/lib/agents/terminalTurnFailure";
 import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
-import { t } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { dayAndClockIn } from "@/lib/ui/clockMoment";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { agentLaunchSelectionFixture } from "@/test/agentLaunchSelectionFixture";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
@@ -470,4 +472,84 @@ it("knows the model of an agent on the provider's default from what its session 
 	}, agent, true);
 	expect(await screen.findByText(opusLimit)).toBeTruthy();
 	expect(screen.queryByRole("button", { name: toSpare })).toBeNull();
+});
+
+const terminal = managedAgentFixture({
+	id: "chatty",
+	provider: "claude",
+	projectId: "p-api",
+	sessionId: "s-chatty",
+	credentialId: "acc-team",
+	runtimeBinding: managedBindingFixture({ sessionId: "s-chatty" }),
+});
+
+/** The conversation of an agent in its terminal whose Host says why its last
+ * turn failed. */
+function failedInTerminal(turnFailure: TerminalTurnFailure | undefined, workBeside: boolean, failedAtMs: number, shown = terminal) {
+	useStore.setState({
+		agents: [shown],
+		sessionAgentRuntimeState: {
+			"s-chatty": {
+				terminalEpoch: "epoch-1",
+				revision: "1",
+				observedThroughOutputSeq: "1",
+				lifecycle: "running",
+				activity: "waiting",
+				attention: "error",
+				attentionId: `failed-${failedAtMs}`,
+				attentionSinceUnixMs: failedAtMs,
+				source: "provider_event",
+				...(turnFailure && { turnFailure }),
+			},
+		},
+	});
+	useAgentAttention.setState({ displayStates: { chatty: "error" } });
+	return render(
+		<WorkConversationArea rowKey="row" sideOpen={workBeside} openWork={workBeside ? undefined : openWork}>
+			<WorkAgentAsks agent={shown} line={<p>the line</p>} />
+		</WorkConversationArea>,
+	);
+}
+
+it.each([
+	{ beside: false, failedAtMs: 13_001 },
+	{ beside: true, failedAtMs: 13_002 },
+])("switches an agent in its terminal in one press too, with the work beside: $beside", async ({ beside, failedAtMs }) => {
+	calls.move.mockReturnValue(new Promise(() => {}));
+	anotherAccount();
+	failedInTerminal("rate_limit", beside, failedAtMs);
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.rateLimit"));
+	await screen.findByRole("button", { name: toSpare });
+	await press(toSpare);
+	expect(calls.move).toHaveBeenCalledExactlyOnceWith("acc-spare");
+	expect(screen.getByText(t("agents.row.switchingAccount"))).toBeTruthy();
+});
+
+it("keeps the line of an agent in its terminal whose Host gives no reason, or whose account Work can't change", () => {
+	failedInTerminal(undefined, true, 13_003);
+	expect(screen.getByText("the line")).toBeTruthy();
+	cleanup();
+	const binding = managedBindingFixture({ sessionId: "s-chatty" });
+	failedInTerminal("rate_limit", true, 13_004, { ...terminal, runtimeBinding: { ...binding, source: "ssh", hostId: "h-1" } as never });
+	expect(screen.getByText("the line")).toBeTruthy();
+});
+
+it("says when the full account resets", async () => {
+	const resetsAtMs = Date.now() + 60_000;
+	anotherAccount();
+	const full = read("acc-team", 100);
+	usage = [{ ...full, usage: { ...full.usage, weekly: { usedPercent: 100, resetsAtMs, capturedAtMs: Date.now() } } }, read("acc-spare", 20)];
+	failedInTerminal("rate_limit", true, 13_005);
+	const resets = await screen.findByText(t("agents.chat.turnFailure.resets", { time: dayAndClockIn(currentLang(), resetsAtMs, Date.now()) }));
+	expect(resets).toBeTruthy();
+	expect(screen.getByRole("status").textContent).toContain(t("agents.chat.turnFailure.usageLimit"));
+});
+
+it("takes the colour of what waits for the person at a limit, and red for a real failure", () => {
+	const tone = () => document.querySelector("[data-tone]")?.getAttribute("data-tone");
+	failed("usage_limit");
+	expect(tone()).toBe("attention");
+	cleanup();
+	failed("provider_error");
+	expect(tone()).toBe("danger");
 });

@@ -17,7 +17,7 @@ export interface AccountUsageObservation {
 	readonly observedAtSec: number | null;
 	/** A window that stops the agent until it resets, however old the reading:
 	 * one over every model, or `model`'s own while others still have room. */
-	readonly full?: { readonly model?: string };
+	readonly full?: { readonly model?: string; readonly resetsAtMs: number };
 	/** The models the account reports a window of their own for. */
 	readonly modelWindows?: readonly string[];
 }

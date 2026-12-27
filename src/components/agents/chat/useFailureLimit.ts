@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { modelLimitOf } from "@/lib/agents/chat/modelLimit";
-import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
+import { failureLimitOf } from "@/lib/agents/chat/failureLimit";
+import { type FailureLimit, stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
 
-/** The one model whose own limit `failure` reached, for every surface that
- * says why the turn stopped (#4493). Once known it stays that failure's: the
- * agent may already run on another account or model. */
-export function useFailureModelLimit({
+/** The limit `failure` reached, for every surface that says why the turn
+ * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
+export function useFailureLimit({
 	provider,
 	currentCredentialId,
 	model,
@@ -23,8 +22,12 @@ export function useFailureModelLimit({
 	readonly model: string | null | undefined;
 	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
-}): string | undefined {
-	const [known, setKnown] = useState<{ itemId: string; model: string }>();
+}): FailureLimit | undefined {
+	const [known, setKnown] = useState<{
+		itemId: string;
+		credentialId: string | undefined;
+		limit: FailureLimit;
+	}>();
 	const stopped = failure && stoppedAtLimit(failure.reason) ? failure : undefined;
 	const itemId = stopped?.itemId;
 	const words = stopped?.cause?.words;
@@ -43,15 +46,23 @@ export function useFailureModelLimit({
 				const [observed] = account
 					? accountUsageObservations(provider, report, [account], Date.now() / 1000, model)
 					: [];
-				const limited = modelLimitOf({ words, model, observed });
-				if (limited === undefined) return;
+				const limit = failureLimitOf({ words, model, observed });
+				if (limit === undefined) return;
 				setKnown((before) =>
-					before?.itemId === itemId ? before : { itemId, model: limited },
+					before?.itemId === itemId &&
+					// The same limit, read since: now with when it resets.
+					!(
+						before.limit.resetsAtMs === undefined &&
+						before.limit.model === limit.model &&
+						before.credentialId === currentCredentialId
+					)
+						? before
+						: { itemId, credentialId: currentCredentialId, limit },
 				);
 			});
 		return () => {
 			shown = false;
 		};
 	}, [itemId, words, provider, currentCredentialId, model, reading]);
-	return known && known.itemId === itemId ? known.model : undefined;
+	return known && known.itemId === itemId ? known.limit : undefined;
 }

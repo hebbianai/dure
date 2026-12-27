@@ -66,6 +66,8 @@ export interface WaitActions {
 	readonly answerChat?: (card: NeedsYouCard, requestId: string, answer: AgentChatAnswer) => void;
 	/** Send the message of a chat-owned agent's failed turn once more (#4290). */
 	readonly retryTurn?: (card: NeedsYouCard) => void;
+	/** Opens the account switch of the agent, where a computer offers one. */
+	readonly switchAccount?: (card: NeedsYouCard) => (() => void) | undefined;
 	/** Accept or decline a server key. Without it the card only shows it. */
 	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
 	/** Trust a folder or end the start that waits for it. As for a key. */
@@ -210,8 +212,9 @@ function failureSentences({ failure, view }: NeedsYouCard): readonly string[] {
 
 /**
  * The failed turn of an agent, above the box of its conversation: why, and
- * the one way on. Its message is sent again where its chat offers that;
- * anything else is done where the agent opens.
+ * the way on. Its message is sent again where its chat offers that, and one a
+ * limit stopped goes on with another account (#4493), in the colour of what
+ * waits for the person; anything else is done where the agent opens.
  */
 export function renderFailureRow(
 	card: NeedsYouCard,
@@ -220,7 +223,8 @@ export function renderFailureRow(
 ): HTMLElement {
 	const key = needsYouKey(card);
 	const answer = chatAnswers[key];
-	const item = element("li", "needs-you__card talk-ask talk-ask--failed");
+	const atLimit = card.failure?.atLimit === true;
+	const item = element("li", `needs-you__card talk-ask talk-ask--${atLimit ? "limit" : "failed"}`);
 	item.dataset.request = key;
 	const openCard = () => actions.open(card.view.row.source);
 	wireCardOpen(item, openCard);
@@ -234,12 +238,19 @@ export function renderFailureRow(
 		problem.setAttribute("role", "alert");
 		item.append(problem);
 	}
+	const switchAccount = atLimit ? actions.switchAccount?.(card) : undefined;
+	if (switchAccount) {
+		const change = element("button", "needs-you__action needs-you__action--primary talk-ask__way", t("account.action"));
+		change.type = "button";
+		change.addEventListener("click", switchAccount);
+		item.append(change);
+	}
 	const { retryTurn } = actions;
 	const again = retryTurn && card.failure?.recoveries.some(({ kind }) => kind === "retry") &&
 		(answer?.state === "sending" || canRetry(answer));
 	const button = element(
 		"button",
-		"needs-you__action needs-you__action--primary talk-ask__way",
+		`needs-you__action ${switchAccount ? "" : "needs-you__action--primary "}talk-ask__way`,
 		again ? t("chat.retry") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	button.type = "button";

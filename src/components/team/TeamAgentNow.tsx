@@ -5,7 +5,7 @@
 // that this window can't reach it.
 import { ChevronRight } from "lucide-react";
 import { createContext, type ReactNode, useContext } from "react";
-import { ChatTurnFailureActions } from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatTurnFailureActions, TurnFailureDetailLine } from "@/components/agents/chat/ChatTurnFailureActions";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { WaitBar } from "@/components/team/WaitBar";
@@ -27,7 +27,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { TurnFailurePresentation } from "@/lib/agents/chat/turnFailureReason";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
-import { resolveText, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
@@ -83,17 +83,16 @@ export function FailedTurnBar({
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
 	return (
-		<WaitBar slot="team-agent-now" tone="danger" stacked>
+		<WaitBar slot="team-agent-now" tone={failure?.atLimit ? "attention" : "danger"} stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
-				<span role="status" className="min-w-0 font-semibold text-status-error">
+				<span
+					role="status"
+					className={cn("min-w-0 font-semibold", failure?.atLimit ? "text-status-warn" : "text-status-error")}
+				>
 					{t(failure?.copy ?? "agents.chat.lifecycle.turn_failed", failure?.vars)}
 				</span>
 				<Quote message={reported} emphasis />
-				{failure?.detail && (
-					<span data-selectable className="mt-0.5 basis-full break-words text-muted-foreground">
-						{resolveText(failure.detail)}
-					</span>
-				)}
+				{failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground" />}
 				{children}
 				<ChatTurnFailureActions failure={failure}>
 					{openWork && (

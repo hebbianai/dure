@@ -32,7 +32,7 @@ import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkChatComposerInputs } from "@/components/work/useWorkChatComposerInputs";
 import { useWorkAgentSignIn } from "@/components/work/useWorkAgentSignIn";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { useWorkLimitedModel, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
+import { useWorkFailureLimit, useWorkTurnRecovery } from "@/components/work/useWorkTurnRecovery";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { WorkFirstDraftOnWake, WorkWriteFirst } from "@/components/work/WorkWriteFirst";
@@ -183,10 +183,10 @@ function WorkChatConversation({
 	const latestFailure = session.page?.latestFailure;
 	const rows = session.page?.rows;
 	const failure = useMemo(() => latestTurnFailure(latestFailure, rows), [latestFailure, rows]);
-	const limitedModel = useWorkLimitedModel(agent, failure, presentedModel(launchSelection?.presentation));
+	const limit = useWorkFailureLimit(agent, failure, presentedModel(launchSelection?.presentation));
 	const recovery = {
 		...useWorkTurnRecovery(agent, failure?.createdAtMs),
-		...(limitedModel && { limitedModel }),
+		...(limit && { limit }),
 	};
 	const repair = useAgentRuntimeRepair(agent.id, {
 		canSignIn: signIn !== undefined,

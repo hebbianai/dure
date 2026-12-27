@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import {
 	ChatTurnFailureActions,
 	recoveryMoveText,
+	TurnFailureDetailLine,
 	useChatRecoveryMove,
 	useLatestTurnFailure,
 } from "@/components/agents/chat/ChatTurnFailureActions";
@@ -498,7 +499,13 @@ function TurnFooter({
 			)}
 			{outcome && (
 				<span
-					className={turn.state === "failed" ? "text-destructive" : undefined}
+					className={
+						failure?.atLimit
+							? "text-status-warn"
+							: turn.state === "failed"
+								? "text-destructive"
+								: undefined
+					}
 				>
 					{failure
 						? t(failure.copy, failure.vars)
@@ -514,14 +521,7 @@ function TurnFooter({
 					<Copy aria-hidden="true" />
 				</IconButton>
 			)}
-			{failure?.detail && (
-				<span
-					data-selectable
-					className="mt-0.5 basis-full break-words text-muted-foreground/80"
-				>
-					{resolveText(failure.detail)}
-				</span>
-			)}
+			{failure && <TurnFailureDetailLine failure={failure} className="text-muted-foreground/80" />}
 			{move && (
 				<span data-recovery-move className="mt-0.5 basis-full">
 					{recoveryMoveText(move)}
