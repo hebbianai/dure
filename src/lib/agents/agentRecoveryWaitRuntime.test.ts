@@ -317,7 +317,10 @@ describe("recovery waits", () => {
 	it("says which wait follows a passing fault, and which error is over (#4529)", () => {
 		const fault = { agentId: "a", attemptId: "attempt-1", cause: "overloaded" as const };
 		const over = { agentId: "b", terminalEpoch: "terminal-b", attentionId: "cut-1", outcome: "lasts" as const };
-		const state = { agents: [terminal("a"), terminal("b"), terminal("c", "team")], projects: [project] };
+		const state = {
+			agents: [terminal("a"), terminal("b"), chat("d", "local"), terminal("c", "team")],
+			projects: [project],
+		};
 		const facts = mergeRecoveryWaits(
 			state,
 			new Map([
@@ -331,7 +334,7 @@ describe("recovery waits", () => {
 							faultsOver: [over],
 							faultProviders: ["claude"],
 						},
-						["a", "b"],
+						["a", "b", "d"],
 					),
 				],
 				// This backend goes on after no fault.
@@ -339,6 +342,8 @@ describe("recovery waits", () => {
 			]),
 		);
 		expect(facts).toMatchObject({ waits: { a: 9 }, faults: { a: fault } });
+		// Chat Agents settle passing faults in their own backend activity stream,
+		// so terminal `faultProviders` never holds a Chat Agent's `provider_error`.
 		expect(facts.faultsOver).toEqual({ a: null, b: over });
 	});
 

@@ -216,7 +216,14 @@ export function mergeRecoveryWaits(
 		const keeps = report.lists.kept ?? report.lists.pinned;
 		// Nothing to keep an Agent from where recovery never moves it.
 		const agent = state.agents.find(({ id }) => id === agentId);
-		if (agent && report.lists.faultProviders?.includes(agent.provider))
+		// Passing-fault classification (`faultProviders` / `faultsOver`) covers
+		// terminal Agents whose Host reports `provider_error`; Chat Agents' own
+		// backend activity stream settles their passing faults directly.
+		if (
+			agent &&
+			agent.interactionProfile?.kind !== "structured_protocol" &&
+			report.lists.faultProviders?.includes(agent.provider)
+		)
 			faultsOver[agentId] = report.lists.faultsOver?.find((entry) => entry.agentId === agentId) ?? null;
 		if (keeps && agent && recoveryMovesAccounts(agent.provider))
 			kept[agentId] = keeps.includes(agentId);

@@ -215,6 +215,7 @@ fn replay_name(replay: &AttachReplay) -> &'static str {
         AttachReplay::Snapshot => "snapshot",
         AttachReplay::SnapshotAfterGap(_) => "snapshot-after-gap",
         AttachReplay::Resumed { .. } => "resumed",
+        AttachReplay::RuntimeStateOnly => "runtime-state-only",
         AttachReplay::TerminalViewportFrame => "terminal-viewport-frame",
     }
 }
