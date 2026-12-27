@@ -13,11 +13,12 @@ const mocks = vi.hoisted(() => ({
 
 // The person's conversations with their agents: the count follows them,
 // since an exit counts while the person's message waits for its agent.
-const direct = vi.hoisted(() => ({ listeners: new Set<() => void>() }));
+const direct = vi.hoisted(() => ({ listeners: new Set<() => void>(), rows: [] as unknown[] }));
 vi.mock("@/lib/team/direct/appDirectConversations", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/team/direct/appDirectConversations")>()),
 	directConversations: () => ({
-		getState: () => ({ rows: [], unread: 0, asking: 0, sources: [], more: false }),
+		getState: () => ({ rows: direct.rows, unread: 0, asking: 0, sources: [], more: false }),
+		workspaceOf: () => undefined,
 		subscribe: (listener: () => void) => {
 			direct.listeners.add(listener);
 			return () => direct.listeners.delete(listener);
@@ -39,6 +40,7 @@ import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices } from "@/lib/work/workSections";
 
 beforeEach(() => {
+	direct.rows = [];
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	mocks.store.setState({
@@ -61,6 +63,44 @@ describe("waitingCount", () => {
 		mocks.store.setState({ agents: [{ id: "run" }] });
 		expect(waitingCount()).toBe(0);
 		useFailedStarts.getState().questionsChanged(new Map());
+	});
+
+	it("counts an agent of whom nobody knows whether it has the person's message, once (#4301)", () => {
+		const lost = (agentId: string, over: object = {}) => ({
+			key: `local\n${agentId}`,
+			source: { profile: "local" },
+			conversation: `cnv-${agentId}`,
+			kind: "dm",
+			with: [{ principal: `prn-${agentId}`, kind: "agent", agentId, name: agentId }],
+			newest: { seq: 2, atMs: 1, author: "prn-reader", text: "Run lint.", files: 0 },
+			unread: 0,
+			asking: 0,
+			lastReadSeq: 2,
+			messagesUnconfirmed: true,
+			...over,
+		});
+		// The app runs "a"; "server" is an agent only its conversation names.
+		direct.rows = [lost("a"), lost("server")];
+		expect(waitingCount()).toBe(2);
+		// One that needs the person too, or whose words wait unread, counts once.
+		useAgentAttention.setState({ displayStates: { a: "blocked" } });
+		expect(waitingCount()).toBe(2);
+		useTeamUnread.setState({ channels: 0, agents: 1, unreadFrom: ["server"] });
+		expect(waitingCount()).toBe(2);
+		// The same conversation through a second entry, an agent that was removed
+		// and a message the agent has add nothing.
+		useAgentAttention.setState({ displayStates: {} });
+		useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		const removed = [{ principal: "prn-gone", kind: "agent", agentId: "gone", name: "gone", here: false }];
+		direct.rows = [
+			lost("a"),
+			lost("a", { key: "other\na", source: { profile: "other" } }),
+			lost("gone", { with: removed }),
+			lost("b", { messagesUnconfirmed: undefined, messagesReceived: true }),
+		];
+		expect(waitingCount()).toBe(1);
+		direct.rows = [];
+		expect(waitingCount()).toBe(0);
 	});
 
 	it("is the same number with the Dock badge switched off", () => {

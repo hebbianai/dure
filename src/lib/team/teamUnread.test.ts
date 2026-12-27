@@ -4,6 +4,7 @@ import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import {
 	needYouOnly,
 	nextCountChange,
+	sameTeamUnread,
 	teamUnreadCount,
 	unreadForPerson,
 } from "@/lib/team/teamUnread";
@@ -154,6 +155,18 @@ describe("teamUnreadCount", () => {
 		const none = teamUnreadCount({ workspaces: new Map([["mine", read(0)]]), read: true }, 0);
 		expect(none.unreadFrom).toEqual([]);
 		expect(needYouOnly(["agent-ray", "agent-theo"], none)).toBe(2);
+	});
+});
+
+describe("needYouOnly", () => {
+	it("counts an agent of whom nobody knows whether it has the person's message once, with those that need them (#4301)", () => {
+		const unread = { channels: 0, agents: 2, unreadFrom: ["told"], unconfirmedFrom: ["both", "lost", "told"] };
+		// "both" needs the person too; the words of "told" wait unread, and it counts there.
+		expect(needYouOnly(["asks", "both"], unread)).toBe(3);
+		expect(needYouOnly([], unread)).toBe(2);
+		expect(sameTeamUnread(unread, { ...unread, unconfirmedFrom: ["both", "lost", "told"] })).toBe(true);
+		expect(sameTeamUnread(unread, { ...unread, unconfirmedFrom: ["lost"] })).toBe(false);
+		expect(sameTeamUnread(unread, { channels: 0, agents: 2, unreadFrom: ["told"] })).toBe(false);
 	});
 });
 

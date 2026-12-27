@@ -194,6 +194,19 @@ describe("buildWorkTeamJobs", () => {
 		});
 	});
 
+	it("puts a job under Waits for you when nobody knows whether its agent has the person's message (#4301)", () => {
+		const lost = agent({ id: "lost", title: "lint-run", displayState: "waiting", waits: true, unconfirmed: true });
+		const asks = agent({ id: "asks", title: "migration", displayState: "input", waits: true, waitingWords: "Run it?", unconfirmed: true });
+		const { waiting, inProgress } = buildWorkTeamJobs({ agents: [lost, asks], claims: [], github: githubLookup(), nowMs: NOW });
+		expect(inProgress).toEqual([]);
+		const row = (id: string) => waiting.find((each) => each.selectKey === `local\n${id}`);
+		expect(row("lost")).toMatchObject({ waits: true, glyphState: "input", unconfirmed: true });
+		expect(row("lost")?.subtitle).toBeUndefined();
+		// A request's own words come first.
+		expect(row("asks")).toMatchObject({ subtitle: "Run it?" });
+		expect(row("asks")?.unconfirmed).toBeUndefined();
+	});
+
 	it("places waiting jobs in Waits for you with their request words and orange glyph state", () => {
 		const worker = agent({
 			id: "mig",
