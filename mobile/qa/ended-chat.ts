@@ -3,6 +3,7 @@
  * design captures (`ended-chat.html`, #844): `&lang=en|ko` as the other
  * pages, and `?case=` what the computer answers:
  * - `few` (default): a short conversation, ended 22 hours ago;
+ * - resume, resuming, failed: one press of Resume on an unexpected exit;
  * - `resting`: the same one, of an agent that rests (#3928);
  * - `long`: a resting agent with a long name (#4179);
  * - `many`: a long one, which leaves its earliest messages out;
@@ -68,6 +69,10 @@ const chat = createEndedChatView({
     return answer();
   },
   copyText: async () => true,
+  resume: ["resume", "resuming", "failed"].includes(shown) ? async () => {
+    if (shown === "failed") throw new Error("start failed");
+    if (shown === "resuming") await new Promise<void>(() => {});
+  } : undefined,
   activityAt: Date.now() - 22 * HOUR,
   ...(shown === "resting" || shown === "long" ? {
     restingSinceMs: Date.now() - 50 * HOUR,
@@ -81,3 +86,4 @@ document.querySelector("#root")?.replaceChildren(
   ),
 );
 chat.setVisible(true);
+if (shown === "resuming" || shown === "failed") document.querySelector<HTMLButtonElement>(".chat__closed button")?.click();

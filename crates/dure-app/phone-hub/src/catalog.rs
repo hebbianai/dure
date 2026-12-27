@@ -94,6 +94,7 @@ pub fn entry_from(
         ),
         paste_images: super::session_file::offers_paste_images(&descriptor.lifecycle),
         mark_read: false,
+        resume_session: false,
         last_conversation: super::conversation::offers_last_conversation(
             &descriptor.session_class,
             &descriptor.provider_id,
@@ -151,6 +152,7 @@ pub fn remote_entry_from(
         paste_images: false,
         mark_read: false,
         last_conversation: false,
+        resume_session: false,
         // The box's record of an unexpected exit, as `entry_from` copies this
         // computer's. A box whose `hmux` predates the failure listing sends
         // none, and the row is then what it was.
@@ -414,6 +416,37 @@ mod tests {
                 "{kept} left the desktop: {rendered}"
             );
         }
+    }
+
+    #[test]
+    fn only_a_known_local_conversation_after_an_unexpected_exit_can_resume() {
+        use crate::session_resume::candidate;
+        let mut source = descriptor();
+        source.session_class = hmux_client::SessionClass::Managed;
+        source.provider_id = "claude".into();
+        source.lifecycle = hmux_client::SessionLifecycle::Exited;
+        let mut row = entry_from(&source, "this", "Here", Some(&Records));
+        assert!(!candidate(&row), "stopped by a person");
+        row.failure = Some(SessionFailureSummary {
+            code: "provider_exited".into(),
+            terminal_epoch: row.terminal_epoch.clone(),
+            occurred_unix_ms: "1700000000000".into(),
+        });
+        assert!(candidate(&row));
+        row.presentation.get_or_insert_default().resting_since_ms = Some(5);
+        assert!(!candidate(&row), "resting");
+        row.presentation = None;
+        row.lifecycle = "ready".into();
+        assert!(!candidate(&row), "working");
+        row.lifecycle = "exited".into();
+        row.last_conversation = false;
+        assert!(!candidate(&row), "no transcript service");
+        row.last_conversation = true;
+        row.failure.as_mut().unwrap().code = "provider_exited_at_sign_in".into();
+        assert!(!candidate(&row));
+        row.failure.as_mut().unwrap().code = "provider_exited".into();
+        row.terminal_epoch = "another".into();
+        assert!(!candidate(&row));
     }
 
     #[test]

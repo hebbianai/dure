@@ -525,10 +525,7 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
    * chat's line above the composer. Missing from older computers.
    */
   background_work?: boolean;
-  /**
-   * A chat-owned agent (#562): it opens on its chat and has no terminal to
-   * attach. Missing from phones' older Rust halves.
-   */
+  /** A chat-owned agent (#562) opens on its chat, without a terminal. Missing from older phones. */
   agent_chat?: boolean;
   /**
    * The computer tells this row's chat when what it shows changes: a
@@ -547,8 +544,10 @@ export interface HubProbeSession extends RemoteSession, RunsOn, AnswerOffers {
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
-  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
+  /** The computer reads this ended session's last conversation, read only (#844). */
   last_conversation?: boolean;
+  /** This computer offers Resume for this exact terminal generation. */
+  resume_session?: boolean;
   /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
   mark_read?: boolean;
   box_id: string;

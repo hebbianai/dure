@@ -100,6 +100,9 @@ pub(super) fn serve(
             if let Some(questions) = hub.folder_questions {
                 questions.serve(&mut catalog);
             }
+            super::session_resume::offer(&mut catalog, hub.resumes, |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
@@ -327,6 +330,23 @@ pub(super) fn serve(
             )),
             "account_answer",
         ),
+        HubRequest::ResumeSessionV1 { target } => {
+            let answer = match hub.resumes {
+                Some(side)
+                    if hub.box_route(&target.box_id) == conversation::BoxRoute::Local
+                        && !target.action_id.trim().is_empty()
+                        && hub.permission.holds() =>
+                {
+                    side.resume(target, &device.device_id, &hub.permission)
+                }
+                _ => dure_hub_protocol::session_resume::ResumeOutcome::Refused,
+            };
+            write_frame(
+                &mut tls,
+                dure_hub_protocol::session_resume::encode(answer),
+                "resume_answer",
+            );
+        }
         HubRequest::SwitchSessionAccountV1 {
             session_id,
             action_id,

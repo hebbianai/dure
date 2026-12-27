@@ -20,7 +20,7 @@ use std::time::Duration;
 /// runtime's threads.
 pub(crate) fn chat_backend(
     backend: std::sync::Weak<crate::ServiceState>,
-) -> impl dure_phone_hub::agent_chat::ChatBackend {
+) -> impl dure_phone_hub::agent_chat::ChatBackend + dure_phone_hub::session_resume::SessionResumes {
     super::chats::BackendChats::new(backend)
 }
 

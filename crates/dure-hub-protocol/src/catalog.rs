@@ -133,6 +133,9 @@ pub struct HubCatalogEntry {
     /// absent there, and for remote sessions, an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last_conversation: bool,
+    /// The backend can resume this exact ended conversation without a desktop screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_session: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`, or for a
     /// session on a server from that server's listing. It is an Hmux fact,
@@ -920,6 +923,25 @@ mod tests {
         assert!(!older.conversation);
     }
 
+    #[test]
+    fn resume_is_absent_by_default_and_an_older_reader_ignores_it() {
+        #[derive(serde::Deserialize)]
+        struct Older {
+            last_conversation: bool,
+        }
+        let mut row = serde_json::to_value(entry()).unwrap();
+        assert!(row.get("resume_session").is_none());
+        row["last_conversation"] = true.into();
+        row["resume_session"] = true.into();
+        assert!(
+            serde_json::from_value::<Older>(row.clone())
+                .unwrap()
+                .last_conversation
+        );
+        let current: HubCatalogEntry = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(serde_json::to_value(current).unwrap(), row);
+    }
+
     /// Like `conversation`: an older desktop never sends the flags of the
     /// requests it predates, so a newer phone asks nothing it cannot answer,
     /// and an older phone ignores them.
@@ -1353,6 +1375,7 @@ mod tests {
             paste_images: false,
             mark_read: false,
             last_conversation: false,
+            resume_session: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

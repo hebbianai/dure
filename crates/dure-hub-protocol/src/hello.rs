@@ -360,6 +360,11 @@ pub enum HubRequest {
         #[serde(default)]
         confirm_restart: bool,
     },
+    /// Resume the exact conversation offered on this ended terminal row.
+    ResumeSessionV1 {
+        #[serde(flatten)]
+        target: crate::session_resume::ResumeSession,
+    },
     /// Read the newest messages of one agent session's provider conversation.
     ///
     /// Asked when the chat opens and polled while it is open, not pushed in
@@ -1056,6 +1061,17 @@ pub fn read_ack<R: Read>(reader: &mut R) -> Result<HubHelloAck, HelloError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_resume_names_the_ended_session_and_one_press() {
+        let wire = serde_json::json!({"kind":"resume_session_v1","box_id":"b","workspace_id":"w",
+            "session_id":"s","terminal_epoch":"t","agent_id":"a","action_id":"press"});
+        let request: HubRequest = serde_json::from_value(wire.clone()).unwrap();
+        let framed = encode_hello_for("token", request).unwrap();
+        assert_eq!(
+            serde_json::to_value(read_hello(&mut framed.as_slice()).unwrap().request).unwrap(),
+            wire
+        );
+    }
 
     #[test]
     fn hello_round_trips_between_the_two_halves() {

@@ -42,6 +42,7 @@ let refuseNextAgentRemove: string | undefined;
 let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
 let hubCatalogSessions: HubProbeSession[] | undefined;
+let resumeAnswer: (() => Promise<unknown>) | undefined;
 let hubNewOffered = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
@@ -612,6 +613,8 @@ vi.mock("@tauri-apps/api/core", () => ({
         );
         return Promise.resolve({ removed: true, detail: null, code: null });
       }
+      case "hub_resume_session":
+        return resumeAnswer?.();
       case "hub_switch_session_account":
         if (rejectNextAccountSwitch) {
           rejectNextAccountSwitch = false;
@@ -1076,6 +1079,7 @@ beforeEach(() => {
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
   hubCatalogSessions = undefined;
+  resumeAnswer = undefined;
   sshTranscriptError = undefined;
   sshFirstEntry = { role: "user", text: "Deploy the fix" };
   discoveredSessions = undefined;
@@ -6131,6 +6135,47 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector(".chat__closed button")).toBeNull();
       expect(command).not.toHaveBeenCalled();
     });
+  });
+
+  it.each(["resumed", "already_resumed", "removed", "refused", "failed"])("follows a phone resume after a lost answer: %s", async (outcome) => {
+    hubRows = [hubRow()];
+    const session = { ...serverAgentSession(), box_id: "this-laptop", box_label: "Laptop",
+      session_name: "Interrupted", presentation: { agentId: "agent-1", displayState: "exited" as const } };
+    hubCatalogSessions = [{ ...session, lifecycle: "exited", ready: false, last_conversation: true, resume_session: true,
+      failure: { code: "provider_exited", terminal_epoch: session.terminal_epoch, occurred_unix_ms: "1700000000000" } }];
+    const root = await launch();
+    pick(root, ".work-search").click();
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("Interrupted"))?.click();
+    await settle();
+    const button = () => pick(root, ".chat__closed button");
+    resumeAnswer = async () => { throw new Error("lost answer"); };
+    button().click();
+    await settle();
+    expect(root.textContent).toContain(t("terminal.recovery.resumeFailed"));
+    resumeAnswer = async () => {
+      if (outcome === "failed" || outcome === "refused") return { outcome };
+      hubCatalogSessions = outcome === "removed" ? [] : [{ ...session, session_id: "replacement", terminal_epoch: "new" }];
+      return { outcome, session_id: "replacement" };
+    };
+    button().click();
+    if (outcome === "failed" || outcome === "refused") {
+      await settle();
+      expect(root.querySelector(".chat__closed")?.textContent).toBe(t("terminal.recovery.resumeFailed") + t("terminal.recovery.resume"));
+      expect(button().disabled).toBe(false);
+      return;
+    }
+    await vi.waitFor(() => expect(root.querySelector(".chat__closed")).toBeNull());
+    const presses = invocations.filter((item) => item.command === "hub_resume_session").map((item) => item.args);
+    expect(presses).toHaveLength(2);
+    expect(presses[0]).toEqual(presses[1]);
+    expect(presses[0]).toMatchObject({ id: HUB_ID, input: {
+      box_id: session.box_id, workspace_id: session.workspace_id, session_id: session.session_id,
+      terminal_epoch: session.terminal_epoch, agent_id: "agent-1", action_id: expect.stringMatching(/^press-/),
+    } });
+    const attached = invocations.filter((item) => item.command === "attach_hub_session");
+    if (outcome === "removed") expect(attached).toHaveLength(0);
+    else expect(attached.map((item) => item.args.session)).toMatchObject([{ session_id: "replacement" }]);
   });
 
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */

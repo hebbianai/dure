@@ -56,6 +56,7 @@ pub mod relay;
 pub mod secret;
 pub mod session_account;
 pub mod session_file;
+pub mod session_resume;
 pub mod ssh_key_ask;
 pub mod start_agent;
 pub mod team;

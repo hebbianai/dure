@@ -2838,6 +2838,7 @@ fn describe(
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
                 last_conversation: entry.last_conversation,
+                resume_session: entry.resume_session,
                 mark_read: entry.mark_read,
                 runs_on: None,
                 box_id: entry.box_id.clone(),
@@ -2951,6 +2952,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         prompt_images: false,
         paste_images: false,
         last_conversation: false,
+        resume_session: false,
         mark_read: entry.mark_read,
         runs_on: entry.runs_on.clone(),
         box_id: entry.box_id.clone(),
@@ -3179,6 +3181,7 @@ pub struct HubProbeSession {
     /// row opens on that chat. False from an older computer, for a remote
     /// box's session and for a chat-owned agent.
     pub last_conversation: bool,
+    pub resume_session: bool,
     /// The computer raises the read mark of the row's agent
     /// (`HubCatalogEntry::mark_read`, `HubChatSession::mark_read`,
     /// `MarkAgentReadV1`, #2056). False from an older computer and for a
@@ -3537,6 +3540,7 @@ pub fn run() {
             session_paste::hub_stage_session_file,
             session_paste::ssh_stage_session_file,
             hub_conversation::hub_conversation_transcript,
+            hub_conversation::hub_resume_session,
             hub_conversation::hub_agent_prompt,
             hub_conversation::hub_agent_background_work,
             hub_conversation::hub_conversation_image,
@@ -3881,6 +3885,7 @@ mod tests {
                 paste_images: true,
                 mark_read: false,
                 last_conversation: true,
+                resume_session: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3927,6 +3932,8 @@ mod tests {
         assert!(!chat.paste_images);
         assert!(session.last_conversation);
         assert!(!chat.last_conversation);
+        assert!(session.resume_session);
+        assert!(!chat.resume_session);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

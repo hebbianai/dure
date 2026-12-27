@@ -353,6 +353,32 @@ pub struct TranscriptInput {
     after: Option<ConversationCursor>,
 }
 
+#[tauri::command]
+pub async fn hub_resume_session(
+    app: tauri::AppHandle,
+    id: String,
+    input: dure_hub_protocol::session_resume::ResumeSession,
+) -> Result<dure_hub_protocol::session_resume::ResumeOutcome, CommandError> {
+    exchange(&app, &id, move |stream, token| {
+        resume_on_stream(stream, token, input)
+    })
+    .await
+}
+
+fn resume_on_stream<S: Read + Write>(
+    stream: &mut S,
+    token: &str,
+    target: dure_hub_protocol::session_resume::ResumeSession,
+) -> Result<dure_hub_protocol::session_resume::ResumeOutcome, CommandError> {
+    ask_on_stream(
+        stream,
+        token,
+        HubRequest::ResumeSessionV1 { target },
+        dure_hub_protocol::session_resume::read,
+        answer_error,
+    )
+}
+
 /// The chat opened, refreshed, or noticed a turn end.
 #[tauri::command]
 pub async fn hub_conversation_transcript(
@@ -1285,6 +1311,32 @@ pub(crate) mod tests {
             text: text.to_string(),
         })
         .expect("a usable message")
+    }
+
+    #[test]
+    fn resume_uses_the_catalog_generation_and_reads_the_new_session() {
+        use dure_hub_protocol::session_resume::{self, ResumeOutcome, ResumeSession};
+        let target: ResumeSession = serde_json::from_value(serde_json::json!({
+            "box_id":"box","workspace_id":"w","session_id":"old","agent_id":"a",
+            "terminal_epoch":"t","action_id":"press"
+        }))
+        .unwrap();
+        let answer = ResumeOutcome::Resumed {
+            session_id: "new".into(),
+        };
+        let mut incoming = ack();
+        incoming.extend(session_resume::encode(answer.clone()).unwrap());
+        let mut stream = Duplex::new(incoming, End::Dropped);
+        assert_eq!(
+            resume_on_stream(&mut stream, "token", target.clone()).unwrap(),
+            answer
+        );
+        assert_eq!(
+            hello::read_hello(&mut stream.written.as_slice())
+                .unwrap()
+                .request,
+            HubRequest::ResumeSessionV1 { target }
+        );
     }
 
     #[test]

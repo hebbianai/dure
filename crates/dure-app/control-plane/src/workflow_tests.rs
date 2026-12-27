@@ -107,6 +107,7 @@ mod orchestration_observation_tests;
 mod phone_hub_authority_tests;
 mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
+mod phone_resume_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
 mod reread_tests;

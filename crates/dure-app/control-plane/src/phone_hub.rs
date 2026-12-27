@@ -91,6 +91,7 @@ mod recorded_conversations;
 pub(crate) mod recovery;
 mod registrations;
 mod removals;
+pub(crate) mod resumes;
 mod screen;
 pub(crate) mod signed_answers;
 mod team_ops;
@@ -1699,6 +1700,7 @@ impl PhoneHubService {
         let inbox = Arc::clone(&own_chats);
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
+        let resumes = Arc::clone(&own_chats);
         // And holds their mutes.
         let mutes = Arc::clone(&own_chats);
         // And removes its own agents when asked from a paired phone.
@@ -1743,6 +1745,7 @@ impl PhoneHubService {
         )
         .serving_agent_spawn(new_agents)
         .marking_reads(reads)
+        .resuming_sessions(resumes)
         .holding_mutes(mutes)
         .removing_agents(removals)
         .serving_conversations(Arc::new(NudgedConversations {

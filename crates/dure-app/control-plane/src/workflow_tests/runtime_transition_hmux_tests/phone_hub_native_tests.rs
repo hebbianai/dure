@@ -500,6 +500,180 @@ async fn phone_hub_saves_an_older_phones_terminal_paste_from_real_hmux_with_no_a
     hosted.end().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
+async fn phone_resume_after_an_external_kill_with_the_desktop_closed() {
+    use super::super::team_personal_tests::{add, client, command, notes, switch};
+    use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+    use dure_hub_protocol::session_resume::{ResumeOutcome, ResumeSession};
+    let agent = AgentIdV1::new("phone-resume").unwrap();
+    for provider in ["claude", "codex"] {
+        let script = |root: &Path| {
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.223 (Claude Code)'; exit; fi\necho $$ > '{}'\nstty raw -echo\nexec cat >> '{}'\n",
+                root.join("provider.pid").display(),
+                root.join("typed").display()
+            )
+        };
+        // The provider reads the account's own history, separate from the
+        // phone's transcript reader. Give both the same conversation.
+        super::native_publication_tests::record_in_session_settings(&disposable_home(), provider);
+        let hosted = hosted_provider(script, Some(&agent), Some(provider)).await;
+        assert!(!hosted.entry().await.resume_session);
+        let pid = wait_typed(&hosted.hmux.root.join("provider.pid"), |bytes| {
+            bytes.ends_with(b"\n")
+        });
+        let pid = std::str::from_utf8(&pid)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        assert!(pid > 1);
+        assert!(
+            std::process::Command::new("kill")
+                .arg("-KILL")
+                .arg(pid.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let start = Instant::now();
+        let ended = loop {
+            let row = hosted.entry().await;
+            if row.lifecycle == "exited" {
+                break row;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(ended.resume_session, "{provider}: {ended:?}");
+        let state = &hosted._state;
+        state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+        switch(state, true).await;
+        let notes = notes(state).await;
+        let recipient = add(state, agent.as_str(), &notes).await;
+        let message = "waiting-for-4267";
+        command(
+            state,
+            None,
+            &dure_team::host::Command::Post {
+                conversation: notes,
+                thread: None,
+                body: message.into(),
+                mentions: vec![recipient],
+                attachments: Vec::new(),
+                client_id: client("message"),
+                ask: None,
+                answers: None,
+                signed: None,
+            },
+        )
+        .await
+        .unwrap();
+        let opened = crate::phone_hub::personal_ops::opened_at_home(state).await;
+        let mut route = Route::default();
+        let before = pass(state, &opened, &mut route, &Runtimes).await.unwrap();
+        assert!(!before.moved);
+        assert_eq!(hosted.hmux.requests().len(), 1);
+        let mut changes = state
+            .agent_runtime_changes
+            .feed_with_coalesce(Duration::ZERO);
+        let ask = HubRequest::ResumeSessionV1 {
+            target: ResumeSession {
+                agent_id: agent.as_str().into(),
+                box_id: ended.box_id,
+                session_id: ended.session_id,
+                workspace_id: ended.workspace_id,
+                terminal_epoch: ended.terminal_epoch,
+                action_id: "one-press".into(),
+            },
+        };
+        let answer: ResumeOutcome = hosted.phone.ask(ask.clone()).await;
+        let binding = state
+            .store
+            .agent_checkpoint_binding_authority(&agent)
+            .await
+            .unwrap()
+            .unwrap();
+        let current = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            &binding,
+            &hosted.source.provider_id,
+        );
+        assert_eq!(hosted.hmux.session(&current).provider_id, provider);
+        assert_eq!(
+            answer,
+            ResumeOutcome::Resumed {
+                session_id: current.session_id.clone()
+            },
+            "{provider}"
+        );
+        assert_ne!(current.session_id, hosted.source.session_id);
+        assert_eq!(
+            hosted.hmux.session(&current).lifecycle,
+            hmux_client::SessionLifecycle::Ready
+        );
+        assert_eq!(
+            hosted.phone.ask::<ResumeOutcome>(ask.clone()).await,
+            ResumeOutcome::AlreadyResumed {
+                session_id: current.session_id.clone()
+            }
+        );
+        state_reporter::report_conversation(
+            &hosted.hmux,
+            &current,
+            hmux_client::AgentRuntimeActivity::Waiting,
+            hmux_client::AgentRuntimeAttention::None,
+            false,
+            Some(CONVERSATION),
+        );
+        let launch = &hosted.hmux.requests()[1];
+        let resume = if provider == "claude" {
+            "--resume"
+        } else {
+            "resume"
+        };
+        assert!(
+            launch.provider_arguments.iter().any(|arg| arg == resume),
+            "{:?}",
+            launch.provider_arguments
+        );
+        let change = tokio::time::timeout(Duration::from_secs(2), changes.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(route.runtime_changed(&change));
+        for _ in 0..3 {
+            pass(state, &opened, &mut route, &Runtimes).await.unwrap();
+        }
+        let typed = wait_typed(&hosted.hmux.root.join("typed"), |bytes| {
+            String::from_utf8_lossy(bytes).contains(message)
+        });
+        assert_eq!(String::from_utf8_lossy(&typed).matches(message).count(), 1);
+        state.phone_hub.shutdown().await;
+        let launches = hosted.hmux.requests();
+        assert_eq!(launches.len(), 2);
+        assert_eq!(
+            launches[1].provider_conversation_ref.as_deref(),
+            Some(CONVERSATION)
+        );
+        let result: dure_hub_protocol::agent_remove::HubAgentRemoveResult = hosted
+            .phone
+            .ask(HubRequest::RemoveAgentV1 {
+                agent_id: agent.as_str().into(),
+                action_id: "remove".into(),
+            })
+            .await;
+        assert!(result.removed, "{result:?}");
+        assert_eq!(
+            hosted.phone.ask::<ResumeOutcome>(ask).await,
+            ResumeOutcome::Removed
+        );
+        assert_eq!(hosted.hmux.requests().len(), 2);
+        hosted.hmux.stop(&current);
+        hosted.end().await;
+    }
+}
+
 /// With no app running, an agent whose session ended is still read on the
 /// phone (#844): the backend's hub offers its last conversation and answers
 /// it from the conversation the agent's binding records for that Host
@@ -525,6 +699,7 @@ async fn phone_hub_reads_an_ended_agents_last_conversation_with_no_app() {
     let ended = hosted.entry().await;
     assert_eq!(ended.lifecycle, "exited");
     assert!(ended.last_conversation && !ended.conversation);
+    assert!(!ended.resume_session, "a stop the person requested");
     let transcript: HubConversationTranscriptResult = hosted
         .phone
         .ask(HubRequest::ConversationTranscriptV1 {
@@ -651,8 +826,26 @@ async fn hosted(script: impl FnOnce(&Path) -> String) -> Hosted {
 /// [`hosted`], with `agent` bound to the session on [`CONVERSATION`] in the
 /// backend's records, which its hub then reads.
 async fn hosted_with(script: impl FnOnce(&Path) -> String, agent: Option<&AgentIdV1>) -> Hosted {
+    hosted_provider(script, agent, None).await
+}
+
+async fn hosted_provider(
+    script: impl FnOnce(&Path) -> String,
+    agent: Option<&AgentIdV1>,
+    resume: Option<&'static str>,
+) -> Hosted {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    write_fixture_executable(root.path().join("claude-fixture"), script(root.path()));
+    let provider = resume.unwrap_or("claude");
+    let program = root.path().join(format!("{provider}-fixture"));
+    write_fixture_executable(&program, script(root.path()));
+    if resume.is_some() {
+        make_fixture_mutation_authority(&mut state);
+        state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+            provider,
+            program.to_str().unwrap(),
+            false,
+        ));
+    }
     let home = root.path().join("home");
     write_claude_conversation(
         &home.join(format!(".claude/projects/-repo/{CONVERSATION}.jsonl")),
@@ -664,7 +857,7 @@ async fn hosted_with(script: impl FnOnce(&Path) -> String, agent: Option<&AgentI
         &state,
         &hmux,
         "phone-hub-agent",
-        "claude",
+        provider,
         Some(CONVERSATION),
     )
     .await;

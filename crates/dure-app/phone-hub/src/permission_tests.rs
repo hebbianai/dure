@@ -106,6 +106,7 @@ kinds! {
     StartAgentInFolder => Write,
     SessionAccountsV1 => Read,
     SwitchSessionAccountV1 => Write,
+    ResumeSessionV1 => Write,
     ConversationTranscriptV1 => Read,
     ConversationImageV1 => Read,
     ConversationAttachmentV1 => Read,
@@ -152,6 +153,19 @@ impl Sides {
 
     fn written(&self) -> Vec<String> {
         std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl crate::session_resume::SessionResumes for Sides {
+    fn offer(&self, _: &mut [&mut dure_hub_protocol::catalog::HubCatalogEntry]) {}
+    fn resume(
+        &self,
+        target: dure_hub_protocol::session_resume::ResumeSession,
+        _: &str,
+        permission: &PhonePermission,
+    ) -> dure_hub_protocol::session_resume::ResumeOutcome {
+        self.write(target.action_id, permission);
+        dure_hub_protocol::session_resume::ResumeOutcome::Refused
     }
 }
 
@@ -509,6 +523,13 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             &[],
         ),
         with(
+            HubRequest::ResumeSessionV1 { target: dure_hub_protocol::session_resume::ResumeSession {
+                box_id: BOX_ID.into(), workspace_id: id("workspace"), session_id: id("session"),
+                agent_id: id("agent"), terminal_epoch: id("epoch"), action_id: id("press"),
+            } },
+            &[],
+        ),
+        with(
             HubRequest::SwitchSessionAccountV1 {
                 session_id: id("session"),
                 action_id: id("action"),
@@ -713,6 +734,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .launching(sides.clone(), Arc::default())
             .reporting_status(sides.clone())
             .switching_accounts(sides.clone())
+            .resuming_sessions(sides.clone())
             .marking_reads(sides.clone())
             .changing_agent_settings(sides.clone())
             .removing_agents_on_screen(sides.clone())

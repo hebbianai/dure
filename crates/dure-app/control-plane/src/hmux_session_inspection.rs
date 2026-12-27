@@ -86,6 +86,7 @@ pub(crate) struct HmuxSessionInspection {
     #[serde(default)]
     created_unix_ms: Option<String>,
     pub(crate) health: String,
+    pub(crate) failure: Option<dure_hub_protocol::catalog::SessionFailureSummary>,
     #[serde(default, rename = "workingDirectory")]
     pub(crate) working_directory: Option<hmux_session_protocol::WorkingDirectoryProjection>,
     #[serde(default)]

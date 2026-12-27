@@ -811,8 +811,7 @@ export function startApp(root: HTMLElement): () => void {
   let transcriptNode: HTMLElement | undefined;
   let transcriptAttachment: string | undefined;
   /**
-   * The chat of the session on screen, and whose it is (`chatQueue.queueKey`).
-   *
+   * The current session's chat and its `chatQueue.queueKey`.
    * Tied to the session rather than the attachment: reconnecting the terminal
    * must not lose the draft or a prompt on its way. It goes when the screen no
    * longer holds that session.
@@ -830,6 +829,7 @@ export function startApp(root: HTMLElement): () => void {
       if ("problem" in talk) return talk.problem;
       openTalk(talk);
     },
+    resume: { trackScreen, refresh: () => readHubs({ fresh: true }), leave: () => setState({ screen: { kind: "home" } }) },
     agent: (id, place) => home.agentWay(id, place, openFromTalk), talking: (hubId) => home.showTalk(hubId), approvalGate: homeGate,
     removeAgent: (target) => setState({ rowMenu: undefined, removeConfirm: target }),
     asks: { listing: () => home.current(), answers: () => state.homeApprovals, chatAnswers: () => home.chatAnswers(),

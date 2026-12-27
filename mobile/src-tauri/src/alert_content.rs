@@ -517,6 +517,7 @@ mod tests {
             paste_images: false,
             mark_read: false,
             last_conversation: false,
+            resume_session: false,
             failure: None,
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),

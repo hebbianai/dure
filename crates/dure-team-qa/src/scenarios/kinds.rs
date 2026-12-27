@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 49;
+pub const EXISTING_KINDS: usize = 50;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -74,6 +74,16 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             branch: None,
         },
         HubRequest::SessionAccountsV1 { session_id: id() },
+        HubRequest::ResumeSessionV1 {
+            target: dure_hub_protocol::session_resume::ResumeSession {
+                box_id: id(),
+                workspace_id: id(),
+                session_id: id(),
+                terminal_epoch: id(),
+                agent_id: id(),
+                action_id: id(),
+            },
+        },
         HubRequest::SwitchSessionAccountV1 {
             session_id: id(),
             action_id: id(),
@@ -311,6 +321,7 @@ mod tests {
             HubRequest::AgentQuestionAnswerV1 { .. } => 46,
             HubRequest::FolderAnswerV1 { .. } => 47,
             HubRequest::SecretV1 => 48,
+            HubRequest::ResumeSessionV1 { .. } => 49,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

@@ -76,6 +76,7 @@ pub mod secret;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
+pub mod session_resume;
 mod session_route;
 mod shown_text;
 pub mod signed_answers;

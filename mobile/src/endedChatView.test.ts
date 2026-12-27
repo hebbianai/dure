@@ -55,6 +55,32 @@ afterEach(() => {
 });
 
 describe("an ended agent's last conversation", () => {
+  it.each([
+    ["en", "Session ended. The conversation is safe.", "Resume session", "Reopening the session…", "That did not work — it is safe to try again."],
+    ["ko", "세션이 끝났지만 대화는 안전해요.", "세션 재개", "세션을 다시 여는 중…", "이번엔 안 됐어요 — 다시 시도해도 안전해요."],
+  ])("offers one resume at a time and a retry in %s", async (language, ended, resume, busy, failed) => {
+    const locale = vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+    try {
+      const start = vi.fn().mockRejectedValueOnce(new Error("private error"));
+      const { container } = open({ resume: start });
+      const line = container.querySelector(".chat__closed")!;
+      const button = line.querySelector("button")!;
+      expect(line.textContent).toBe(ended + resume);
+      button.click();
+      button.click();
+      expect(button.disabled).toBe(true);
+      expect(button.textContent).toBe(busy);
+      expect(start).toHaveBeenCalledOnce();
+      await flush();
+      expect(line.textContent).toBe(failed + resume);
+      expect(button.disabled).toBe(false);
+      button.click();
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      locale.mockRestore();
+    }
+  });
+
   it("reads the conversation once it is shown, and only once", async () => {
     const { options, container } = open();
     expect(options.fetch).not.toHaveBeenCalled();

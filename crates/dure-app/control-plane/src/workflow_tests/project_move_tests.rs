@@ -223,7 +223,7 @@ fn write_provider_inspection(
 }
 
 /// The source session as the fake Host shows it, with what it `observed`.
-fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
+pub(super) fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
     let mut source = json!({"schema_version": 1, "session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
         "session_class": "managed", "provider_id": provider, "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance",
         "channel_epoch": "1", "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "output_seq": "0", "lifecycle": lifecycle,

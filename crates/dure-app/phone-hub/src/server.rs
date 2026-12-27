@@ -117,6 +117,8 @@ pub(super) struct ServedHub<'a> {
     pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
     pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
+    /// The backend that resumes this box's ended terminal sessions.
+    pub resumes: Option<&'a dyn super::session_resume::SessionResumes>,
     /// The side that keeps this box's agents' read marks: its backend. None:
     /// the hub offers no row a mark.
     pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
@@ -234,6 +236,8 @@ pub struct HubServices {
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
+    /// The backend that resumes this box's ended terminal sessions.
+    pub(crate) resumes: Option<Arc<dyn super::session_resume::SessionResumes>>,
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
@@ -298,6 +302,7 @@ impl HubServices {
             pastes: None,
             accounts: None,
             agent_settings: None,
+            resumes: None,
             agent_reads: None,
             agent_mutes: None,
             agent_removals: None,
@@ -350,6 +355,7 @@ impl HubServices {
             pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
+            resumes: self.resumes.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
             agent_mutes: self.agent_mutes.as_deref(),
             agent_removals: self.agent_removals.as_deref(),
@@ -475,6 +481,16 @@ impl HubServices {
         accounts: Arc<session_account::SessionAccountSink>,
     ) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// Offer a restart on the ended terminal conversations this backend owns.
+    #[must_use]
+    pub fn resuming_sessions(
+        mut self,
+        resumes: Arc<dyn super::session_resume::SessionResumes>,
+    ) -> Self {
+        self.resumes = Some(resumes);
         self
     }
 
