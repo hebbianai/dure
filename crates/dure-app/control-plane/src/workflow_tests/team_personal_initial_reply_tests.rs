@@ -750,14 +750,18 @@ async fn a_taken_note_survives_reopening_without_the_original_terminal() {
             .join("current-session.json"),
     )
     .unwrap();
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    tokio::time::timeout(std::time::Duration::from_millis(500), async {
-        assert!(start.page().await[0].get("notDelivered").is_none());
-        assert!(start.posted().await.get("notDelivered").is_none());
-        assert_eq!(start.delivery().await, DeliveryState::Taken);
-    })
-    .await
-    .expect("a settled start never queries its Host again");
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            0,
+            Duration::ZERO,
+            "a settled start queried its Host again",
+            async {
+                assert!(start.page().await[0].get("notDelivered").is_none());
+                assert!(start.posted().await.get("notDelivered").is_none());
+                assert_eq!(start.delivery().await, DeliveryState::Taken);
+            },
+        )
+        .await;
 }
 
 #[tokio::test]
@@ -815,7 +819,6 @@ async fn a_startup_question_only_settles_a_prompt_the_provider_submitted() {
 
 #[tokio::test]
 async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
-    use tokio::time::{Duration, timeout};
     let start = start_with(
         "claude",
         DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
@@ -834,20 +837,20 @@ async fn a_watch_has_one_budget_for_four_unresponsive_hosts() {
     else {
         panic!("watch refused")
     };
-    // SQLite and the workspace use real I/O. Give the same watch annotation
-    // a shorter budget here and block all Host queries until it returns.
-    let _blocked = crate::HMUX_TEST_QUERY_LOCK.lock().await;
-    timeout(
-        Duration::from_millis(450),
-        crate::phone_hub::personal_delivery::annotate(
-            &start.state,
-            &opened,
-            &mut answer,
-            Duration::from_millis(150),
-        ),
-    )
-    .await
-    .expect("four blocked Hosts must share one budget");
+    let budget = Duration::from_millis(150);
+    crate::HMUX_TEST_QUERY_LOCK
+        .while_blocked(
+            4,
+            budget,
+            "four blocked Hosts must share one budget",
+            crate::phone_hub::personal_delivery::annotate(
+                &start.state,
+                &opened,
+                &mut answer,
+                budget,
+            ),
+        )
+        .await;
     let feed = &json!(answer)["with"];
     let posted: Vec<_> = feed["events"]
         .as_array()

@@ -135,6 +135,12 @@ function parseKnownNotice(
 			...(provider ? { provider } : {}),
 		};
 	}
+	if (notice.kind === "lost_answer" || notice.kind === "cut_turn") {
+		const { kind, revision } = notice;
+		return hasOnlyKeys(notice, ["kind", "parts", "revision"]) && token(revision)
+			? { kind, revision }
+			: undefined;
+	}
 	return parseChildResultsNotice(notice);
 }
 

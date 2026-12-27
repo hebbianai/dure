@@ -24,6 +24,10 @@ export interface WorkspaceCacheSelection {
   active?: string;
   /** Exact desktop left by the latest real activation, never a prewarm guess. */
   protectedRetainId?: string;
+  /** Spaces that commands need mounted, the newest last. Each keeps a retained
+   * place, without terminals when no warm one is free, and the least recent
+   * other Space gives way. */
+  requestedIds?: readonly string[];
   /** Ordered from lower to higher warm-cache priority. */
   warmCandidates?: readonly string[];
   /** Speculative shell prewarm candidates, admitted after current workspaces. */
@@ -524,18 +528,36 @@ export function selectWorkspaceCacheTiers(
   input: WorkspaceCacheSelection,
 ): WorkspaceCacheTiers {
   const rendererWarm = selectWorkspaceCache(input);
+  // The active Space keeps its own place, and one request is always met.
+  const requested = new Set(
+    (input.requestedIds ?? [])
+      .filter((id) => id !== input.active && input.valid.includes(id))
+      .slice(-Math.max(1, input.budget.retainedWorkspaces - 1)),
+  );
+  let reserved = requested.size;
   // Admit warm-shell candidates first, then apply the retained-shell cap using
   // the projected model cost. Hidden shells do not own terminal surfaces, so
   // charging their pane count here only creates a second, proxy budget.
   const retainedWarm = new Set<string>();
-  let retainedWarmModelBytes = 0;
+  let retainedWarmModelBytes = [...requested].reduce(
+    (total, id) => total + modelByteCost(input, id),
+    0,
+  );
   for (let index = rendererWarm.length - 1; index >= 0; index -= 1) {
     const id = rendererWarm[index];
+    if (requested.has(id)) {
+      retainedWarm.add(id);
+      reserved -= 1;
+      continue;
+    }
     const bytes = modelByteCost(input, id);
     const combinedBytes = retainedWarmModelBytes + bytes;
     const active = id === input.active;
     if (!active) {
-      if (retainedWarm.size >= Math.max(1, input.budget.retainedWorkspaces)) {
+      if (
+        retainedWarm.size + reserved >=
+        Math.max(1, input.budget.retainedWorkspaces)
+      ) {
         continue;
       }
       if (
@@ -570,6 +592,12 @@ export function selectWorkspaceCacheTiers(
     0,
   );
   const frozenSet = new Set<string>();
+  for (const id of requested) {
+    if (warmSet.has(id)) continue;
+    frozenSet.add(id);
+    workspaces += 1;
+    modelBytes += modelByteCost(input, id);
+  }
   // The real A→B→A return target gets one bounded exception from the combined
   // retention total. A heavy active B may otherwise consume just enough of the
   // byte cap to discard A even though each desktop is individually admissible.
@@ -578,6 +606,8 @@ export function selectWorkspaceCacheTiers(
   if (
     protectedPrevious &&
     !warmSet.has(protectedPrevious) &&
+    !frozenSet.has(protectedPrevious) &&
+    (requested.size === 0 || workspaces < input.budget.retainedWorkspaces) &&
     input.budget.retainedWorkspaces >= 2
   ) {
     const bytes = modelByteCost(input, protectedPrevious);
@@ -605,7 +635,9 @@ export function selectWorkspaceCacheTiers(
     modelBytes += bytes;
   }
 
-  const newlyRetained: string[] = [];
+  const newlyRetained = [...frozenSet].filter(
+    (id) => requested.has(id) && !input.current.includes(id),
+  );
   for (const id of input.retainCandidates ?? []) {
     if (
       !valid.has(id) ||

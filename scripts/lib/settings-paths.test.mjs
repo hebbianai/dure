@@ -43,12 +43,26 @@ describe("Settings paths in the public guides", () => {
     expect(check("**系统设置 → 通用**", "cn")).toEqual([]);
   });
 
+  it("checks literal paths in the app and phone catalogs, leaving slots and system settings alone", () => {
+    const stale = (file) => {
+      const text = read(file);
+      if (file === "src/locales/es/settings.ts") return text + '\n  "old": "Configuración → Cuentas.",';
+      if (file === "mobile/src/locales/ko.ts") return text + '\n  "old": "설정 › 모바일 연결",';
+      return text;
+    };
+    const problems = check("Settings › Phone", "en", stale);
+    expect(problems).toHaveLength(2);
+    expect(problems.join("\n")).toContain("src/locales/es/settings.ts:");
+    expect(problems.join("\n")).toContain("mobile/src/locales/ko.ts:");
+  });
+
   it("follows a renamed page", () => {
     const renamed = (path) => path === "src/locales/en/settings.ts"
       ? read(path).replace('"Phone"', '"Mobile devices"') : read(path);
     const problems = check("Settings → Phone\nSettings → Mobile devices", "en", renamed);
-    expect(problems).toHaveLength(1);
+    expect(problems).toHaveLength(5);
     expect(problems[0]).toContain("guide.mdx:1");
+    for (const problem of problems.slice(1)) expect(problem).toContain("mobile/src/locales/en.ts:");
   });
 
   it("takes the English name of a new page that isn't translated yet", () => {
