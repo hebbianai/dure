@@ -288,7 +288,9 @@ pub enum DraftGuardScope {
 /// write's keys reached. Keys that answer a dialog keep a fresh brief's
 /// authority only when `Settled`: the dialog may have closed with its rest
 /// still unread otherwise. The Unix Host settles a write while it sees a
-/// dialog; the Windows Host never settles.
+/// dialog. The Windows Host can not, and takes a dialog the program reports
+/// as `Settled` once the program is quiet
+/// (`TerminalReplay::read_without_settling`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProgramStatusRead {
     Settled,
@@ -329,8 +331,9 @@ impl KeysSinceRaised {
     }
 }
 
-/// How long the program must have written nothing before an approval's answer
-/// on a read that is not settled.
+/// How long the program must have written nothing before a key for its dialog,
+/// an approval's answer or the person's own, on a read that is not settled
+/// (`TerminalReplay::output_applied`).
 const ANSWER_QUIET: Duration = Duration::from_millis(250);
 
 /// What an accepted Enter answered, which decides what proves it was taken
@@ -1069,16 +1072,44 @@ impl TerminalReplay {
                     && state.attention != AgentRuntimeAttention::None
                     && state.attention_id.as_deref() == Some(&*response.expected_attention_id)
             });
-        let output_applied = read == ProgramStatusRead::Settled
-            || self
-                .last_output_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
         is_current
-            && output_applied
+            && self.output_applied(read, now)
             && response
                 .key
                 .as_deref()
                 .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))
+    }
+
+    /// Whether what the program wrote by `now` counts as applied, so that a
+    /// key goes to the dialog the Host sees: the read settled, or the program
+    /// wrote nothing for `ANSWER_QUIET`. The one proof for an approval's
+    /// answer and for the person's own keys (`read_without_settling`).
+    fn output_applied(&self, read: ProgramStatusRead, now: Instant) -> bool {
+        read == ProgramStatusRead::Settled
+            || self
+                .last_output_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET)
+    }
+
+    /// How a Host that can not settle the program's output (Windows) read it
+    /// before a write at `now`: `Settled` while the program reports a dialog
+    /// open and was quiet (`output_applied`), as the Unix Host settles only
+    /// while it sees a dialog. The confirmation of a sign-in proves nothing
+    /// here, as no program report says it is still drawn.
+    ///
+    /// A key that may have closed the dialog is written before the program
+    /// says so, and the program is still quiet right after it. What follows
+    /// that key is then no answer of the same dialog
+    /// (`dialog_awaits_its_answer`): text is the person's own, and an Enter
+    /// after keys the Host can not count is a prompt (`submitted_input`).
+    #[must_use]
+    pub fn read_without_settling(&self, now: Instant) -> ProgramStatusRead {
+        if self.program_reports_blocked() && self.output_applied(ProgramStatusRead::Unsettled, now)
+        {
+            ProgramStatusRead::Settled
+        } else {
+            ProgramStatusRead::Unsettled
+        }
     }
 
     /// Whether `response` waits at `now` before its key is written: the

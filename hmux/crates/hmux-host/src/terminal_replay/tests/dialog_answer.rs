@@ -1234,3 +1234,38 @@ fn keys_that_may_have_reached_the_prompt_stay_a_draft() {
         );
     }
 }
+
+/// A Host that can not settle the program's output (Windows) reads a dialog
+/// settled once the program wrote nothing for as long as a card's answer
+/// waits, and only while the program itself reports that dialog open.
+#[test]
+fn a_host_that_can_not_settle_reads_a_reported_dialog_once_the_program_is_quiet() {
+    use ProgramStatusRead::{Settled, Unsettled};
+
+    let (mut replay, _) = turn_ended();
+    let shown = Instant::now();
+    let after = |ms| shown + Duration::from_millis(ms);
+    assert_eq!(
+        replay.read_without_settling(after(60_000)),
+        Unsettled,
+        "the program reports nothing"
+    );
+    replay.ingest_output_at(DIALOG_OPEN, shown).unwrap();
+    for (ms, read) in [(0, Unsettled), (249, Unsettled), (250, Settled)] {
+        assert_eq!(replay.read_without_settling(after(ms)), read, "{ms} ms");
+    }
+    replay
+        .ingest_output_at(b"any output at all", after(1_000))
+        .unwrap();
+    for (ms, read) in [(1_000, Unsettled), (1_249, Unsettled), (1_250, Settled)] {
+        assert_eq!(replay.read_without_settling(after(ms)), read, "{ms} ms");
+    }
+    for closed in [WORKING, DONE] {
+        replay.ingest_output_at(closed, after(2_000)).unwrap();
+        assert_eq!(
+            replay.read_without_settling(after(60_000)),
+            Unsettled,
+            "the dialog closed"
+        );
+    }
+}
