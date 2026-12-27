@@ -911,7 +911,7 @@ pub(crate) fn account_folder_environment(
 
 /// One registered account whose folder holds conflicting own entries where
 /// Dure links shared provider state, served by `provider_recovery.get` (#3530).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BlockedProfileV1 {
     #[serde(flatten)]
