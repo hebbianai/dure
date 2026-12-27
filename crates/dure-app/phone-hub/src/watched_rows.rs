@@ -201,6 +201,9 @@ pub struct Recovery {
     /// The error each Agent's recovery was last done with; none when it
     /// could not be read, and then no error waits for what recovery says.
     pub faults_over: Option<HashMap<String, row_state::FaultOver>>,
+    /// When the usage limit a chat agent's last turn stopped at resets, in
+    /// Unix milliseconds (#4588).
+    pub limit_resets_at_ms: HashMap<String, u64>,
     /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
     /// listing says it.
     pub resting_sessions: HashMap<SessionKey, Rest>,
@@ -638,14 +641,15 @@ impl WatchedRows {
     /// Gives each of this box's chat `rows` that `screen` does not hold its
     /// state and its activity time, with `states`, while a feed tells them:
     /// the state by the rule a Host's reading goes by, the time of its
-    /// timeline's newest committed row that marks activity, and when recovery
-    /// continues it. A chat agent's row carries no approval, as on the
-    /// desktop. With the backend's `marks`, it says how far it was read in
-    /// the count the feed told ([`read_of`]). Without a feed, or a row a
-    /// feed did not tell, it is as the hub keeps it. Each row of this
-    /// backend, one the screen holds too, says when its agent's last cloud
-    /// turn is unconfirmed, and then has a time where nothing else gives it
-    /// one.
+    /// timeline's newest committed row that marks activity, when recovery
+    /// continues it, and when the limit that stopped it resets, which one
+    /// that rests after it says without a feed's word. A chat agent's row
+    /// carries no approval, as on the desktop. With the backend's `marks`, it
+    /// says how far it was read in the count the feed told ([`read_of`]).
+    /// Without a feed, or a row a feed did not tell, it is as the hub keeps it.
+    /// Each row of this backend, one the screen holds too, says when its
+    /// agent's last cloud turn is unconfirmed, and then has a time where
+    /// nothing else gives it one.
     pub fn serve_chats(
         &self,
         rows: &mut [HubChatSession],
@@ -676,26 +680,31 @@ impl WatchedRows {
             if screen.holds(&row.agent_id) {
                 continue;
             }
-            let Some(chat) = held.chats.get(&row.agent_id) else {
-                continue;
-            };
-            let shows = row_state::shows(&chat.reading, None, None);
-            let presentation = row
-                .presentation
-                .get_or_insert_with(SessionPresentation::default);
-            // One that rests after a failure still says so (`Rest`).
-            if presentation.resting_since_ms.is_none() {
-                presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            if let Some(chat) = held.chats.get(&row.agent_id) {
+                let shows = row_state::shows(&chat.reading, None, None);
+                let presentation = row
+                    .presentation
+                    .get_or_insert_with(SessionPresentation::default);
+                // One that rests after a failure still says so (`Rest`).
+                if presentation.resting_since_ms.is_none() {
+                    presentation.display_state = Some(shows.display_state.as_str().to_owned());
+                }
+                presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
+                presentation.signed_out = None;
+                presentation.switching_account = None;
+                presentation.terminal_dialog = None;
+                presentation.held_prompts = None;
+                presentation.activity_at = chat.activity_at_ms;
+                presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+                presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
+                presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
             }
-            presentation.compacting_since_ms = chat.reading.compacting_since_unix_ms;
-            presentation.signed_out = None;
-            presentation.switching_account = None;
-            presentation.terminal_dialog = None;
-            presentation.held_prompts = None;
-            presentation.activity_at = chat.activity_at_ms;
-            presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
-            presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
-            presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
+            // No feed tells of one that rests, which stands on its failure too.
+            if let Some(presentation) = &mut row.presentation {
+                let failed = presentation.display_state.as_deref() == Some("error");
+                let resets_at_ms = recovery.limit_resets_at_ms.get(&row.agent_id);
+                presentation.limit_resets_at_ms = resets_at_ms.copied().filter(|_| failed);
+            }
         }
     }
 

@@ -25,6 +25,8 @@ pub(crate) const SUGGEST_NAME: &str = "agent_spawn.suggest_name";
 pub(crate) const CAPABILITY: &str = "agent_spawn.start.v1";
 
 mod attachments;
+mod destination;
+pub(crate) use destination::{CHOOSE_PLACE, CHOOSE_PLACE_CHECKS, choose_place, proven_environment};
 mod environments;
 pub(crate) use environments::{CLOUD_ENVIRONMENTS, cloud_environments};
 mod place;

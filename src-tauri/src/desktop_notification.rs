@@ -20,6 +20,9 @@ pub(crate) const SYSTEM_DEFAULT_SOUND_MARKER: &str = "__dure_system_default__";
 pub(crate) enum NativeNotificationSound<'a> {
     Silent,
     Default,
+    // Windows uses its default toast sound for named macOS sounds, so the name
+    // is read only on macOS and Linux.
+    #[cfg_attr(windows, allow(dead_code))]
     Named(&'a str),
 }
 
@@ -33,6 +36,9 @@ pub(crate) fn native_notification_sound(sound: Option<&str>) -> NativeNotificati
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
+// Only macOS queries an OS permission state other than Authorized; Linux still
+// constructs Unknown in notification_click_qa, whereas Windows does not build it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum NotificationAuthorization {
     Authorized,
     Denied,
@@ -545,7 +551,14 @@ fn send(
     event_id: Option<&str>,
     _target: Option<&NotificationTarget>,
 ) -> Result<(), String> {
-    crate::freedesktop_notifications::dispatch(title, body, sound, event_id)
+    #[cfg(windows)]
+    {
+        crate::windows_notifications::dispatch(title, body, sound, event_id)
+    }
+    #[cfg(not(windows))]
+    {
+        crate::freedesktop_notifications::dispatch(title, body, sound, event_id)
+    }
 }
 
 #[tauri::command(async)]

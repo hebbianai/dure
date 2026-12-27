@@ -359,12 +359,18 @@ pub struct SessionPresentation {
         deserialize_with = "readable_fault"
     )]
     pub recovery_fault: Option<SessionRecoveryFault>,
-    /// When the Agent's model group's usage limit resets, in Unix
-    /// milliseconds, while recovery is off and nothing continues it by itself
-    /// (`agent_recovery.waits`'s `limitsReached`). The phone shows it only
-    /// while the reset time is in the future. Absent otherwise and from older
-    /// desktops; an older phone ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// When the usage limit that stopped the Agent resets, in Unix
+    /// milliseconds: a terminal Agent's model group's, while recovery is off
+    /// and nothing continues it by itself (`agent_recovery.waits`'s
+    /// `limitsReached`), or a Chat Agent's, while it is in error (its
+    /// `chatLimitsReached`, #4588). The phone shows it only while the reset
+    /// time is in the future. Absent otherwise and from older desktops, and
+    /// an odd value reads as absent; an older phone ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_unix_ms"
+    )]
     pub limit_resets_at_ms: Option<u64>,
     /// Since when the Agent rests, in Unix milliseconds (#3928): its backend
     /// stopped it while it was idle and kept its conversation, and a message
@@ -1360,6 +1366,21 @@ mod tests {
                 .get("limitResetsAtMs")
                 .is_none()
         );
+
+        for odd in [
+            "null",
+            "0",
+            "-1",
+            "1.5",
+            "8640000000000001",
+            r#""soon""#,
+            "{}",
+        ] {
+            let read = serde_json::from_str::<SessionPresentation>(&format!(
+                r#"{{"displayState":"error","limitResetsAtMs":{odd}}}"#
+            ));
+            assert_eq!(read.unwrap().limit_resets_at_ms, None, "{odd}");
+        }
     }
 
     #[test]

@@ -64,8 +64,8 @@ export interface HomeRow extends SpacesFacetSource, LiveTurn {
 	/** That it goes on by itself after a fault that passes (#4529), as its
 	 * computer says, and why it was cut off (`goesOnAfterFault`). */
 	readonly recoveryFault?: SessionPresentation["recoveryFault"];
-	/** When the agent's model group's usage limit resets while recovery is off
-	 * and nothing continues it by itself (#2170). */
+	/** When the usage limit that stopped the agent resets: a terminal agent's
+	 * that nothing continues by itself (#2170), or a Chat agent's (#4588). */
 	readonly limitResetsAtMs?: number;
 	/** Since when the agent rests (#3928), as its computer says: a message
 	 * wakes it. */

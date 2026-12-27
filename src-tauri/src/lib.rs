@@ -5,6 +5,7 @@ mod resources;
 mod agent_naming;
 mod agent_notice;
 mod agent_registry;
+mod awake;
 mod app_channel;
 mod app_instance;
 mod app_update;
@@ -166,6 +167,8 @@ mod volume_identity;
 mod working_directory;
 #[cfg(test)]
 mod windows_managed_provider_launch;
+#[cfg(test)]
+mod windows_notifications;
 
 #[cfg(test)]
 mod capabilities_tests;
@@ -2273,6 +2276,7 @@ pub fn run() {
         .setup(move |app| {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
+            awake::start(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
             ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());

@@ -37,6 +37,7 @@ use crate::agent_conversation_outcome::{
     CLOUD_TURN_ROWS, ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime,
     cloud_turn_unconfirmed, latest_turn_completed, read_tail,
 };
+use crate::chat_limits::stopped_at_limit;
 use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
@@ -479,7 +480,12 @@ async fn observe_with(
     agent_id: &AgentIdV1,
     cloud_turns: bool,
 ) -> Result<Option<AgentActivityV1>, String> {
-    let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
+    let runtime = chat_runtime(store, agent_id).await?;
+    if !matches!(runtime, Some(ChatRuntime::Running(_))) {
+        let rests = runtime.as_ref().is_some_and(ChatRuntime::rests_at_limit);
+        runtimes.note_limit_stop(agent_id, rests);
+    }
+    let (lifecycle, binding) = match runtime {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
         Some(
@@ -541,6 +547,7 @@ async fn activity(
             .await
             .map_err(unavailable)?
             .ok_or_else(|| "agent_activity_binding_changed".to_string())?;
+        runtimes.note_limit_stop(&binding.agent_id, stopped_at_limit(&page));
         if in_cloud {
             unconfirmed = cloud_turn_unconfirmed(&page, true);
             let older = page.rows.len().saturating_sub(ACTIVITY_ROWS);

@@ -42,7 +42,8 @@
  * - `asks-failed`: the agent's last turn failed (#4290) on a lost connection,
  *   which the phone can send again; `asks-failed-refused`: that did not go;
  *   `asks-failed-signin`: on a sign-in; `asks-failed-limit`: on a usage
- *   limit, with the account switch the computer offers; `asks-failed-cloud`: in Codex Cloud,
+ *   limit, with the account switch the computer offers, which resets in
+ *   `&limit=<minutes>`; `asks-failed-cloud`: in Codex Cloud,
  *   with its sentence; `asks-failed-unknown`: for a reason nobody knows;
  *   `asks-failed-resting`: the agent rests since; `asks-failed-terminal`: a
  *   terminal agent's.
@@ -525,6 +526,7 @@ const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubPr
 		agentId: "agent-login",
 		...(scene.startsWith("goes-on") ? { recoveryFault: scene === "goes-on-unknown" ? {} : { cause: "connection_lost" } } : {}),
 		...(scene === "goes-on" || scene === "goes-on-unknown" ? { continuesAtMs: now + MINUTE } : {}),
+		...(query.has("limit") ? { limitResetsAtMs: now + Number(query.get("limit")) * MINUTE } : {}),
 		...(scene === "asks-failed-resting" ? { restingSinceMs: now - 60 * MINUTE } : {}),
 		question: {
 			attentionId: "attention-2",
