@@ -14,7 +14,7 @@ When you write to the person, choose the form that fits:
 |---|---|
 | a choice for them | a `dure` block at the end of your response, or `dure notify --option A --option B -- "question"`; not a numbered list |
 | a value you need from them | `dure notify --field NAME -- "question"` |
-| a picture, page or document | `dure notify --file PATH -- "what it shows"` |
+| a picture, page or document | a line `file: PATH` in the `dure` block, or `dure notify --file PATH -- "what it shows"` |
 | over a minute of work on their message | `dure notify --progress -- "one line"`, before you start |
 | several things to compare | a Markdown table |
 
@@ -28,11 +28,12 @@ know now (a blocker, the end of long work), tell them with `dure notify "..."`.
 The guide says when to stay quiet.
 
 When a message of theirs says that your final response returns by itself, it
-can end with a question. The block is the last thing in the response, and the
-person sees its choices as buttons:
+can end with files, a question or both. The block is the last thing in the
+response. The person sees the files, and the choices as buttons:
 
 ````text
 ```dure
+file: sales-by-month.png
 question: Which version goes in the report?
 - The chart
 - Only a table

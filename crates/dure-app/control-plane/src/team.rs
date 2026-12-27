@@ -38,7 +38,8 @@ pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use personal::{
     AnsweredBy, Beginning, Carried, Decided, Due, Mention, Offered, Opened, PersonalError,
-    PersonalWorkspace, Planned, Reading, Said, SecretState, UNCONFIRMED, UploadError, Who,
+    PersonalWorkspace, Planned, Reading, Said, SecretState, Turn, TurnSaid, UNCONFIRMED,
+    UploadError, Who,
 };
 pub(crate) use ports::{holds, system_clock};
 pub(crate) use trouble::record_work_failed;

@@ -170,6 +170,20 @@ impl Entry {
         }
     }
 
+    /// Whether another account may put something in this folder, or change
+    /// this file: its group or others may write. On Windows, any access of
+    /// another account's counts.
+    #[must_use]
+    pub fn others_may_write(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            self.metadata.mode() & 0o022 != 0
+        }
+        #[cfg(windows)]
+        return !self.kept_from_others();
+    }
+
     /// Whether its access list lets nobody else open it, whoever owns it.
     #[cfg(windows)]
     pub(crate) fn kept_from_others(&self) -> bool {

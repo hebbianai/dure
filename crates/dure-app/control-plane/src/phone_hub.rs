@@ -60,6 +60,7 @@
 
 mod alerts;
 mod answer_block;
+pub(crate) mod answer_files;
 mod chat_watch;
 mod chats;
 mod held_pushes;

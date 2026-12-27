@@ -1161,6 +1161,7 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     // It names the form for each kind of answer (#4479).
     for form in [
         "end your response with a fenced code block marked `dure`",
+        "`file: <path>`",
         "`dure notify --permission --option A --option B -- <question>`",
         "`dure notify --file PATH -- <text>`",
         "`dure notify --progress -- <one line>`",

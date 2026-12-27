@@ -1,9 +1,10 @@
-//! A question at the end of an agent's final response (#4479): one fenced
-//! block marked `dure`, which goes to the person as the card `dure notify
-//! --option` asks with.
+//! What an agent's final response hands its person besides words (#4479): one
+//! fenced block marked `dure`, which goes as the card `dure notify --option`
+//! asks with and the files `dure notify --file` sends.
 //!
 //! ````text
 //! ```dure
+//! file: sales-by-month.png
 //! question: Which version goes in the report?
 //! - This chart
 //! - Only a table
@@ -14,41 +15,48 @@
 //! numbered list is never taken for a question. A block with anything in it
 //! that is not known here stays in the text as it was written, so nothing an
 //! agent said is lost and no half of a question is asked. What a question may
-//! hold is the host's to decide, as for any other ([`dure_team::ask`]).
+//! hold is the host's to decide, as for any other ([`dure_team::ask`]), and
+//! which files may be read is [`super::answer_files`]'s.
 
 use dure_team::ask::{AskField, AskOption, AskResponse, Question};
+use dure_team::file::MAX_ATTACHMENTS;
 
 /// The word that marks the block.
 const MARK: &str = "dure";
 
-/// A response that ends with a question.
+/// A response that ends with a block.
 #[derive(Debug, Eq, PartialEq)]
-pub(super) struct Asking<'a> {
+pub(super) struct Block<'a> {
     /// What the response says before its block.
     pub(super) words: &'a str,
-    /// The question in words.
-    pub(super) asked: &'a str,
-    /// What the person can answer it with.
-    pub(super) question: Question,
+    /// The paths of its files, as they were written.
+    pub(super) files: Vec<&'a str>,
+    /// The question in words, and what the person can answer it with.
+    pub(super) asks: Option<(&'a str, Question)>,
 }
 
-impl Asking<'_> {
-    /// The message's text, at most `most` bytes: the words, then the question
-    /// right above its choices. Words that are too long give way to it.
-    pub(super) fn body(&self, most: usize) -> String {
-        if self.words.is_empty() {
-            return self.asked.to_owned();
-        }
-        let room = most.saturating_sub(self.asked.len() + 2);
-        let (words, _) = crate::agent_final_response::cut(self.words, room);
-        format!("{}\n\n{}", words.trim_end(), self.asked)
+impl Block<'_> {
+    /// The message's text, at most `most` bytes: the words, what became of
+    /// files that were `not_sent`, then the question right above its choices.
+    /// Words that are too long give way to the rest.
+    pub(super) fn body(&self, not_sent: &[String], most: usize) -> String {
+        let asked = self.asks.iter().map(|(asked, _)| (*asked).to_owned());
+        let not_sent = (!not_sent.is_empty()).then(|| not_sent.join("\n"));
+        let rest: Vec<String> = not_sent.into_iter().chain(asked).collect();
+        let rest = rest.join("\n\n");
+        let room = most.saturating_sub(rest.len() + 2);
+        let words = crate::agent_final_response::cut(self.words, room).0;
+        let parts = [words.trim_end(), &rest];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        parts.collect::<Vec<_>>().join("\n\n")
     }
 }
 
-/// The question `response` ends with. None when it ends with none, or with
-/// one that can't be read whole.
-pub(super) fn read(response: &str) -> Option<Asking<'_>> {
+/// The block `response` ends with. None when it ends with none, or with one
+/// that can't be read whole.
+pub(super) fn read(response: &str) -> Option<Block<'_>> {
     let (words, block) = last_block(response)?;
+    let mut files = Vec::new();
     let mut asked = None;
     let mut many = None;
     let mut options = Vec::new();
@@ -65,6 +73,7 @@ pub(super) fn read(response: &str) -> Option<Asking<'_>> {
         let (name, value) = line.split_once(':')?;
         let value = value.trim();
         match name {
+            "file" if files.len() < MAX_ATTACHMENTS && !value.is_empty() => files.push(value),
             "question" if asked.is_none() && !value.is_empty() => asked = Some(value),
             "many" if many.is_none() => {
                 many = Some(match value {
@@ -97,15 +106,24 @@ pub(super) fn read(response: &str) -> Option<Asking<'_>> {
             options,
         },
         (0, 1..) if many.is_none() => AskResponse::Fields { fields },
+        // Files alone ask nothing.
+        (0, 0) if many.is_none() && asked.is_none() && !files.is_empty() => {
+            return Some(Block {
+                words,
+                files,
+                asks: None,
+            });
+        }
         _ => return None,
     };
-    Some(Asking {
+    let question = Question {
+        response: Some(response),
+        ..Question::default()
+    };
+    Some(Block {
         words,
-        asked: asked?,
-        question: Question {
-            response: Some(response),
-            ..Question::default()
-        },
+        files,
+        asks: Some((asked?, question)),
     })
 }
 
@@ -173,8 +191,8 @@ impl<'a> Fence<'a> {
 mod tests {
     use super::*;
 
-    fn labels(asking: &Asking<'_>) -> Vec<String> {
-        match asking.question.response.as_ref().unwrap() {
+    fn labels(block: &Block<'_>) -> Vec<String> {
+        match block.asks.as_ref().unwrap().1.response.as_ref().unwrap() {
             AskResponse::Select { options, .. } => {
                 options.iter().map(|it| it.label.clone()).collect()
             }
@@ -192,24 +210,27 @@ mod tests {
                         - The chart\n- Only a table\n```\n";
         let asking = read(response).unwrap();
         assert_eq!(asking.words, "Online passed the shop.");
-        assert_eq!(asking.asked, "Which one: chart or table?");
-        assert_eq!(labels(&asking), ["The chart", "Only a table"]);
-        assert!(!asking.question.permission);
         assert_eq!(
-            asking.body(1000),
+            asking.asks.as_ref().unwrap().0,
+            "Which one: chart or table?"
+        );
+        assert_eq!(labels(&asking), ["The chart", "Only a table"]);
+        assert!(!asking.asks.as_ref().unwrap().1.permission);
+        assert_eq!(
+            asking.body(&[], 1000),
             "Online passed the shop.\n\nWhich one: chart or table?"
         );
         // Words that are too long give way, the question never does.
-        assert_eq!(asking.body(32), "Onli\n\nWhich one: chart or table?");
+        assert_eq!(asking.body(&[], 32), "Onli\n\nWhich one: chart or table?");
     }
 
     #[test]
     fn many_and_fields_are_read_as_the_command_reads_them() {
         let many = read("```dure\nquestion: Which?\nmany: yes\n- A\n- B\n- C\n```").unwrap();
         assert_eq!(many.words, "");
-        assert_eq!(many.body(100), "Which?");
+        assert_eq!(many.body(&[], 100), "Which?");
         assert!(matches!(
-            many.question.response,
+            many.asks.unwrap().1.response,
             Some(AskResponse::Select {
                 min_selections: 1,
                 max_selections: 3,
@@ -219,6 +240,21 @@ mod tests {
         let form =
             read("~~~ dure\r\nquestion: When?\r\nfield: Day = Friday\r\nfield: Time =\r\n~~~");
         assert_eq!(labels(&form.unwrap()), ["Day=Friday", "Time="]);
+    }
+
+    #[test]
+    fn files_go_with_a_question_or_alone() {
+        let alone = read("It is ready.\n```dure\nfile: out/a b.png\nfile: c.pdf\n```").unwrap();
+        assert_eq!(alone.files, ["out/a b.png", "c.pdf"]);
+        assert_eq!(alone.asks, None);
+        assert_eq!(alone.body(&[], 100), "It is ready.");
+        let both = read("Done.\n```dure\nfile: a.png\nquestion: Which?\n- A\n- B\n```").unwrap();
+        assert_eq!(both.files, ["a.png"]);
+        let not_sent = ["File not sent: a.png (it is empty).".to_owned()];
+        assert_eq!(
+            both.body(&not_sent, 100),
+            "Done.\n\nFile not sent: a.png (it is empty).\n\nWhich?"
+        );
     }
 
     #[test]
@@ -234,7 +270,8 @@ mod tests {
             format!("    {}", block.replace('\n', "\n    ")),
             // What it does not know, or can't make a question of.
             block.replace("- B", "permission: yes\n- B"),
-            block.replace("- B", "file: /etc/hosts\n- B"),
+            block.replace("- B", "file:\n- B"),
+            block.replace("- B", &format!("{}- B", "file: a.png\n".repeat(11))),
             block.replace("- B", "and B"),
             block.replace("- B", "field: C"),
             block.replace("- B", "many: maybe\n- B"),

@@ -7,23 +7,31 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use crate::Entry;
 use crate::entry::refused;
 
-pub(super) fn open(root: &Path, folders: &[&OsStr], file_name: &OsStr) -> io::Result<File> {
+pub(super) fn open(
+    root: &Path,
+    folders: &[&OsStr],
+    file_name: &OsStr,
+    judge: &dyn Fn(usize, &Entry) -> io::Result<()>,
+) -> io::Result<File> {
     let root_path = c_string(root.as_os_str())?;
     // SAFETY: `root_path` is a valid C string for the call.
-    let mut folder = owned(unsafe {
+    let mut folder = File::from(owned(unsafe {
         libc::open(
             root_path.as_ptr(),
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
         )
-    })?;
-    for name in folders {
-        folder = open_at(
+    })?);
+    judge(0, &Entry::of(&folder)?)?;
+    for (above, name) in folders.iter().enumerate() {
+        folder = File::from(open_at(
             folder.as_raw_fd(),
             name,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )?;
+        )?);
+        judge(above + 1, &Entry::of(&folder)?)?;
     }
     open_at(
         folder.as_raw_fd(),

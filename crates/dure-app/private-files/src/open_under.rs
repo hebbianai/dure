@@ -23,6 +23,20 @@ const MAX_DEPTH: usize = 16;
 /// part on the way is not a folder, or the file is not a plain file this
 /// account owns. A missing part is `NotFound`.
 pub fn open_owned_file_under(root: &Path, relative: &Path) -> io::Result<File> {
+    open_owned_file_judged(root, relative, |_, _| Ok(()))
+}
+
+/// [`open_owned_file_under`], where `judge` also has a say about each folder
+/// on the way: `root` first, as 0, then each one below it by its depth, as it
+/// stands open. What `judge` refuses is not walked through.
+///
+/// # Errors
+/// Those of [`open_owned_file_under`], and what `judge` answers.
+pub fn open_owned_file_judged(
+    root: &Path,
+    relative: &Path,
+    judge: impl Fn(usize, &Entry) -> io::Result<()>,
+) -> io::Result<File> {
     let mut parts = Vec::new();
     for component in relative.components() {
         match component {
@@ -47,7 +61,7 @@ pub fn open_owned_file_under(root: &Path, relative: &Path) -> io::Result<File> {
             "the path is too deep",
         ));
     }
-    let file = imp::open(root, folders, file_name)?;
+    let file = imp::open(root, folders, file_name, &judge)?;
     let entry = Entry::of(&file)?;
     if !entry.metadata().is_file() {
         return Err(refused("the path names no plain file"));
@@ -95,6 +109,28 @@ mod tests {
             kind(read(root.path(), "phone-1/missing.png")),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn asks_about_each_folder_on_the_way() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("a/b")).unwrap();
+        fs::write(root.path().join("a/b/picture.png"), "picture").unwrap();
+        let path = Path::new("a/b/picture.png");
+        for last in 0..3 {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let opened = open_owned_file_judged(root.path(), path, |depth, folder| {
+                asked.borrow_mut().push(depth);
+                assert!(folder.metadata().is_dir());
+                if depth == last {
+                    return Err(refused("not here"));
+                }
+                Ok(())
+            });
+            assert_eq!(opened.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(asked.into_inner(), (0..=last).collect::<Vec<_>>());
+        }
+        assert!(open_owned_file_judged(root.path(), path, |_, _| Ok(())).is_ok());
     }
 
     #[test]

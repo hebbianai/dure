@@ -12,7 +12,7 @@ use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
-use crate::team::{Decided, Opened, PersonalError, Who};
+use crate::team::{Decided, Opened, PersonalError, Turn, TurnSaid, Who};
 use crate::{ServiceState, agent_start, caller_agent_claim::CallerAgentClaimV1};
 
 use super::personal_direct::KeptAt;
@@ -35,10 +35,12 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
     let (delivery, choice, instead) = if auto_reply {
         (
             "Your final response returns to this conversation automatically, as text.",
-            "end your response with a fenced code block marked `dure` that holds `question: \
-             <question>` and 2 to 6 lines `- <choice>`, not a numbered list. One that asks leave \
-             to spend, delete, publish, give access or sign in: `dure notify --permission --option \
-             A --option B -- <question>`.",
+            "A choice for the person, or a picture, page or document: end your response with a \
+             fenced code block marked `dure`. It holds a line `file: <path>` for each file, and \
+             `question: <question>` with 2 to 6 lines `- <choice>`, not a numbered list. A file \
+             outside your working folder and temporary folder: `dure notify --file PATH -- \
+             <text>`. A question that asks leave to spend, delete, publish, give access or sign \
+             in: `dure notify --permission --option A --option B -- <question>`.",
             " Once a message by `dure notify` without `--progress` is kept, your final response is \
              not sent: put your whole answer in that message.",
         )
@@ -47,15 +49,15 @@ pub(super) fn how_to_answer(auto_reply: bool) -> String {
         (
             "Your terminal response is not sent to this conversation automatically. To answer the \
              user, run `dure notify -- <text>`.",
-            "`dure notify --option A --option B -- <question>`, not a numbered list; add \
-             `--permission` only when it asks leave to spend, delete, publish, give access or sign \
-             in.",
+            "A choice for the person: `dure notify --option A --option B -- <question>`, not a \
+             numbered list; add `--permission` only when it asks leave to spend, delete, \
+             publish, give access or sign in. A picture, page or document: `dure notify --file \
+             PATH -- <text>`.",
             "",
         )
     };
     format!(
-        "{delivery} Use the form that fits. A choice for the person: {choice} A picture, page or \
-         document: `dure notify --file PATH -- <text>`. More than a minute of work: first `dure \
+        "{delivery} Use the form that fits. {choice} More than a minute of work: first `dure \
          notify --progress -- <one line>`. Several things compared: a table. Give a command the \
          person should run in a fenced code block of its own: the exact text to paste, without \
          `$`. Say why first.{instead} A kept message can be read even when nobody was notified: \
@@ -603,39 +605,53 @@ pub(crate) async fn conclude(
     else {
         return Ok(TurnAnswer::NoText);
     };
-    let client_id = client_id(agent.as_str(), &turn.key, received);
+    let kept = Turn {
+        home: home.clone(),
+        agent: agent_ref,
+        conversation: conversation.clone(),
+        received_seq: received,
+        client_id: client_id(agent.as_str(), &turn.key, received),
+        next_start: next,
+    };
     let claim = CallerAgentClaimV1 {
         agent_id: Some(agent.clone()),
         session: None,
     };
-    let whole = cut(text, MAX_BODY_BYTES).0.to_owned();
-    let mut said = (whole.clone(), None);
-    if let Some(asking) = super::answer_block::read(text) {
-        let mut question = asking.question.clone();
-        // As for `dure notify`, only this backend names the project.
-        if let Some(sender) = super::notices::resolve(state, &claim).await {
-            question.project = super::notices::project_of(state, &sender).await;
+    let mut said = TurnSaid {
+        text: cut(text, MAX_BODY_BYTES).0.to_owned(),
+        ..TurnSaid::default()
+    };
+    let as_written = said.text.clone();
+    if let Some(block) = super::answer_block::read(text) {
+        // One already answered reads no file again.
+        if !opened.turn_waits(kept.clone()).await? {
+            return Ok(TurnAnswer::Skipped);
         }
-        said = (asking.body(MAX_BODY_BYTES), Some(question));
-    }
-    let received_at = (conversation.clone(), received);
-    let mut posted = opened
-        .answer_turn(
-            home,
-            agent_ref.clone(),
-            received_at.clone(),
-            said.clone(),
-            client_id.clone(),
-            next,
+        let sender = super::notices::resolve(state, &claim).await;
+        let sent = super::answer_files::send(
+            state,
+            opened,
+            &kept,
+            sender.as_ref(),
+            turn.finished_at_ms,
+            &block.files,
         )
-        .await?;
+        .await;
+        said.text = block.body(&sent.not_sent, MAX_BODY_BYTES);
+        said.attachments = sent.attachments;
+        said.ask = block.asks.map(|(_, question)| question);
+        // As for `dure notify`, only this backend names the project.
+        if let (Some(question), Some(sender)) = (&mut said.ask, &sender) {
+            question.project = super::notices::project_of(state, sender).await;
+        }
+    }
+    let mut posted = opened.answer_turn(kept.clone(), said.clone()).await?;
     // A question the host does not take, such as one with a single choice,
     // is no reason to lose the answer: it goes as it was written.
-    if said.1.is_some() && matches!(posted, Decided::Refused(Refusal::InvalidAsk(_))) {
-        said = (whole, None);
-        posted = opened
-            .answer_turn(home, agent_ref, received_at, said.clone(), client_id, next)
-            .await?;
+    if said.ask.is_some() && matches!(posted, Decided::Refused(Refusal::InvalidAsk(_))) {
+        said.ask = None;
+        said.text = as_written;
+        posted = opened.answer_turn(kept, said.clone()).await?;
     }
     let seq = match posted {
         Decided::Done(Some(seq)) => seq,
@@ -663,7 +679,7 @@ pub(crate) async fn conclude(
         super::notices::alert_kept(
             state,
             &sender,
-            &said.0,
+            &said.text,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,
