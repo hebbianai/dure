@@ -937,3 +937,36 @@ it.each(["terminal", "chat"])("keeps a %s agent's limit without a cause to its m
 	await waitFor(() => expect(second.result.current.view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: full } }));
 	second.unmount();
 });
+
+it("keeps the limits of two agents that stopped on one login, each to its group (#4621)", async () => {
+	const at = Date.now();
+	const quotaGroups = ["Gemini Models", "Claude and GPT models"];
+	const usage = (credentialId: string) => ({
+		credentialId,
+		usage: {
+			capturedAtMs: at - 600_000,
+			groupWindows: quotaGroups.map((group) => ({ group, window: "5h", usedPercent: 40, resetsAtMs: at + 3_600_000, capturedAtMs: at - 600_000 })),
+			quotaGroups,
+		},
+	});
+	// The login both stopped on isn't read; another names the groups.
+	vi.mocked(usageRecent).mockResolvedValue({ antigravityLogins: [usage("agy-two-other")] } as unknown as Awaited<ReturnType<typeof usageRecent>>);
+	const pool = ["agy-two", "agy-two-other"].map((id) => ({ id, provider: "antigravity" as const, name: id, dir: `/fixture/${id}` }));
+	const stopped = (agentId: string, model: string, createdAtMs: number, currentCredentialId = "agy-two") => ({
+		...input(), agentId, model, currentCredentialId, provider: "antigravity" as const, pool,
+		failure: { itemId: agentId, createdAtMs, reason: "usage_limit" as const },
+	});
+	const gemini = stopped("two-gemini", "gemini-4-neon", at - 60_000);
+	const claude = stopped("two-claude", "claude-opus-5.5", at - 50_000);
+	const both = renderHook(() => [useUsageLimitHandoff(gemini), useUsageLimitHandoff(claude)] as const);
+	await waitFor(() => {
+		for (const { view } of both.result.current) expect(view).toMatchObject({ decision: { kind: "handoff", targetCredentialId: "agy-two-other" } });
+	});
+	both.unmount();
+	for (const model of ["gemini-4-neon", "claude-opus-5.5"]) {
+		const next = stopped(`two-next-${model}`, model, at - 40_000, "agy-two-other");
+		const shown = renderHook(() => useUsageLimitHandoff(next));
+		await waitFor(() => expect(shown.result.current.view, model).toMatchObject({ decision: { kind: "refused" } }));
+		shown.unmount();
+	}
+});

@@ -28,14 +28,13 @@ export function failureLimitOf({
 	// turn, also while the reading is from before it was full. A later reading
 	// that shows only another one full says the model has changed since.
 	if (observed?.groups) {
+		// Too many requests at once isn't a used-up group.
+		if (reason !== "usage_limit") return undefined;
 		const { own, names, withRoom, full: usedUp, readAtMs } = observed.groups;
 		const readSince = failedAtMs !== undefined && readAtMs !== null && readAtMs >= failedAtMs;
-		const atLimit = reason === "usage_limit";
 		const stopped =
 			usedUp.find(({ group }) => group === own) ??
-			(atLimit && readSince && usedUp.length === 1 ? usedUp[0] : undefined);
-		// Too many requests at once isn't a used-up group.
-		if (!stopped && !atLimit) return undefined;
+			(readSince && usedUp.length === 1 ? usedUp[0] : undefined);
 		return {
 			model: stopped?.group ?? own,
 			groups: { names, withRoom },

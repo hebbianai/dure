@@ -41,10 +41,10 @@ describe("the limit that stopped a turn (#4493)", () => {
 			expect(limitOf(claude, 50, [{ group: gemini, resetsAtMs: 900 }], [claude])).toMatchObject({ model: claude });
 		});
 
-		it("is none for too many requests at once, while the model's group has room", () => {
+		it("is none for too many requests at once, also where the model's group is full", () => {
 			expect(limitOf(claude, 200, [], names, "rate_limit")).toBeUndefined();
 			expect(limitOf(claude, 200, [{ group: gemini }], [claude], "rate_limit")).toBeUndefined();
-			expect(limitOf(claude, 200, [{ group: claude }], [gemini], "rate_limit")).toMatchObject({ model: claude });
+			expect(limitOf(claude, 200, [{ group: claude }], [gemini], "rate_limit")).toBeUndefined();
 		});
 
 		it("stays the one that is full once the agent's model has changed", () => {

@@ -19,10 +19,6 @@ const useKnownLimits = create<Record<string, { readonly credentialId: string | u
 );
 const REMEMBERED_LIMITS = 64;
 
-export function resetFailureLimitsForTest(): void {
-	useKnownLimits.setState({}, true);
-}
-
 /** The limit `failure` reached, for every surface that says why the turn
  * stopped (#4493). Once known it stays that failure's: the agent may already run on another account or model. */
 export function useFailureLimit({
@@ -71,27 +67,27 @@ export function useFailureLimit({
 							: undefined,
 					});
 				const first = limitOf(model);
-				if (first === undefined) return;
 				// The provider named the model of an agent whose own isn't known:
 				// that model's window says when it resets.
 				const limit =
-					first.model !== undefined && first.resetsAtMs === undefined
+					first?.model !== undefined && first.resetsAtMs === undefined
 						? (limitOf(first.model) ?? first)
 						: first;
 				useKnownLimits.setState((limits) => {
 					const before = limits[key];
-					const next = { credentialId: currentCredentialId, limit };
-					const keep = (value: typeof next) => ({
+					const keep = (value: NonNullable<typeof before>) => ({
 						...Object.fromEntries(Object.entries(limits).slice(1 - REMEMBERED_LIMITS)),
 						[key]: value,
 					});
-					if (!before) return keep(next);
-					if ((before.credentialId ?? currentCredentialId) !== currentCredentialId) return limits;
+					const sameLogin = (before?.credentialId ?? currentCredentialId) === currentCredentialId;
 					// The same limit, read since: now with when it resets.
-					if (before.limit.resetsAtMs === undefined && before.limit.model === limit.model) return keep(next);
-					return before.limit.groups && limit.groups
-						? keep({ ...before, limit: { ...before.limit, groups: limit.groups } })
-						: limits;
+					const since = before?.limit.resetsAtMs === undefined && before?.limit.model === limit?.model;
+					if (limit && (!before || (sameLogin && since)))
+						return keep({ credentialId: currentCredentialId, limit });
+					if (!before?.limit.groups) return limits;
+					// Room is only what this login's reading shows now.
+					const groups = (sameLogin && limit?.groups) || { ...before.limit.groups, withRoom: [] };
+					return keep({ ...before, limit: { ...before.limit, groups } });
 				}, true);
 			});
 		return () => {

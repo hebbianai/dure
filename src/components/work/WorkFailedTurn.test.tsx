@@ -876,6 +876,10 @@ it("keeps the group that stopped the turn, and reads which others have room whil
 	groupLimit(0);
 	rerender({ pool: [account({ signedIn: true, usage: null })], model: "gemini-4-neon" });
 	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: ["Gemini Models"] }, resetsAtMs }));
+	// Nothing is read of the login any more: the group stays, its room doesn't.
+	usage = [];
+	rerender({ pool: [account({ signedIn: true, usage: null })], model: "gemini-4-neon" });
+	await waitFor(() => expect(result.current).toMatchObject({ model: claudeGroup, groups: { withRoom: [] }, resetsAtMs }));
 });
 
 it("doesn't call another failure of the terminal agent a limit (#4621)", () => {
