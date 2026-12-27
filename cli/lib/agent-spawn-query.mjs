@@ -1,6 +1,8 @@
 import { createPreviewWait, DEFAULT_AGENT_SPAWN_PREVIEW_DEADLINE_MS, MAX_AGENT_SPAWN_DEADLINE_MS } from "./agent-spawn-preview.mjs";
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
-import { startHandle, startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
+import {
+  AGENT_SPAWN_UNATTENDED_CAPABILITY, startHandle, startPayload, startRequest, startSupport,
+} from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -1240,6 +1242,7 @@ export async function collectAgentSpawnQuery({
   newAgent = false,
   implicitProject = false,
   accountChoice,
+  unattended = false,
   projectId,
   projectPath,
   providerId,
@@ -1342,7 +1345,7 @@ export async function collectAgentSpawnQuery({
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, { deadlineMs: effectiveDeadlineMs, ...unsupported.details });
   const operation = starts ? "agent_spawn.start" : `agent_spawn.${action}`;
   const body = starts
-    ? startRequest(request, { prompt, implicitProject, accountChoice: choice,
+    ? startRequest(request, { prompt, implicitProject, accountChoice: choice, unattended,
         name: agentNameSupplied ? agentName : undefined, prepareOnly: action === "preview" })
     : action === "status"
       ? { schemaVersion: AGENT_SPAWN_QUERY_SCHEMA_VERSION, ...(operationId !== undefined ? { operationId } : { idempotencyKey }) }
@@ -1350,7 +1353,7 @@ export async function collectAgentSpawnQuery({
   const envelope = {
     operation,
     body,
-    requiredCapabilities: starts ? required : action === "preview"
+    requiredCapabilities: starts ? [...required, ...(unattended ? [AGENT_SPAWN_UNATTENDED_CAPABILITY] : [])] : action === "preview"
       ? [
           "agent_spawn.preview.v2",
           ...(request.includePresentationProject

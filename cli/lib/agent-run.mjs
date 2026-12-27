@@ -6,6 +6,7 @@ import {
   collectAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
 import { createPreviewWait } from "./agent-spawn-preview.mjs";
+import { AGENT_SPAWN_UNATTENDED_CAPABILITY } from "./agent-start-query.mjs";
 import { claimPlannedName } from "./agent-name.mjs";
 import { formatRunReceipt } from "./spawn-receipt-text.mjs";
 import { wholeProjectId } from "./project-selector.mjs";
@@ -279,6 +280,7 @@ export function collectAgentRun(options = {}) {
 
 async function startAgentRun({
   newAgent = false,
+  unattended: nobodyThere = false,
   appSelected = false,
   implicitProject = false,
   projectId,
@@ -370,11 +372,15 @@ async function startAgentRun({
       { disposition: "terminal", message: choice.error }), presentationProject: null };
     worktree = { kind: "cloud", ...choice };
   }
+  // An older backend can't be told, and starts the agent as a person's.
+  const unattended = nobodyThere && newAgent &&
+    backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_UNATTENDED_CAPABILITY) === true;
   const fixedAccount = !appSelected || noRecovery;
   const spawn = (selectedPreference, action = "preview", profile = executionProfile) => collectAgentSpawnQuery({
     action,
     previewWait,
     newAgent,
+    unattended,
     implicitProject,
     projectId: project.projectId,
     projectPath,
@@ -474,7 +480,7 @@ async function startAgentRun({
   const checkLead = accountNotice?.reason === "limit" && (request.parentAgent || request.parent) &&
     request.executionProfile.reference_id !== executionProfile.reference_id;
   const accountWarning = (shared) => launchAccountWarning(previewReport, executionProfile, fixedAccount, shared);
-  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs,
+  const hostWarnings = await readHostWarnings({ backend, requestBackend, receipt, deadlineMs, unattended,
     accountWarning: checkLead ? accountWarning : undefined });
   if (accountNotice && !checkLead) hostWarnings.unshift(accountWarning(false));
   for (const { message } of hostWarnings) warn(`${message}\n`);

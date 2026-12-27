@@ -13,7 +13,8 @@ use crate::{ServiceState, agent_spawn_parents, agent_start};
 pub(crate) enum Attendance {
     /// What the Run's request says ([`unattended`]).
     Recorded,
-    /// A workflow's step, whose Run records nothing of the workflow.
+    /// A workflow's step, whose Run records nothing of the workflow, or a
+    /// script, which says so itself.
     Nobody,
 }
 

@@ -80,6 +80,10 @@ export function startSupport(profile, worktree, providerId, choice, executionPro
   } };
 }
 
+/** The backend takes the caller's word that nobody is at a start to answer its
+ * provider, for a start whose Run doesn't say so itself. */
+export const AGENT_SPAWN_UNATTENDED_CAPABILITY = "agent_spawn.unattended.v1";
+
 export function startPlace({ projectId, projectPath, implicitProject }) {
   return projectId !== undefined ? { kind: "project", projectId }
     : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
@@ -90,11 +94,12 @@ export function startPlace({ projectId, projectPath, implicitProject }) {
  * name in plain words, or from the task when there is no name. */
 export const startHandle = (name) => isDureSlugV1(name) ? name : "agent";
 
-export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice }) {
+export function startRequest(request, { prompt, implicitProject, name, prepareOnly, accountChoice, unattended }) {
   const { projectId, projectPath, agentName: _handle, agentNameSupplied: _supplied,
     promptDigest: _digest, includePresentationProject: _presentation, ...settings } = request;
   return { ...settings, note: prompt, prepareOnly,
     ...(accountChoice ? { accountChoice } : {}),
+    ...(unattended ? { unattended } : {}),
     place: startPlace({ projectId, projectPath, implicitProject }),
     ...(name === undefined ? {} : { name }),
   };

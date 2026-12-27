@@ -513,7 +513,8 @@ in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 
 A Claude terminal agent you start works without Code Mode while its account hasn't
 agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
-question. `dure run` says so the same way. To agree once for the account, the user
+question. The same holds for `dure run` in a cron job or script, where none of its
+streams is a terminal. `dure run` says so the same way. To agree once for the account, the user
 starts a Claude terminal agent on it in the app and answers Yes there; never answer it
 for them.
 
