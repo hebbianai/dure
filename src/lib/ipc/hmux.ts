@@ -92,11 +92,14 @@ export interface HmuxStructuredTerminalAttachReceipt {
 export type HmuxStructuredTerminalAccess = "hidden" | "writer";
 /** What a structured attachment may see. `read_only` delivers every record
  * without writing; `semantic` follows the agent's state without its screen,
- * so the attachment delivers control records only. */
+ * so the attachment delivers control records only; `alerts` follows a
+ * terminal whose view is released: its first frame, then every record but the
+ * frames. */
 export type HmuxStructuredTerminalAttachAccess =
 	| HmuxStructuredTerminalAccess
 	| "read_only"
-	| "semantic";
+	| "semantic"
+	| "alerts";
 
 function parseExactSessionTerminationReceipt(
 	expected: {

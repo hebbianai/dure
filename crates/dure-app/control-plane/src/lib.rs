@@ -2741,6 +2741,9 @@ async fn apply_agent_spawn_once(
     state
         .agent_manager_changes
         .announce(&observed.plan.agent_id);
+    if has_note {
+        state.phone_hub.personal_progress.invalidate();
+    }
     let applied = applied?;
     folder_questions::settle_held(state, &applied).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {

@@ -31,7 +31,7 @@ import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
-import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { backendProfileIds, listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
@@ -49,7 +49,7 @@ import {
 	relayAgentNotice,
 	shownServerName,
 } from "@/lib/ipc/notifications";
-import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { commandMessagesEnabled } from "@/lib/settings/notifyPrefs";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
@@ -74,18 +74,7 @@ export async function profilesOfBackend(
 ): Promise<ReadonlySet<string>> {
 	if (profileId === LOCAL_BACKEND_PROFILE) return new Set([profileId]);
 	const profiles = await list().catch(() => []);
-	const own = profiles.find(({ id }) => id === profileId)?.target;
-	return new Set([
-		profileId,
-		...profiles
-			.filter(
-				({ target }) =>
-					own?.source === "ssh" &&
-					target.source === "ssh" &&
-					sameSshAddress(own.remote, target.remote),
-			)
-			.map(({ id }) => id),
-	]);
+	return backendProfileIds(profileId, profiles);
 }
 
 /** The app's agent a notice of the backend that `profileIds` reach is from:
@@ -118,6 +107,8 @@ interface NoticeServer {
 	/** Its Host, whose own phone hub may have told a phone already (#2247). */
 	readonly onHost: AlertingHost;
 }
+
+type RelayServer = NoticeServer & { readonly profiles: ReadonlySet<string> };
 
 /** The server the backend `profileId` runs on. Null for a backend on this
  * computer, or a server whose name has nothing left. */
@@ -187,12 +178,16 @@ function fromCommand(notice: DureAgentNoticeV1): boolean {
  * Null otherwise: so for an agent this app does not list. */
 function relayedAs(
 	profileId: string,
-	server: NoticeServer,
+	server: RelayServer,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 ): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
 	if (!currentHubAlertRules().agentMessages) return null;
-	if (fromCommand(notice)) return { onHost: server.onHost };
+	if (fromCommand(notice)) {
+		return commandMessagesEnabled(useStore.getState().notifyPrefs, server.profiles)
+			? { onHost: server.onHost }
+			: null;
+	}
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find(
 		(each) => each.id === agentId && agentBackendProfileId(each) === profileId,
@@ -217,7 +212,7 @@ function relayedAs(
  * over is left: the desktop showed it, and its sender was answered. */
 async function relayToPhones(
 	profileId: string,
-	server: NoticeServer,
+	server: RelayServer,
 	agentId: string | null,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies,
@@ -306,15 +301,13 @@ export async function showBackendNotice(
 					warnRelay(error);
 					return null;
 				});
-	const agentId = noticeSenderAgentId(
-		await dependencies.profiles(profileId),
-		notice,
-	);
+	const profiles = await dependencies.profiles(profileId);
+	const agentId = noticeSenderAgentId(profiles, notice);
 	// Not awaited before the receipt: the backend waits for it 3 s at most.
 	const relayed =
 		server === null
 			? Promise.resolve()
-			: relayToPhones(profileId, server, agentId, notice, dependencies);
+			: relayToPhones(profileId, { ...server, profiles }, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const count = notice.summaryCount;

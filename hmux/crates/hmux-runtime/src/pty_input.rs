@@ -111,7 +111,7 @@ pub(crate) fn apply_pty_input(
     }
 }
 
-pub(crate) fn host_exiting(state: &ServerState) -> bool {
+fn host_exiting(state: &ServerState) -> bool {
     state.termination_requested.load(Ordering::Acquire)
         || state.provider_exit_observed.load(Ordering::Acquire)
 }
@@ -182,7 +182,13 @@ fn refuse_wait(
     waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
 ) -> Result<InputApplication> {
     let mut host = lock(&state.host)?;
-    if let Some(hold) = hold_for_start(state, &mut host, admission, waited) {
+    if let Some(hold) = crate::held_fresh_prompt::claim(
+        &mut host,
+        &state.fence,
+        admission,
+        waited,
+        host_exiting(state),
+    ) {
         let controller_generation = host.controller_generation();
         let mut held = failed_application(
             controller_generation,
@@ -204,31 +210,40 @@ fn refuse_wait(
     Ok(failed_application(controller_generation, None, reason, None))
 }
 
-/// Claims the hold for a fresh prompt whose sender asked for it, when its
-/// wait ran out with its start still converging. `None` refuses the write as
-/// any other wait that did not end ready: no hold was asked for, the start
-/// ended, or another prompt is held.
-fn hold_for_start(
-    state: &ServerState,
-    host: &mut hmux_host::session_host::SessionHost,
-    admission: &InputAdmission,
-    waited: crate::agent_prompt_admission::AgentPromptWaitOutcome,
-) -> Option<hmux_host::terminal_replay::FreshPromptHold> {
-    use hmux_host::terminal_replay::{AgentPromptAdmission, FreshPromptHold};
-
-    let key = admission.held_prompt_key()?;
-    let converging = waited == crate::agent_prompt_admission::AgentPromptWaitOutcome::TimedOut
-        && !host_exiting(state)
-        && matches!(
-            admission.host_readiness(host, &state.fence),
-            Ok(AgentPromptAdmission::Pending)
-        );
-    if !converging {
-        return None;
+impl crate::held_fresh_prompt::HeldPromptRuntime for ServerState {
+    fn admission_signal(&self) -> &crate::agent_prompt_admission::AgentPromptAdmissionSignal {
+        &self.agent_prompt_admission
     }
-    match host.hold_fresh_prompt(&state.fence, key) {
-        Ok(FreshPromptHold::Taken) | Err(_) => None,
-        Ok(hold) => Some(hold),
+
+    fn host(&self) -> &std::sync::Mutex<hmux_host::session_host::SessionHost> {
+        &self.host
+    }
+
+    fn fence(&self) -> &hmux_host::local_protocol::SessionFence {
+        &self.fence
+    }
+
+    fn exiting(&self) -> bool {
+        host_exiting(self)
+    }
+
+    fn write_held_prompt(
+        &self,
+        intent: &terminal_state_protocol::InputIntent,
+        input_effect: ControllerInputEffect,
+        admission: &InputAdmission,
+    ) -> Option<InputTransactionOutcome> {
+        apply_pty_input(
+            self,
+            PtyInput::Structured(intent),
+            input_effect,
+            admission.clone(),
+            None,
+            None,
+            None,
+        )
+        .ok()
+        .map(|application| application.outcome)
     }
 }
 

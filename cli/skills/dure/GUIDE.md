@@ -417,8 +417,10 @@ anything; Dure holds the brief in the session's Host. The receipt ends `prompt_d
 the person answers it, in the agent's pane in the app; once the folder is trusted
 Dure types the held brief, so never send it again. Antigravity asks again in every folder, so Dure records a worktree it
 makes inside the repository's main folder as trusted there when that login
-already trusts that folder. On a Host that cannot hold the brief (Windows, or a remote Host older
-than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
+already trusts that folder. On Windows a number key as the person's answer drops
+the held brief: if the agent then rests at an empty prompt, send it. On a Host
+older than the hold the receipt ends `retry_required` instead: retry once trusted.
+A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not
@@ -1327,9 +1329,11 @@ session's `LIVE` state (`alive`, `exited`, `unknown`) and `IDLE` time, including
 panes no window has mounted; `client pane state` answers only mounted panes and
 returns `pane_not_found` for the rest. Status `detached` is a mounted pane that
 shows no terminal now: it is too small and shows a status card, it is hidden
-behind another tab, Space or window, or its large window has the terminal. That
+behind another tab or window, or its large window has the terminal. That
 says nothing about the session (`dure ls` does), and the actions the pane lists
-need no terminal; `terminal.input` comes back with it.
+need no terminal; `terminal.input` comes back with it. A Space behind another
+view lets go of its terminals after a while; `pane state` and `pane act` bring
+back the terminal of the pane they name.
 `diagnostics.connection` (`--json`) has the connection's last `state`, `reason`
 and `updatedAtMs`, or null when nothing reported one. Close a pane whose session
 exited with `client pane close`, or every such pane in the Space at once:

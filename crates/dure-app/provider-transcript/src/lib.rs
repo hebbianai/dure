@@ -1753,6 +1753,58 @@ pub fn read_session_model_roots(
     Ok(latest.unwrap_or(SessionModel::Unrecorded))
 }
 
+/// Claude's message that a usage limit stopped the conversation's turn.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LimitMessage {
+    /// The record's ID, which names this one stop.
+    pub uuid: String,
+    /// The model whose own window ran out, as Claude names it (`Fable`);
+    /// `None` for a window over every model, such as the weekly one.
+    pub model: Option<String>,
+}
+
+/// Whether the provider writes a message of its own where a usage limit
+/// stopped a turn, as Claude does, which [`read_limit_message_roots`] reads.
+pub fn writes_limit_messages(provider: &str) -> bool {
+    provider == "claude"
+}
+
+/// Claude's limit message, where it is the conversation's latest word since
+/// its latest main-thread turn: that turn ran out of a usage window, and
+/// nothing ran since (#2662). Anything the main thread was told since, the
+/// person's next prompt or a `/model`, leaves none, as a turn does: Claude
+/// answers a prompt it cannot run with the same message again. Records
+/// written before `written_since_ms` say nothing, as in
+/// [`read_session_settings_roots`]. Other providers write no such message.
+pub fn read_limit_message_roots(
+    roots: &TranscriptRoots,
+    provider: &str,
+    conversation_id: &str,
+    written_since_ms: Option<u64>,
+) -> Result<Option<LimitMessage>, String> {
+    if !writes_limit_messages(provider) {
+        return Ok(None);
+    }
+    let turn = turn_settings_reader(provider).ok_or(SETTINGS_UNSUPPORTED)?;
+    let says = |value: Value| {
+        if claude_main_thread_input(&value) {
+            return Some(None);
+        }
+        if let Some(name) = claude_limit_name(&value) {
+            let model = name.starts_with(char::is_uppercase).then_some(name);
+            let uuid = recorded_setting(value.get("uuid"));
+            return Some(uuid.map(|uuid| LimitMessage { uuid, model }));
+        }
+        turn(&value).map(|_| None)
+    };
+    let path = conversation_path(roots, provider, conversation_id)?;
+    let latest = read_newest_records(&path, |newest_first| {
+        written_since(newest_first, written_since_ms)
+            .find_map(|value| says(value).map(Found::Settled))
+    })?;
+    Ok(latest.flatten())
+}
+
 const SETTINGS_UNSUPPORTED: &str = "provider session settings are unsupported";
 
 /// Reads the settings of a turn from the record that holds them.
@@ -1851,6 +1903,20 @@ fn claude_model_command(value: &Value) -> bool {
 /// limit over every model in lower case: "weekly", "session", "fast",
 /// "5-hour". `None` for those, any other record and a subagent's.
 fn claude_limit_model(value: &Value) -> Option<String> {
+    claude_limit_name(value).filter(|name| name.starts_with(char::is_uppercase))
+}
+
+/// What the person, a command or a tool told Claude's main thread, which a
+/// turn runs on; not a note Claude itself adds (`isMeta`).
+fn claude_main_thread_input(value: &Value) -> bool {
+    value.get("type").and_then(Value::as_str) == Some("user")
+        && value.get("isSidechain").and_then(Value::as_bool) != Some(true)
+        && value.get("isMeta").and_then(Value::as_bool) != Some(true)
+}
+
+/// The name Claude's limit message gives the window a main-thread turn ran
+/// out of: a model's own (`Fable`), or one over every model (`weekly`).
+fn claude_limit_name(value: &Value) -> Option<String> {
     if value.get("isApiErrorMessage").and_then(Value::as_bool) != Some(true)
         || value.get("error").and_then(Value::as_str) != Some("rate_limit")
         || value.get("isSidechain").and_then(Value::as_bool) == Some(true)
@@ -1862,8 +1928,7 @@ fn claude_limit_model(value: &Value) -> Option<String> {
         .trim_start()
         .strip_prefix("You've hit your ")?
         .split_once(" limit")?;
-    name.starts_with(char::is_uppercase)
-        .then(|| name.to_owned())
+    Some(name.to_owned())
 }
 
 /// The whole records in the last `max_bytes` of a transcript, plain or

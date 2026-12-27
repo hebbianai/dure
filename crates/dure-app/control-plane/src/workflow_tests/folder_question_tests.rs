@@ -54,7 +54,17 @@ struct Untrusting {
 
 /// A backend whose Claude trusts nothing yet, and the folder to start in.
 async fn untrusting() -> Untrusting {
-    let (root, mut state, launcher, _) = backend().await;
+    let (root, state, launcher, _) = backend().await;
+    without_trust(root, state, launcher)
+}
+
+async fn unhosted() -> Untrusting {
+    let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    state.credential_aware_workflow_launcher = Arc::new(StartedLauncher::ready(launcher.clone()));
+    without_trust(root, state, launcher)
+}
+
+fn without_trust(root: TempDir, mut state: ServiceState, launcher: FakeLauncher) -> Untrusting {
     state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
         "claude",
         root.path().join("codex-fixture").to_str().unwrap(),
@@ -335,6 +345,81 @@ async fn a_start_in_an_untrusted_folder_waits_until_the_folder_is_trusted() {
     assert!(state.store.held_agent_starts().await.unwrap().is_empty());
     let gone = settle(&state, &asked[0], "go_on").await.unwrap_err();
     assert_eq!(gone.code, "agent_spawn_operation_not_found");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_folder_decline_is_a_failure_only_after_the_answer() {
+    let Untrusting {
+        _root,
+        state,
+        folder,
+        ..
+    } = unhosted().await;
+    let (state, phone) = super::super::phone_hub_chat_tests::hosted(state).await;
+    let _app = state.folder_questions.changes().feed();
+    start(&state, claude("folder", &folder)).await.unwrap();
+    let question = questions(&state).await.remove(0);
+    assert!(
+        phone_recent(&phone, 50).await[0]
+            .get("failedStart")
+            .is_none()
+    );
+    let ended = settle(&state, &question, "end").await.unwrap();
+    assert_eq!(ended["receipt"]["terminalCode"], DECLINED);
+    let item = &phone_recent(&phone, 50).await[0];
+    assert_eq!(item["with"][0]["here"], false);
+    assert_eq!(
+        item["failedStart"],
+        json!({
+            "stage": "folder_not_trusted", "startFailedAtMs": ended["receipt"]["updatedAtMs"],
+        })
+    );
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn phone_folder_removal_requires_the_declined_run_at_that_time_and_never_appends() {
+    use dure_hub_protocol::agent_remove::HubAgentRemoveResult;
+    use dure_hub_protocol::hello::HubRequest;
+    let Untrusting {
+        _root,
+        state,
+        folder,
+        ..
+    } = unhosted().await;
+    let (state, phone) = super::super::phone_hub_chat_tests::hosted(state).await;
+    let _app = state.folder_questions.changes().feed();
+    for (key, code) in [("other", "another_terminal_code"), ("folder", DECLINED)] {
+        start(&state, claude(key, &folder)).await.unwrap();
+        let run = recorded(&state, key).await;
+        let remove = async |at: i64| {
+            phone
+                .ask::<HubAgentRemoveResult>(HubRequest::RemoveAgentV1 {
+                    agent_id: run.plan.agent_id.to_string(),
+                    action_id: format!("start:{at}:press"),
+                })
+                .await
+        };
+        assert!(!remove(run.updated_at_ms).await.removed);
+        {
+            let _guard = state.agent_operations.acquire(&run.plan.agent_id).await;
+            crate::agent_spawn_discard::discard_locked(&state, run.clone(), code)
+                .await
+                .unwrap();
+        }
+        let ended = recorded(&state, key).await;
+        assert_eq!(ended.terminal_code.as_deref(), Some(code));
+        assert!(!remove(ended.updated_at_ms + 1).await.removed);
+        for _ in 0..2 {
+            assert_eq!(remove(ended.updated_at_ms).await.removed, code == DECLINED);
+            assert_eq!(recorded(&state, key).await, ended);
+        }
+    }
+    let rows = phone_recent(&phone, 50).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["failedStart"]["stage"], "folder_not_trusted");
+    assert!(rows[1].get("failedStart").is_none());
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test]

@@ -935,6 +935,8 @@ export const agents: Record<string, string> = {
 	"agents.update.auto.needsBackend": "このコンピューターに新しい Dure バックエンドが必要です。",
 	"agents.update.cardBodyOneServer": "{server} に Dure {version} がインストール済みですが、このエージェントはそれより前に起動したため、その修正はまだ入っていません。",
 	"agents.update.cardBodyReleases": "新しい Dure がインストール済みですが、これらのエージェントはそれより前に起動したため、その修正はまだ入っていません。",
+	"agents.update.cardLocalNetworkOne": "また、このエージェントは、再起動するまで macOS にローカルネットワーク上のほかのコンピューターへの接続を遮断されることがあります。",
+	"agents.update.cardLocalNetworkMany": "また、この Mac のエージェントは、再起動するまで macOS にローカルネットワーク上のほかのコンピューターへの接続を遮断されることがあります。",
 	"agents.update.lineReleases": "各エージェントは手が空いたときに 1 件ずつ、動いている場所にインストールされた Dure で再起動し、同じ会話を続けます。アカウント、モデル、権限は変わりません。",
 	"agents.update.doneLineReleases": "すべて最新の状態です。",
 	"agents.update.settings.elsewhereDone": "ほかの場所のエージェントは最新の状態です。",

@@ -563,6 +563,20 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     expect(state.shortcutOverrides).toEqual({});
   });
 
+  it.each([[undefined, []], ["build", []], [{ build: true }, []], [["build", 42, "", null, "build"], ["build"]]])(
+    "reads only server IDs from the stored list of command messages (%j)", (value, off) => {
+      const notifyPrefs = { terminalBell: false, ...(value === undefined ? {} : { commandMessagesOff: value }) };
+      expect(normalizePersistedState({ notifyPrefs }).notifyPrefs)
+        .toMatchObject({ commandMessagesOff: off, terminalBell: false });
+    },
+  );
+
+  it("round-trips the servers with command messages off", () => {
+    const notifyPrefs = { commandMessagesOff: ["build", "gpu"] };
+    const saved = persistedSlice(normalizePersistedState({ notifyPrefs }));
+    expect(normalizePersistedState(saved).notifyPrefs.commandMessagesOff).toEqual(["build", "gpu"]);
+  });
+
   it("구버전 빈 알림음은 시스템 기본음으로 정규화하고 명시적 무음은 보존한다", () => {
     expect(normalizePersistedState({ notifyPrefs: { sound: "" } }).notifyPrefs.sound)
       .toBe("__system__");

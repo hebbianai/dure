@@ -204,7 +204,7 @@ fn program_report<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<S
 
 /// Ignore an unfamiliar value without losing the catalog. Match the phone's
 /// date range and reject zero, which conveys no known time.
-fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn known_unix_ms<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u64>, D::Error> {
     Ok(serde_json::Value::deserialize(deserializer)?
