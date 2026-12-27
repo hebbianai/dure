@@ -3901,10 +3901,13 @@ describe("Run account switching", () => {
     expect(busyText).toContain(`To schedule this switch for when this turn ends: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
     expect(busyText).not.toContain("Retry once the session is idle");
     // On transport response loss while self-scheduling, unconfirmed uses the backend-waiting retry copy.
+    let transitionSent = false;
     f.requestBackend.mockImplementation(async (backend, r) => {
-      if (r.operation === "agent_runtime.transition") throw new BackendTransportError("backend_transport_timeout");
-      if (r.operation === "agent_runtime.projection.inspect" &&
-          f.requestBackend.mock.calls.some(([, c]) => c.operation === "agent_runtime.transition")) {
+      if (r.operation === "agent_runtime.transition") {
+        transitionSent = true;
+        throw new BackendTransportError("backend_transport_timeout");
+      }
+      if (r.operation === "agent_runtime.projection.inspect" && transitionSent) {
         throw new BackendTransportError("backend_transport_timeout");
       }
       return request(backend, r);
