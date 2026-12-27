@@ -71,6 +71,9 @@ export function formatBackgroundWork(work) {
   ];
 }
 
+/** One running item in words: its kind, its ID and what its model called it. */
+export const workLabel = ({ kind, id, label: words }) => `${kind} ${id}${words ? `: ${words}` : ""}`;
+
 function runningLines(work) {
   const total = Object.values(work.counts).reduce((sum, value) => sum + value, 0);
   const kinds = KINDS.flatMap((kind) => {
@@ -79,7 +82,7 @@ function runningLines(work) {
   });
   return [
     `Still running in the session${kinds.length ? ` (${kinds.join(", ")})` : ""}:`,
-    ...work.items.map((item) => `  ${item.kind} ${item.id}${item.label ? `: ${item.label}` : ""}`),
+    ...work.items.map((item) => `  ${workLabel(item)}`),
     ...(total > work.items.length ? [`  …and ${total - work.items.length} more`] : []),
   ];
 }
