@@ -69,6 +69,23 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
                 .unwrap()
                 .unwrap()
         };
+        // Reattach after forcing the message through the queue.
+        chat.state
+            .agent_conversation_runtimes
+            .register(binding.clone(), chat.provider.clone())
+            .unwrap();
+        personal::check_prepared_wait(
+            &chat.state,
+            binding,
+            &prepared.intent.client_message_id,
+            async || {
+                personal::query(&chat.state, None, &personal::latest(&notes))
+                    .await
+                    .unwrap()["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"]
+                    .clone()
+            },
+        )
+        .await;
         // Work must not offer Send again while the provider may still reply.
         let open = personal::query(&chat.state, None, &personal::latest(&notes))
             .await
@@ -76,6 +93,27 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
         assert_eq!(
             open["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.waiting",
             "{open}"
+        );
+        // The process can exit before the registry retires its commands.
+        let mut conversation = ChatConversation {
+            binding: binding.clone(),
+            sequence: chat.conversation.sequence,
+        };
+        let exit = conversation.row(
+            "exit",
+            dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionExited,
+                detail: Some(r#"{"code":1,"signal":null}"#.into()),
+            },
+        );
+        conversation.commit(&chat.state, vec![exit]).await;
+        let exited = personal::query(&chat.state, None, &personal::latest(&notes))
+            .await
+            .unwrap();
+        assert_eq!(
+            exited["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"],
+            "delivery.unconfirmed",
+            "{exited}"
         );
         replace_runtime(&chat.state, binding, chat.provider.clone()).await;
         let read = personal::query(&chat.state, None, &personal::latest(&notes))
@@ -277,4 +315,64 @@ async fn work_lists_a_wait_until_the_last_queued_direct_message_is_withdrawn() {
     }
     assert!(chat.queue().await.is_empty());
     assert!(recent().await.get("messagesWithdrawn").is_none());
+}
+
+#[tokio::test]
+async fn work_keeps_its_delivery_notice_while_a_chat_stops_without_a_reply() {
+    let chat = chat_with_work_queue().await;
+    let binding = &chat.conversation.binding;
+    let state = &chat.state;
+    let notes = personal::notes(state).await;
+    let principal = personal::add(state, binding.agent_id.as_str(), &notes).await;
+    let mut post = personal::post(&notes, TEXT, "abandoned");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+        mentions.push(principal);
+    }
+    personal::command(state, None, &post).await.unwrap();
+    let opened = crate::phone_hub::personal_ops::opened_at_home(state).await;
+    pass(state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    state
+        .store
+        .prepare_queued_agent_steer(
+            &binding.interaction_session_id,
+            &binding.runtime,
+            now_ms().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: OperationIdV1::new("close-chat").unwrap(),
+            idempotency_key: "close-chat".into(),
+            source: state
+                .store
+                .agent_runtime_selection(&binding.agent_id)
+                .await
+                .unwrap()
+                .unwrap(),
+            source_authority: AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                binding: binding.clone(),
+            },
+            stopped_transition: None,
+            requested_at_ms: now_ms().unwrap(),
+        })
+        .await
+        .unwrap();
+    let reason = async || {
+        personal::query(state, None, &personal::latest(&notes))
+            .await
+            .unwrap()["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"]
+            .clone()
+    };
+    let changing = reason().await;
+    crate::workflow_tests::agent_stake_tests::finish_stop(state, &binding.agent_id).await;
+    assert_eq!(
+        [changing, reason().await],
+        [json!("delivery.unconfirmed"), json!("delivery.unconfirmed")]
+    );
 }

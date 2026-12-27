@@ -1036,3 +1036,69 @@ async fn a_session_dure_lost_does_not_close_the_start() {
         .await
         .expect("a turn starts after a session Dure lost");
 }
+
+#[tokio::test]
+async fn a_client_drain_after_a_cut_does_not_get_a_third_copy_on_recovery() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("cut-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    acknowledge(&store, 1, "client-message-1").await;
+    let input = later();
+    store
+        .queue_agent_input(&input, None, dure_app::AgentQueuedInputRouteV1::Sent)
+        .await
+        .unwrap();
+    let first = store
+        .claim_queued_agent_steer(&session(), &runtime(1), 130)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(first.sent);
+    acknowledge(&store, 1, input.client_message_id.as_str()).await;
+    host_records(&store, 1, 1, exited(KILLED)).await;
+    let binding = store
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting(&store).await,
+        ["client-message-1-queued", "client-message-later-queued"]
+    );
+    provider_is_up(&store, 2, 1).await;
+    store
+        .prepare_queued_agent_turn(&session(), &runtime(2), 170)
+        .await
+        .unwrap()
+        .unwrap();
+    let copy = store
+        .prepare_queued_agent_steer(&session(), &runtime(2), 171)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = &copy.intent.client_message_id;
+    assert_eq!(*message, id("client-message-later-queued"));
+    // A backend that already claimed the copy left no client mark.
+    sqlx::query("DELETE FROM agent_sent_inputs")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agent_turn_effects SET provider_receipt_json = json_object('owner', 'previous', 'background', 0) WHERE client_message_id = ?1")
+        .bind(message.as_str()).execute(&store.pool).await.unwrap();
+    store
+        .recover_agent_turn_effects(&binding, 180, false)
+        .await
+        .unwrap();
+    assert!(waiting(&store).await.is_empty());
+    let effect = store
+        .agent_input_effect(&session(), message)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(dure_app::agent_input_is_unconfirmed(
+        effect.provider_receipt.as_ref()
+    ));
+}

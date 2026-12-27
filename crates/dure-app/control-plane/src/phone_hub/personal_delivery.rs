@@ -99,9 +99,7 @@ pub(crate) async fn read_chat_input(
 ) -> Result<ChatInputProgress, BackendDispatchError> {
     let session = &binding.interaction_session_id;
     let original = AgentClientMessageIdV1::new(input_id).map_err(unreadable)?;
-    let original_effect = state
-        .store
-        .agent_input_effect(session, &original)
+    let original_effect = agent_start::delivery_effect(state, binding, &original)
         .await
         .map_err(unreadable)?;
     // A refused steer keeps its journal and queues one second ID. Read that
@@ -141,9 +139,7 @@ pub(crate) async fn read_chat_input(
             let effect = if id == original {
                 original_effect
             } else {
-                state
-                    .store
-                    .agent_input_effect(session, &id)
+                agent_start::delivery_effect(state, binding, &id)
                     .await
                     .map_err(unreadable)?
             };
@@ -246,15 +242,20 @@ async fn withdrawn(
 async fn chat_wait(
     state: &ServiceState,
     opened: &Opened,
-    page: &AgentTimelinePageV1,
+    binding: &AgentInteractionBindingV1,
+    page: Option<&AgentTimelinePageV1>,
     delivery: &Delivery,
 ) -> Result<Option<&'static str>, BackendDispatchError> {
     let ids = mention_ids(&opened.organization, &delivery.id);
-    let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
+    let progress = read_chat_input(state, binding, &ids.input_id).await?;
     // Send again is available for a lost reply, never for an open one.
     if let Some(effect) = &progress.effect {
         if effect.state == AgentTurnEffectStateV1::Prepared {
-            return Ok(Some("delivery.waiting"));
+            return Ok(Some(if page.is_some() {
+                "delivery.waiting"
+            } else {
+                UNCONFIRMED
+            }));
         }
         if effect.state == AgentTurnEffectStateV1::Uncertain
             || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
@@ -262,6 +263,8 @@ async fn chat_wait(
             return Ok(Some(UNCONFIRMED));
         }
     }
+    // Only a running Chat has activity that explains a queue wait.
+    let Some(page) = page else { return Ok(None) };
     let waiting = match &progress.input {
         Some(AgentInputReceiptV1::Queued { receipt }) => {
             receipt.state == AgentQueuedTurnStateV1::Queued
@@ -400,7 +403,9 @@ pub(crate) async fn waiting<'a>(
             // On an event the message may still be on its way.
             if !event && let Ok(Some(page)) = read_tail(&state.store, &binding, 1).await {
                 for delivery in ordinary {
-                    if let Ok(Some(reason)) = chat_wait(state, opened, &page, delivery).await {
+                    if let Ok(Some(reason)) =
+                        chat_wait(state, opened, &binding, Some(&page), delivery).await
+                    {
                         waits.push((delivery, reason));
                     }
                 }
@@ -408,7 +413,9 @@ pub(crate) async fn waiting<'a>(
             return;
         }
         Ok(status @ (ChildRuntime::Stopped { .. } | ChildRuntime::Changing)) => {
-            use dure_app::AgentRuntimeTransitionStore;
+            use dure_app::{
+                AgentInteractionProfileV1, AgentRuntimeTransitionStore, AgentTimelineStore,
+            };
             if matches!(status, ChildRuntime::Stopped { .. })
                 && let Some((delivery, receipt)) = &note
             {
@@ -419,13 +426,32 @@ pub(crate) async fn waiting<'a>(
             }
             // Unobserved Work receipts still wait in the inbox across
             // the gap before a resume.
-            if let Ok(Some(selection)) = state.store.agent_runtime_selection(&agent).await
-                && work::queues(&selection.provider_id)
-            {
+            if let Ok(Some(selection)) = state.store.agent_runtime_selection(&agent).await {
+                let chat = if !event
+                    && selection.interaction_profile
+                        == AgentInteractionProfileV1::StructuredProtocol
+                {
+                    state
+                        .store
+                        .agent_interaction_for_agent(&agent)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
                 for delivery in ordinary {
+                    if let Some(binding) = &chat
+                        && let Ok(Some(reason)) =
+                            chat_wait(state, opened, binding, None, delivery).await
+                    {
+                        waits.push((delivery, reason));
+                        continue;
+                    }
                     let mut receipts = Vec::new();
-                    if let Some(reason) =
-                        inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
+                    if work::queues(&selection.provider_id)
+                        && let Some(reason) =
+                            inbox_wait(state, opened, delivery, event, Some(&mut receipts)).await
                     {
                         waits.push((delivery, reason));
                     }

@@ -2350,15 +2350,19 @@ async fn late_work_start(accepted: bool, lost: bool) {
         page().await[0]["notDelivered"][0]["limit"],
         "delivery.waiting"
     );
-    provider.lost.store(lost, Ordering::SeqCst);
-    provider.accept.store(accepted, Ordering::SeqCst);
-    provider.closed.notify_one();
     let binding = state
         .store
         .agent_interaction_for_agent(agent)
         .await
         .unwrap()
         .unwrap();
+    team_personal_tests::check_prepared_wait(&state, &binding, &id, async || {
+        page().await[0]["notDelivered"][0]["limit"].clone()
+    })
+    .await;
+    provider.lost.store(lost, Ordering::SeqCst);
+    provider.accept.store(accepted, Ordering::SeqCst);
+    provider.closed.notify_one();
     eventually(async || {
         state
             .store

@@ -565,6 +565,27 @@ pub(crate) async fn start_note(
     .then_some(receipt)
 }
 
+/// The exact runtime must still be able to answer an open command.
+/// A durable binding alone can survive a failed restart.
+pub(crate) async fn delivery_effect(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+    message: &dure_app::AgentClientMessageIdV1,
+) -> Result<Option<dure_app::AgentTurnEffectReceiptV1>, dure_app::DomainStoreErrorV1> {
+    let mut effect = state
+        .store
+        .agent_delivery_effect(&binding.interaction_session_id, message)
+        .await?;
+    if let Some(effect) = &mut effect
+        && effect.state == AgentTurnEffectStateV1::Prepared
+        && (effect.intent.runtime != binding.runtime
+            || state.agent_conversation_runtimes.resolve(binding).is_err())
+    {
+        effect.state = AgentTurnEffectStateV1::Uncertain;
+    }
+    Ok(effect)
+}
+
 /// The spawn journal records the handoff once. Only the original
 /// prompt's effect can resolve an unconfirmed handoff afterwards.
 pub(crate) async fn structured_prompt(
@@ -585,11 +606,7 @@ pub(crate) async fn structured_prompt(
         return Some((turn, id, AgentTurnEffectStateV1::Accepted));
     }
     let binding = crate::agent_spawn_apply::structured_binding(receipt).ok()?;
-    let effect = state
-        .store
-        .agent_input_effect(&binding.interaction_session_id, &id)
-        .await
-        .ok()??;
+    let effect = delivery_effect(state, binding, &id).await.ok()??;
     let status = if dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref()) {
         AgentTurnEffectStateV1::Uncertain
     } else {

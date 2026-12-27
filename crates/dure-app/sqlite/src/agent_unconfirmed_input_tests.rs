@@ -1094,3 +1094,81 @@ async fn recovery_settles_queued_steers_by_sender() {
         }
     }
 }
+
+// v0.3.84 consumed the client mark at claim time and wrote no owner.
+async fn recover_legacy_drain(replace: bool, cloud: bool) {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("legacy.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    let session = &input.interaction_session_id;
+    store
+        .queue_agent_input(&input, None, dure_app::AgentQueuedInputRouteV1::Sent)
+        .await
+        .unwrap();
+    let claim = store
+        .claim_queued_agent_steer(session, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.sent);
+    sqlx::query("DELETE FROM agent_sent_inputs")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let changed = sqlx::query(
+        "UPDATE agent_turn_effects SET provider_receipt_json = NULL
+        WHERE client_message_id = ?1 AND state = 'prepared' AND EXISTS
+        (SELECT 1 FROM agent_queued_turns WHERE client_message_id = ?1 AND state = 'dispatched')",
+    )
+    .bind(input.client_message_id.as_str())
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(sent_marks(&store).await, 0);
+    let binding = if replace {
+        store
+            .replace_agent_interaction_runtime(&replacement(1, 2, 1, 210))
+            .await
+            .unwrap()
+    } else {
+        interaction_binding()
+    };
+    for _ in 0..2 {
+        store
+            .recover_agent_turn_effects(&binding, 220, cloud)
+            .await
+            .unwrap();
+        let effect = store
+            .agent_input_effect(session, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(effect.state, AgentTurnEffectStateV1::Uncertain);
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+        assert!(tail(&store).await.queued_inputs.inputs.is_empty());
+        assert_eq!(said_unconfirmed(&store).await.len(), 1);
+        assert_eq!(sent_marks(&store).await, 0);
+    }
+}
+
+#[tokio::test]
+async fn legacy_drain_on_attach() {
+    recover_legacy_drain(false, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_replacement() {
+    recover_legacy_drain(true, false).await;
+}
+
+#[tokio::test]
+async fn legacy_drain_on_claude_cloud() {
+    recover_legacy_drain(false, true).await;
+}

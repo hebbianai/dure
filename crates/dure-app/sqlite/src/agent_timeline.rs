@@ -3801,6 +3801,12 @@ async fn write_turn_outcome_on(
     reserved: bool,
     background: bool,
 ) -> Result<(), DomainStoreErrorV1> {
+    // Read the claim before the outcome replaces its private owner.
+    let unconfirmed = dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref());
+    let tell_sender = !reserved
+        && unconfirmed
+        && crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
+            == Some(true);
     sqlx::query(
         r#"
         UPDATE agent_turn_effects
@@ -3822,28 +3828,21 @@ async fn write_turn_outcome_on(
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
     if !reserved {
-        if dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref()) {
-            // Nobody waits for the answer to a drain, and nothing gives the
-            // input again: the conversation says so under a message that
-            // someone sent (#4301). The effect keeps naming the message's
-            // own row.
-            if crate::agent_queued_steer::drain_sender_on(connection, &receipt.intent).await?
-                == Some(true)
-            {
-                append_admission_rows_on(
-                    connection,
-                    binding,
-                    &receipt.intent,
-                    vec![AgentTimelineItemBodyV1::Error {
-                        code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
-                        message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
-                    }],
-                    receipt.updated_at_ms,
-                    false,
-                )
-                .await?;
-            }
-        } else if receipt.state == AgentTurnEffectStateV1::Failed {
+        if tell_sender {
+            // The effect keeps naming the message's own row (#4301).
+            append_admission_rows_on(
+                connection,
+                binding,
+                &receipt.intent,
+                vec![AgentTimelineItemBodyV1::Error {
+                    code: dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE.into(),
+                    message: dure_app::AGENT_INPUT_UNCONFIRMED_WORDS.into(),
+                }],
+                receipt.updated_at_ms,
+                false,
+            )
+            .await?;
+        } else if !unconfirmed && receipt.state == AgentTurnEffectStateV1::Failed {
             crate::agent_queued_steer::requeue_refused_on(
                 connection,
                 background,
@@ -4930,9 +4929,36 @@ pub(crate) async fn turn_effect_on(
     interaction_session_id: &AgentInteractionSessionIdV1,
     client_message_id: &AgentClientMessageIdV1,
 ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    read_turn_effect_on(connection, interaction_session_id, client_message_id, false).await
+}
+
+impl crate::SqliteDomainStore {
+    /// Work may wait for this backend's replies only. Keep the durable
+    /// claim intact for recovery and read its owner with the effect.
+    pub async fn agent_delivery_effect(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_delivery_effect", error))?;
+        read_turn_effect_on(&mut connection, session, message, true).await
+    }
+}
+
+async fn read_turn_effect_on(
+    connection: &mut SqliteConnection,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    client_message_id: &AgentClientMessageIdV1,
+    for_delivery: bool,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
     let row = sqlx::query(
         r#"
         SELECT intent_json, state,
+               CASE WHEN state = 'prepared' THEN json_extract(provider_receipt_json, '$.owner') IS ?3 END AS owned,
                CASE WHEN state != 'prepared' THEN provider_receipt_json END AS provider_receipt_json,
                timeline_sequence, updated_at_ms
         FROM agent_turn_effects
@@ -4941,6 +4967,7 @@ pub(crate) async fn turn_effect_on(
     )
     .bind(interaction_session_id.as_str())
     .bind(client_message_id.as_str())
+    .bind(*OWNER)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_agent_turn_effect", error))?;
@@ -4955,12 +4982,23 @@ pub(crate) async fn turn_effect_on(
         .map_err(|error| corrupt_row("agent_turn_effects", error))?
         .map(|source| decode("agent_turn_provider_receipt", &source))
         .transpose()?;
+    let mut state = parse_turn_state(
+        &row.try_get::<String, _>("state")
+            .map_err(|error| corrupt_row("agent_turn_effects", error))?,
+    )?;
+    if for_delivery
+        && state == AgentTurnEffectStateV1::Prepared
+        && (!row
+            .try_get::<bool, _>("owned")
+            .map_err(|error| corrupt_row("agent_turn_effects", error))?
+            || intent.runtime != binding.runtime
+            || provider_process_ended_on(connection, &binding).await?)
+    {
+        state = AgentTurnEffectStateV1::Uncertain;
+    }
     Ok(Some(AgentTurnEffectReceiptV1 {
         intent,
-        state: parse_turn_state(
-            &row.try_get::<String, _>("state")
-                .map_err(|error| corrupt_row("agent_turn_effects", error))?,
-        )?,
+        state,
         provider_receipt,
         timeline_cursor: AgentTimelineCursorV1 {
             epoch: binding.timeline_epoch,

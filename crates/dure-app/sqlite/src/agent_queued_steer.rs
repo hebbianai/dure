@@ -171,9 +171,10 @@ pub(crate) async fn prepare(
     Ok(Some(AgentQueuedSteerV1 { effect, sent }))
 }
 
-/// Who sent `intent`'s input: whether the person did, and whether a
-/// client's request did, such as an agent's `dure send`. Both lookups use
-/// primary keys.
+/// The person's mark and whether to protect the input like a client send.
+/// v0.3.84 removed the client mark on claim and wrote no owner. A copy
+/// after a cut also lacks the original's sender. Recognize it only after
+/// selection, since marking it while queued changes its priority.
 async fn sender_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
@@ -182,10 +183,18 @@ async fn sender_on(
         "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
             WHERE interaction_session_id = ?1 AND client_message_id = ?2), \
          EXISTS(SELECT 1 FROM agent_sent_inputs \
-            WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
+         OR EXISTS(SELECT 1 FROM agent_turn_effects \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2 \
+              AND state = 'prepared' AND json_extract(provider_receipt_json, '$.owner') IS NULL) \
+         OR EXISTS(SELECT 1 FROM agent_turn_effects \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?3 AND state = 'accepted')",
     )
     .bind(intent.interaction_session_id.as_str())
     .bind(intent.client_message_id.as_str())
+    .bind(dure_app::refused_steer_original_id(
+        intent.client_message_id.as_str(),
+    ))
     .fetch_one(connection)
     .await
     .map_err(|error| map_sqlx("read_queued_input_sender", error))
