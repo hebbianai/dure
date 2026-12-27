@@ -2728,7 +2728,7 @@ async fn apply_agent_spawn_once(
             unattended: match attendance {
                 Attendance::Nobody => true,
                 Attendance::Recorded => {
-                    start_attendance::unattended(state, &receipt, has_note).await?
+                    start_attendance::unattended(state, &receipt.plan.request).await?
                 }
             },
             launch,
@@ -3021,8 +3021,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
-        // Its coordinator is an agent.
-        unattended: true,
+        // `delegate_once` says so on the launch it makes.
+        unattended: false,
     };
     launch
         .validate()
@@ -3108,11 +3108,13 @@ async fn delegate_once(
     let active = if receipt.status == WorkflowDispatchStateV1::Starting {
         let (launch, provider_state_environment) = launch
             .ok_or_else(|| BackendDispatchError::terminal("workflow_launch_state_inconsistent"))?;
-        let launch = state
+        let mut launch = state
             .store
             .prepare_delegate_once_launch(&request, &launch)
             .await
             .map_err(workflow_store_error)?;
+        // An agent coordinates it, and the prepared launch doesn't keep this.
+        launch.unattended = true;
         drop(binding_guard);
         // The worker runs on the person's own login, also when the coordinator
         // doesn't. Where the trust can't be carried, the provider asks.

@@ -3,34 +3,42 @@
 //! unattended agent without what the account has not agreed to; a person who
 //! starts one is asked. Nothing here answers for them.
 
-use dure_app::{AgentSpawnJournalReceiptV1, AgentSpawnPreviewRequestV1};
+use dure_app::AgentSpawnPreviewRequestV1;
 
 use crate::agent_spawn_support::store_error;
-use crate::{ServiceState, agent_start};
+use crate::{ServiceState, agent_spawn_parents, agent_start};
 
 /// Who is at a start, as whoever applies it knows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Attendance {
-    /// What the Run's records say ([`unattended`]).
+    /// What the Run's request says ([`unattended`]).
     Recorded,
     /// A workflow's step, whose Run records nothing of the workflow.
     Nobody,
 }
 
-/// Whether the Run's records say that nobody attends its start: another agent
-/// or a schedule makes it. `has_note` says that a person's first note is kept
-/// for it, which tells their "Reports to" from an agent's order.
+/// Whether a Run's recorded request says that nobody attends its start:
+/// another agent orders it, or a schedule makes it. A person can link their
+/// start to an agent too. In the app and on the phone that is told by the key
+/// they give the start; `dure run --parent` in a person's own terminal counts
+/// as the agent's order.
 pub(crate) async fn unattended(
     state: &ServiceState,
-    receipt: &AgentSpawnJournalReceiptV1,
-    has_note: bool,
+    request: &AgentSpawnPreviewRequestV1,
 ) -> Result<bool, String> {
-    let request = &receipt.plan.request;
-    if ordered_by_agent(request) {
-        // An agent's order outside a project keeps a note as a person's does.
-        return Ok(request.parent_client.is_some()
-            || !has_note
-            || agent_start::is_cli_key(&request.idempotency_key));
+    if request.parent_client.is_some() {
+        return Ok(true);
+    }
+    // A command that outlives its agent's move names the Session it began in.
+    let ordered = request.parent_agent.is_some()
+        || match &request.parent {
+            Some(session) => agent_spawn_parents::session_agent(&state.store, session)
+                .await?
+                .is_some(),
+            None => false,
+        };
+    if ordered {
+        return Ok(!agent_start::is_persons_key(&request.idempotency_key));
     }
     state
         .store
@@ -38,10 +46,4 @@ pub(crate) async fn unattended(
         .await
         .map(|occurrence| occurrence.is_some())
         .map_err(store_error)
-}
-
-/// Whether the request names the agent that starts the Run. From the CLI that
-/// is an agent's order; in the app a person can choose it too.
-pub(crate) fn ordered_by_agent(request: &AgentSpawnPreviewRequestV1) -> bool {
-    request.parent_client.is_some() || request.parent_agent.is_some()
 }

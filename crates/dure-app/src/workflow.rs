@@ -816,8 +816,8 @@ pub struct WorkflowSessionLaunchRequestV1 {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
     /// Nobody is at this start to answer them: another agent, a schedule or a
-    /// workflow makes it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// workflow makes it. Whoever launches says so; a stored launch does not.
+    #[serde(skip)]
     pub unattended: bool,
 }
 

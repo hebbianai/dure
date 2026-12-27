@@ -889,11 +889,14 @@ async fn only_what_another_agent_orders_starts_unattended() {
     let no_project = json!({"kind":"no_project"});
     for (key, unattended) in [
         ("by-hand", false),
-        ("reports-to", false),
+        // "Reports to", in the app and on the phone.
+        ("0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
+        ("press-0d9f6a52-7c1b-4a3e-9d58-2f60c4b1e7a3", false),
         ("child", true),
         ("remote", true),
-        // The CLI's own key, for an agent's order outside a project.
+        // An agent's `dure run` outside a project, with its own key or not.
         ("run-0123456789ab", true),
+        ("nightly-check", true),
     ] {
         let (root, state, launcher, _) = backend().await;
         let request = match key {

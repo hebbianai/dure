@@ -393,7 +393,7 @@ describe("a new Run on a registered login at its limit", () => {
     }
   });
 
-  it("checks a Claude host only for a new account change with a local lead", async () => {
+  it("names a Claude lead's account only for a new account change with a local lead", async () => {
     const run = async (options) => {
       const result = await launch({ shared: true, providerId: "claude", ...options });
       expect(result.report.receipt?.state, JSON.stringify(result.report)).toBe("succeeded");
@@ -401,7 +401,8 @@ describe("a new Run on a registered login at its limit", () => {
     };
     for (const options of [{}, { appSelected: false }, { chosen: home, notice: "planned" }, { chosen: home, lead: false }]) {
       const { hostChecks, warn } = await run(options);
-      expect(hostChecks).toBe(0);
+      // An agent's Claude is checked for Code Mode; a person's isn't.
+      expect(hostChecks).toBe(options.lead === false ? 0 : 1);
       expect(warn).toHaveBeenCalledOnce();
       expect(warn.mock.calls[0][0]).not.toContain("lead");
     }

@@ -10,18 +10,19 @@ const SANDBOX_CAUSES = Object.freeze({
   bubblewrap_refused: "the host doesn't let bubblewrap (bwrap) create one",
 });
 
-/** What each warning means, and whose Runs can have it. A cause only a newer
+/** What each warning means, and which Runs can have it. A cause only a newer
  * CLI can explain is left out. */
 const HOST_WARNINGS = Object.freeze({
   codex_sandbox_unavailable: {
-    providerId: "codex",
+    concerns: ({ providerId }) => providerId === "codex",
     message: ({ host, cause }) => `Codex can't start its sandbox on ${host}` +
       `${Object.hasOwn(SANDBOX_CAUSES, cause) ? `: ${SANDBOX_CAUSES[cause]}` : ""}. ` +
       "Until that's fixed, every command this Run tries there, even one that only reads, " +
       "fails or waits for a person to approve it.",
   },
   code_mode_not_agreed: {
-    providerId: "claude",
+    // Claude asks a person who starts it.
+    concerns: ({ providerId, parent, parentAgent, parentClient }) => providerId === "claude" && Boolean(parent ?? parentAgent ?? parentClient),
     message: ({ host }) => `This agent works without Code Mode, because its Claude account on ${host} hasn't agreed to it. ` +
       "To agree once for the account, a person starts a Claude terminal agent on it in the Dure app and answers Yes there.",
   },
@@ -37,8 +38,7 @@ function hostName({ id, transport }) {
  * none, and a warning only a newer CLI can explain is left out.
  */
 export async function readHostWarnings({ backend, requestBackend = performBackendProfileRequest, receipt, deadlineMs, accountWarning }) {
-  const { providerId } = receipt.plan.request;
-  const check = accountWarning || Object.values(HOST_WARNINGS).some((warning) => warning.providerId === providerId);
+  const check = accountWarning || Object.values(HOST_WARNINGS).some(({ concerns }) => concerns(receipt.plan.request));
   const findings = check && backend?.profile?.expected?.capabilities?.includes(HOST_CHECK_CAPABILITY)
     ? await hostFindings(backend, requestBackend, receipt, deadlineMs) : [];
   const warnings = findings.filter((warning) => Object.hasOwn(HOST_WARNINGS, warning?.code))

@@ -94,8 +94,10 @@ async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalRec
         receipt.plan.launch,
         AgentSpawnLaunchPlanV1::NativeCli { .. }
     ) || matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
-        || !crate::start_attendance::ordered_by_agent(request)
     {
+        return false;
+    }
+    if crate::start_attendance::unattended(state, request).await != Ok(true) {
         return false;
     }
     let Ok(features) = state

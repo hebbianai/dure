@@ -504,20 +504,26 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
     if let Some(parent) = &request.parent_client {
         return Some(&parent.agent_id);
     }
-    if !is_cli_key(&request.idempotency_key) {
+    let suffix = request.idempotency_key.strip_prefix("run-")?;
+    if suffix.len() != 12
+        || !suffix
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
         return None;
     }
     Some(&request.parent_agent.as_ref()?.agent_id)
 }
 
-/// Whether the CLI made up this idempotency key.
-pub(crate) fn is_cli_key(key: &str) -> bool {
-    key.strip_prefix("run-").is_some_and(|suffix| {
-        suffix.len() == 12
-            && suffix
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
+/// Whether this is a key the app or the phone gives a start its person makes:
+/// a UUID (New), `press-*` (the phone's New) or `add-agent:*`. `dure run`
+/// makes `run-*` or takes its caller's.
+pub(crate) fn is_persons_key(key: &str) -> bool {
+    let uuid = || {
+        let groups = key.split('-').map(str::len);
+        groups.eq([8, 4, 4, 4, 12]) && key.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit())
+    };
+    key.starts_with("press-") || key.starts_with("add-agent:") || uuid()
 }
 
 fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {
