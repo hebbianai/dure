@@ -2907,18 +2907,50 @@ describe("Run account switching", () => {
     expect(said.join("\n")).not.toContain("--end-background-work");
   });
 
-  it.each(["answered", "lost"])("--end-background-work says so when the session doesn't start again (#2961): answer %s", async (answer) => {
-    const f = accountFixture("claude");
-    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
-    const restarts = endsWork(f, kept, answer === "lost" ? new BackendTransportError("backend_transport_timeout")
-      : new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_runtime_repair_required", disposition: "terminal" } }));
+  /** The runtime of a restart whose session didn't start, from `when()` on. */
+  function parksWhen(f, kept, when) {
     const inspect = f.requestBackend.getMockImplementation();
-    f.requestBackend.mockImplementation(async (backend, r) => r.operation === "agent_runtime.projection.inspect" && restarts.length
+    f.requestBackend.mockImplementation(async (backend, r) => r.operation === "agent_runtime.projection.inspect" && when()
       ? { result: { schemaVersion: 1, state: "transitioning", stage: "repair_required", agentId: f.entry.agentId,
         operationId: "restart-operation", journalRevision: 3, projectionContext: f.runtime.projectionContext,
         targetInteractionProfile: "native_cli", targetExecutionProfile: f.runtime.receipt.executionProfile,
         ...(kept.change ? { atRest: kept.change } : {}) } }
       : inspect(backend, r));
+  }
+
+  it("--end-background-work that gives up before it sees the restart fail still says so (#2961)", async () => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept);
+    // The restart fails in the pause that uses up the time.
+    let late = false;
+    parksWhen(f, kept, () => late);
+    const { report } = await waitWithout(f, ["shell-1"], 5, (waited) => { late = restarts.length > 0 && waited >= 5; });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
+    expect(formatRunsCommand(report)).toContain("The session did not start again after its background work was ended");
+  });
+
+  it.each([["never arrived", false], ["went through", true]])(
+    "--end-background-work reads from the runtime whether an unanswered restart %s (#2961)", async (_label, through) => {
+      const f = accountFixture("claude");
+      const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+      const restarts = endsWork(f, kept, new BackendTransportError("backend_transport_timeout"));
+      const { report } = await waitWithout(f, ["shell-1"], 5, () => {
+        if (!restarts.length || kept.busy === "agent_working") return;
+        if (through) f.runtime.receipt = { ...f.runtime.receipt, selectionRevision: f.runtime.receipt.selectionRevision + 1 };
+        kept.busy = "agent_working";
+      });
+      expect(report.accountSwitch.waited).toMatchObject({ outcome: "timed_out" });
+      expect(Boolean(report.accountSwitch.endedWork)).toBe(through);
+      expect(formatRunsCommand(report).includes("The named background work was ended")).toBe(through);
+    });
+
+  it.each(["answered", "lost"])("--end-background-work says so when the session doesn't start again (#2961): answer %s", async (answer) => {
+    const f = accountFixture("claude");
+    const kept = keepsForRest(f, "agent_background_work", shell("shell-1", "Run the release checks"));
+    const restarts = endsWork(f, kept, answer === "lost" ? new BackendTransportError("backend_transport_timeout")
+      : new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_runtime_repair_required", disposition: "terminal" } }));
+    parksWhen(f, kept, () => restarts.length);
     const { report } = await waitWithout(f, ["shell-1"], 60, () => {});
     expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", endedWork: [{ id: "shell-1" }] } });
     expect(restarts).toHaveLength(1);

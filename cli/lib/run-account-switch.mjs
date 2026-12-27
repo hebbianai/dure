@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { endedWorkLines, NOT_MADE_YET, switchWithoutBackgroundWork, WAITED, waitingLine } from "./account-switch-wait.mjs";
+import { endedWorkLines, switchWithoutBackgroundWork, WAITED, waitingLine } from "./account-switch-wait.mjs";
 import { collectAgentRuntimeCommand, inspectRuntimeIntent, KEEP_CURRENT_LOGIN_CAPABILITY, keepsTryingMessage,
   readAgentRuntimeChangeOutcome, runtimeHoldReader, underWayMessage } from "./agent-runtime-command.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
@@ -278,7 +278,7 @@ export async function collectRunAccountSwitch({
     return failure("backend_transport_profile_capability_missing", `Backend ${backend.profile?.id} is too old to keep a ` +
       `switch until the session is idle. ${backendUpdateAdvice(backend.profile)}. Nothing was stopped or switched.`);
   }
-  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.endWork, requestBackend, command: (...options) =>
+  const without = switchWithoutBackgroundWork({ agentId: run.agentId, mode, ids: whenIdle?.endWork, ended: startedOver?.endedWork, requestBackend, command: (...options) =>
     ["runs", "switch-account", run.agentId, ...confirmedSwitchArgs(account, anyway, sharesConversations), "--when-idle",
       "--timeout", String(Math.ceil(whenIdle.timeoutMs / 1000)), ...options, "--backend", backend.profile.id] });
   const cannot = waits ? without.refuses(backend) : undefined;
@@ -334,18 +334,20 @@ export async function collectRunAccountSwitch({
   // for and keeps its account, as a model picked in the app does, leaves the
   // switch waiting in its own change, and the command goes on with that one.
   const switches = (kept) => kept?.choice.account !== undefined && kept.choice.account.id === wanted;
-  const read = () => collectAgentRuntimeCommand({ args: ["get", run.agentId],
-    resolveBackend: async () => backend, requestBackend });
+  const read = async () => {
+    const current = await collectAgentRuntimeCommand({ args: ["get", run.agentId], resolveBackend: async () => backend, requestBackend });
+    if (current.ok) without.saw(current.result);
+    return current;
+  };
   const busy = (reasonCode, next, backgroundWork) => withSourceBusyGuidance({ code: "backend_transport_remote_error",
     remoteCode: "agent_runtime_source_busy", ...(reasonCode ? { reasonCode } : {}),
     ...(backgroundWork ? { backgroundWork } : {}) }, run.providerId, mode, next);
-  const unmade = () => endedWork ? NOT_MADE_YET : busy(reason, "retry");
+  const unmade = () => without.unmade ?? busy(reason, "retry");
   let mine = startedOver?.mine; // The change that holds this command's switch at the backend.
   let own = startedOver?.own; // The ID of the change the command asked for itself: its deadline is the command's own.
   let gone = false; // The runtime said how the switch ended: nothing is left to take back.
   let restMade = false; // Taking the switch back made what else waited, as the Agent rested by then.
   let refused;     // The last answer that only meant "look again".
-  let endedWork = startedOver?.endedWork; // The background work the person agreed to end.
   let reason;      // The busy reason said last.
   const isNews = busyNews();
   const readHold = runtimeHoldReader({ agentId: run.agentId, requestBackend, now, heardAt: startedAt,
@@ -447,6 +449,8 @@ export async function collectRunAccountSwitch({
       const kept = parseAgentRuntimeAtRest(seen.atRest);
       if (!switches(kept)) return settled(seen);
       mine = kept;
+      // The restart that ended the work did not start the session again.
+      if (without.parked) return notStarted(seen);
       // The backend ended it: at its deadline, as a wait that ran out, or
       // because its target can't be used. A try it began before that may
       // still be under way, and the runtime says how that one ends.
@@ -460,8 +464,6 @@ export async function collectRunAccountSwitch({
             ended: true };
       }
       if (typeof latest?.providerConversationRef === "string") conversation = latest.providerConversationRef;
-      // The restart that ended the work did not start the session again.
-      if (endedWork && agentRuntimeRepairTarget(seen)) return { ...notStarted(seen), ofRestart: true };
       undone = await failedTurn();
       // A backend starts no Agent for a change that waits: nobody may be there
       // (#3902). Here its person is, so the command starts over and asks (#2961).
@@ -471,8 +473,7 @@ export async function collectRunAccountSwitch({
       const hold = await readHold(backend);
       const over = hold && latest && !signal?.aborted ? await without.end(hold, latest.selectionRevision, backend) : undefined;
       if (over?.error) return unsent(over.error);
-      if (over) endedWork = over.work;
-      else if (hold?.reasonCode) say(busy(hold.reasonCode, "wait", hold.backgroundWork), without.offer(hold, backend));
+      if (hold?.reasonCode && !over?.asks) say(busy(hold.reasonCode, "wait", hold.backgroundWork), without.offer(hold, backend));
       return undefined;
     }
     if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
@@ -518,7 +519,7 @@ export async function collectRunAccountSwitch({
     requestBackend, native, shareConversations, anyway, signal, whenIdle, startedOver: { startedAt, tries, ...change } });
   let report = watched.ended;
   if (report?.startOver) {
-    const again = await startOver(report.startOver, { mine, own, endedWork });
+    const again = await startOver(report.startOver, { mine, own, endedWork: without.ended });
     if (again.waited) return again;
     report = unsent(again.error); // It asked for nothing, as when the account is gone.
   }
@@ -535,7 +536,10 @@ export async function collectRunAccountSwitch({
     // A change the backend ended is never made: taking it back only tidies.
     const over = Boolean(report?.ended || report?.timedOut);
     const after = !over && left.seen ? agentRuntimeChangeOutcome(left.seen, change) : undefined;
-    if (after === "completed" || after === "repair_required") {
+    if (left.seen && without.parked) {
+      report = notStarted(left.seen);
+      outcome = "answered";
+    } else if (after === "completed" || after === "repair_required") {
       report = settled(left.seen);
       outcome = "answered";
     } else if (after === "under_way") {
@@ -556,7 +560,7 @@ export async function collectRunAccountSwitch({
   const waited = waits || watched.gaveUp ? { outcome, waitedMs: Math.max(0, now() - startedAt), tries,
     ...(reason ? { reasonCode: reason } : {}), ...(unanswered ? { backendUnanswered: true } : {}) } : undefined;
   const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}), ...(stillWaits ? { atRest: stillWaits } : {}),
-    ...(restMade ? { restMade } : {}), ...(endedWork ? { endedWork } : {}),
+    ...(restMade ? { restMade } : {}), ...(without.ended ? { endedWork: without.ended } : {}),
     continuation: { ...prepared.continuation, ...request(requestId) } };
   // The backend is making the switch as the command gives up: it finishes it.
   if (report.underWay) {
@@ -610,11 +614,11 @@ export async function collectRunAccountSwitch({
     // What to fix in the new account's folder, when the backend names the
     // check its login failed (#3845) and this client words it (#2662). Its
     // words take the codes' place, which stay in --json.
-    const fix = error.targetCheck ? `${parkedCheckWords(error.targetCheck, accountLabel ?? account)} ` : "";
+    const fix = error.targetCheck ? `${parkedCheckWords(error.targetCheck, without.parked ? undefined : accountLabel ?? account)} ` : "";
     const reason = error.targetFailure && !fix ? ` (${error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
-      error: { ...error, message: report.ofRestart ? `The session did not start again after its background work was ended${reason}, so nothing is ` +
-        `running now. Resume restarts this Agent; ${stillWaits ? "the switch still waits and is made once it rests." : "switch again once it runs."}`
+      error: { ...error, message: without.parked ? `The session did not start again after its background work was ended${reason}, so nothing is ` +
+        `running now. ${fix}` + "Resume restarts this Agent on the account it had; switch again once it runs."
         : (sharingParked(error.targetFailure)
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
         : `The provider didn't start on the new account${reason}, so nothing is running now. ${fix}`) +
