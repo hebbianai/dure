@@ -185,7 +185,7 @@ function ChatAgentFailedTurn({
 			// Why a send did not go is said under the failure.
 			resend={resends ? () => void session.resendFailedTurn().catch(() => {}) : undefined}
 		>
-			<FailedTurnBar failure={presentation} failed={{ sinceMs: failure.createdAtMs }}>
+			<FailedTurnBar failure={presentation} stop={{ sinceMs: failure.createdAtMs }}>
 				{recovery.answered && (
 					<span className="mt-0.5 basis-full text-muted-foreground">{t("agents.row.switchingAccount")}</span>
 				)}

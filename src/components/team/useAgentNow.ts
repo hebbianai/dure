@@ -14,8 +14,8 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
 import { t } from "@/lib/i18n";
-import { momentLabel } from "@/lib/ui/moment";
-import { type AgentNow, agentNow, type FailedTurnNow, workedFor } from "@/lib/work/agentNow";
+import { type AgentNow, agentNow, type AgentStop, reportedError, workedFor } from "@/lib/work/agentNow";
+import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/store";
 
 /** Whether an ended session of one of this app's agents may only rest. This
@@ -77,7 +77,12 @@ export function useAppAgentNow(
 					state.sessionAgentRuntimeObservers[sessionId],
 				),
 	);
-	const waitingSinceMs = useAgentAttention((state) => (id === undefined ? undefined : state.waitingSince[id]));
+	const error = useStore(
+		useShallow((state) => {
+			const agent = id === undefined ? undefined : agentIndexOf(state.agents).get(id);
+			return agent && reportedError(agent, state);
+		}),
+	);
 	const { restingSinceMs, ...recovery } = useAgentRecovery(id ?? "");
 	if (sessionId === undefined) return null;
 	return agentNow(presentedAgentDisplayState(resolved, activity), {
@@ -86,21 +91,24 @@ export function useAppAgentNow(
 		askedAtMs,
 		activityAtMs,
 		restingSinceMs,
-		waitingSinceMs,
+		error,
 		recovery,
 	});
 }
 
-/** That an agent's last turn failed and since when, or the limit that stopped
- * it, for its row and the line under its conversation alike (#4550). */
-export function failedTurnText({ sinceMs, limitResetsAtMs }: FailedTurnNow, nowMs = Date.now()): string {
+/** Why an agent stopped, for its row and the line under its conversation
+ * alike (#4550), and when, where the words name no time of their own. */
+export function stopWords(
+	{ sinceMs, limitResetsAtMs, promptWaits }: AgentStop,
+	nowMs = Date.now(),
+): { text: string; atMs?: number } {
+	if (promptWaits) return { text: t("work.conversations.notRunningMessageWaits") };
 	const limit =
 		limitResetsAtMs !== undefined && limitResetsAtMs > nowMs
 			? agentRecoveryText({ limitResetsAtMs }, nowMs)
 			: undefined;
-	if (limit) return limit;
-	const failed = t("agents.chat.lifecycle.turn_failed");
-	return sinceMs === undefined ? failed : `${failed} · ${momentLabel(sinceMs, nowMs)}`;
+	if (limit) return { text: limit };
+	return { text: t("agents.chat.lifecycle.turn_failed"), ...(sinceMs === undefined ? {} : { atMs: sinceMs }) };
 }
 
 /** An agent this app runs is read as `useAppAgentNow` reads it; one it

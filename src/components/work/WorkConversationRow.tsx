@@ -4,7 +4,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { agentRecoveryText } from "@/components/agents/AgentRow";
-import { failedTurnText, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
+import { stopWords, useAgentMarkedState, useAppAgentNow, useRestingText, useWorkedFor } from "@/components/team/useAgentNow";
 import { Titled } from "@/components/ui/tooltip";
 import { useScheduleNotice } from "@/lib/work/scheduleNotice";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { saidUnreachable } from "@/lib/platform/backendStatus";
 import { newestIsReaders, readerMessageWaits, waitsForPerson } from "@/lib/team/recentConversations";
 import { dayLabel } from "@/lib/team/teamTime";
-import { clockTime, daysBefore } from "@/lib/ui/moment";
+import { clockTime, daysBefore, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState, workRowProvider } from "@/lib/work/conversationList";
 import type { RowAccount as RowAccountNamed } from "@/lib/work/rowAccount";
@@ -61,7 +61,7 @@ const AWAY_WORDS = {
  * Settings → Backends says its backend reaches nothing and whether its
  * provider exited on its own (`useNeedsPerson`): `words` in place of
  * the newest words (a working one's time in whole minutes), or `state` for
- * the row's accessible name alone. `stopped`: the words say why its last turn
+ * the row's accessible name alone. `stopped`: the words say why it
  * stopped, so a compact row, which shows none, says them there too. */
 function useAgentWords(
 	row: WorkRow,
@@ -95,7 +95,10 @@ function useAgentWords(
 		now && "messageWaits" in now ? now.restingSinceMs : undefined,
 	);
 	if (!now) return {};
-	if (now.kind === "failed") return { words: failedTurnText(now), stopped: true };
+	if (now.kind === "stopped") {
+		const { text, atMs } = stopWords(now);
+		return { words: atMs === undefined ? text : `${text} · ${momentLabel(atMs, Date.now())}`, stopped: true };
+	}
 	if (now.kind === "continues") return { words: agentRecoveryText({ continuesAtMs: now.atMs }), stopped: true };
 	if (now.kind !== "responding") {
 		const said = !resting

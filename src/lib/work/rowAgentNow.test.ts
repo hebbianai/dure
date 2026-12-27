@@ -79,15 +79,15 @@ describe("rowAgentNow (#3407)", () => {
 	});
 
 	it("says a failed turn even over unread words, but never over a question of the agent's or an exit on its own (#4550)", () => {
-		const failed = agentNow("error", { waitingSinceMs: 5 });
-		expect(rowAgentNow(failed, idle)).toEqual({ kind: "failed", sinceMs: 5 });
-		expect(rowAgentNow(failed, { ...idle, wordsWait: true })).toEqual({ kind: "failed", sinceMs: 5 });
+		const failed = agentNow("error", { error: { sinceMs: 5 } });
+		expect(rowAgentNow(failed, idle)).toEqual({ kind: "stopped", sinceMs: 5 });
+		expect(rowAgentNow(failed, { ...idle, wordsWait: true })).toEqual({ kind: "stopped", sinceMs: 5 });
 		expect(rowAgentNow(failed, { ...idle, wordsWait: true, asks: true })).toBeUndefined();
 		expect(rowAgentNow(failed, { ...idle, exitedAlone: true })).toMatchObject({ kind: "exitedUnexpectedly" });
 	});
 
 	it("says when an agent continues by itself unless its own words wait for the person (#4550)", () => {
-		const continues = agentNow("waiting", { recovery: { continuesAtMs: 9 } });
+		const continues = agentNow("waiting", { error: {}, recovery: { continuesAtMs: 9 } });
 		expect(rowAgentNow(continues, idle)).toEqual({ kind: "continues", atMs: 9 });
 		expect(rowAgentNow(continues, { ...idle, wordsWait: true })).toBeUndefined();
 		expect(rowAgentNow(continues, { ...idle, wordsWait: true, messageWaits: true })).toEqual({ kind: "continues", atMs: 9 });

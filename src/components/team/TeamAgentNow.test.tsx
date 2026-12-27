@@ -101,6 +101,19 @@ function runsHere(display: AgentDisplayState, programStatus?: HmuxAgentRuntimeSt
 	});
 }
 
+/** The helper's Host reports an error, since when it says. */
+const reportsError = (sinceMs?: number) =>
+	useStore.setState({
+		sessionAgentRuntimeState: {
+			"session-helper": {
+				...runtime(undefined, false),
+				activity: "waiting",
+				attention: "error",
+				...(sinceMs === undefined ? {} : { attentionSinceUnixMs: sinceMs }),
+			},
+		},
+	});
+
 beforeEach(() => {
 	said = [["prn-helper", 600], [viewer, 65]];
 	pageProgress = undefined;
@@ -213,29 +226,62 @@ describe("TeamAgentNow", () => {
 		const now = Date.now();
 		const at = now + 3_600_000;
 		runsHere("waiting");
-		act(() => useAgentAttention.setState({ recoveryWaits: { "agent-helper": at } }));
+		useAgentAttention.setState({ recoveryWaits: { "agent-helper": at } });
 		shows();
+		// A listed wait alone is no stop: it may have finished since.
+		expect(line()).toBeNull();
+		act(() => reportsError());
 		expect(line()).toBe(t("agents.row.continuesAt", { time: clockTimeLabel(at, currentLang(), now) }));
 		expect(document.querySelector("[data-slot=team-agent-now] button")).toBeNull();
 		cleanup();
 		runsHere("error");
-		act(() => useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } }));
+		reportsError(now);
+		useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } });
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
 		cleanup();
-		act(() => useAgentAttention.setState({ recoveryLimits: {}, waitingSince: { "agent-helper": now } }));
+		useAgentAttention.setState({ recoveryLimits: {} });
 		shows();
 		expect(line()).toBe(`${t("agents.chat.lifecycle.turn_failed")}${momentLabel(now, now)}`);
-		act(() => useAgentAttention.setState({ waitingSince: {} }));
+	});
+
+	it("says that a message waits for a Chat only a person can start again, never that a turn failed (#4550)", () => {
+		runsHere("error");
+		const [helperAgent] = useStore.getState().agents;
+		useStore.setState({
+			agents: [
+				{
+					...helperAgent,
+					interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "local", interactionSessionId: "i-1" },
+				},
+			],
+			structuredAgentRuntimeTiers: {
+				local: {
+					"agent-helper": {
+						agentId: "agent-helper",
+						interactionSessionId: "i-1",
+						lifecycle: "running",
+						activity: "waiting",
+						attention: "error",
+						attentionId: "wait-1",
+						timelineEpoch: "e-1",
+						turnCompletedSequence: "0",
+						wait: { kind: "resume" },
+					},
+				},
+			},
+		});
+		shows();
+		expect(line()).toBe(t("work.conversations.notRunningMessageWaits"));
+		useStore.setState({ structuredAgentRuntimeTiers: {} });
 	});
 
 	it("says that it switches account, without the time its message waits (#4550)", () => {
 		said = [["prn-helper", 600], [viewer, 200]];
 		runsHere("connecting");
-		act(() => useAgentAttention.setState({ switchingAccount: { "agent-helper": true } }));
+		useAgentAttention.setState({ switchingAccount: { "agent-helper": true } });
 		shows();
 		expect(line()).toBe(t("agents.row.switchingAccount"));
-		act(() => useAgentAttention.setState({ switchingAccount: {} }));
 	});
 
 	it("says the session ended, and never calls one it can't reach ended", () => {

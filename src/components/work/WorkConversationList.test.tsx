@@ -44,7 +44,7 @@ import { WORK_ROW_HOVER_DELAY_MS } from "@/components/work/WorkRowHoverCard";
 
 afterEach(() => {
 	cleanup();
-	useAgentAttention.setState({ displayStates: {}, waitingSince: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
+	useAgentAttention.setState({ displayStates: {}, recoveryLimits: {}, recoveryWaits: {}, switchingAccount: {} });
 	useStore.setState({ accounts: [] });
 	listed.needs.clear();
 });
@@ -376,6 +376,11 @@ describe("a Work row whose agent works (#2651)", () => {
 	it("says why its agent stopped and since when, or when it continues, until it works again (#4550)", () => {
 		const now = Date.now();
 		runsHere(["failed", "limited", "continues", "moves", "asks"], 3 * MINUTE);
+		useStore.setState(({ sessionAgentRuntimeState: sessions }) => ({
+			sessionAgentRuntimeState: Object.fromEntries(
+				Object.entries(sessions).map(([id, runtime]) => [id, { ...runtime, attention: "error", attentionSinceUnixMs: now }]),
+			) as typeof sessions,
+		}));
 		listed.rows = [
 			agentRow("failed", 1, "error"),
 			agentRow("limited", 0, "error"),
@@ -387,7 +392,6 @@ describe("a Work row whose agent works (#2651)", () => {
 			each.key === "asks" ? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation } : each,
 		);
 		useAgentAttention.setState({
-			waitingSince: { failed: now },
 			recoveryLimits: { limited: now + 60 * MINUTE },
 			recoveryWaits: { continues: now + 60 * MINUTE },
 			switchingAccount: { moves: true },

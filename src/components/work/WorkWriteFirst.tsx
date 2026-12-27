@@ -4,7 +4,7 @@ import { useChatContentTypography } from "@/components/agents/chat/useChatConten
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { WorkConversationAway } from "@/components/work/WorkConversationWait";
-import { AgentWaitBar } from "@/components/team/TeamAgentNow";
+import { AgentContinuesLine, AgentWaitBar } from "@/components/team/TeamAgentNow";
 import { MessageComposer } from "@/components/team/TeamComposer";
 import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
@@ -76,7 +76,8 @@ export function WorkWriteFirst({
 			style={{ fontSize, lineHeight }}
 		>
 			{placement === "standalone" && <PaneEmptyState title={t("work.conversation.nothingYet")} />}
-			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} failed={now.failed} />}
+			{now?.kind === "waits" && <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />}
+			{now?.kind === "continues" && <AgentContinuesLine atMs={now.atMs} />}
 			<WorkConversationAway profile={profile} />
 			<MessageComposer
 				layout={placement === "transcript" ? "centered" : "start"}

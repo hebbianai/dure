@@ -2,7 +2,7 @@
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
 import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
-import type { AgentRecoveryNote } from "@/lib/agents/agentRowModel";
+import { type AgentRecoveryNote, agentRecoveryNote } from "@/lib/agents/agentRowModel";
 import { currentLang } from "@/lib/i18n";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
@@ -12,13 +12,22 @@ import {
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+import { structuredAgentActivity, type StructuredAgentRuntimeTiers } from "@/lib/agents/structuredAgentRuntime";
 import { workedForIn } from "@/lib/ui/compactDuration";
+import type { Agent } from "@/types";
 
-/** What is known of an agent's failed turn besides that it failed. */
-export interface FailedTurnNow {
-	/** Since when its person is needed for it, where this window or the Host
-	 * saw that begin. */
+/** The error that an agent's Host, or a Chat's backend, reports of it. */
+export interface AgentReportedError {
+	/** When it began, where they say so. A Chat's backend doesn't yet. */
 	sinceMs?: number;
+	/** No turn failed: a Chat's message waits, and only a person can start its
+	 * runtime again (`DureAgentActivityV1.wait`). */
+	promptWaits?: true;
+}
+
+/** Why an agent stopped, as far as it is known. Without `promptWaits` its
+ * last turn failed. */
+export interface AgentStop extends AgentReportedError {
 	/** Its account's limit stopped it and nothing continues it: when that
 	 * limit resets. */
 	limitResetsAtMs?: number;
@@ -39,9 +48,9 @@ export type AgentNow =
 			switchingAccount?: true;
 	  }
 	/** It waits for its person: the wait as its mark names it, and the
-	 * program's own words for it when they say something. `failed` only beside
+	 * program's own words for it when they say something. `stop` only beside
 	 * `error`. */
-	| { kind: "waits"; display: AgentDisplayState; reported?: string; failed?: FailedTurnNow }
+	| { kind: "waits"; display: AgentDisplayState; reported?: string; stop?: AgentStop }
 	/** Its turn stopped at its account's limit, and its backend continues it
 	 * by itself then: no one needs to act. */
 	| { kind: "continues"; atMs: number }
@@ -65,10 +74,31 @@ export interface AgentNowFacts {
 	activityAtMs?: number;
 	/** Since when its backend says that it rests (#3928). */
 	restingSinceMs?: number;
-	/** Since when it waits for its person (`waitingSince`). */
-	waitingSinceMs?: number;
+	/** The error reported of it now (`reportedError`). */
+	error?: AgentReportedError;
 	/** What its backend's recovery last reported for it. */
 	recovery?: Pick<AgentRecoveryNote, "continuesAtMs" | "limitResetsAtMs" | "switchingAccount">;
+}
+
+/** The error reported of `agent` now. A Chat's session id may still name the
+ * terminal it was before, so only its backend speaks for it. */
+export function reportedError(
+	agent: Pick<Agent, "id" | "interactionProfile" | "sessionId">,
+	state: {
+		readonly sessionAgentRuntimeState: Readonly<Record<string, HmuxAgentRuntimeState | undefined>>;
+		readonly structuredAgentRuntimeTiers: StructuredAgentRuntimeTiers;
+	},
+): AgentReportedError | undefined {
+	const chat = structuredAgentActivity(agent, state.structuredAgentRuntimeTiers);
+	const source =
+		agent.interactionProfile?.kind === "structured_protocol"
+			? chat
+			: state.sessionAgentRuntimeState[agent.sessionId];
+	if (source?.attention !== "error") return undefined;
+	return {
+		...(source.attentionSinceUnixMs !== undefined ? { sinceMs: source.attentionSinceUnixMs } : {}),
+		...(chat?.wait ? { promptWaits: true } : {}),
+	};
 }
 
 /** Since when a working agent works: the person's message it has yet to
@@ -108,21 +138,13 @@ export function workedFor(sinceMs: number | undefined, nowMs: number): string {
 	return workedForIn(currentLang(), sinceMs, nowMs);
 }
 
-function failedTurn({ waitingSinceMs, recovery }: AgentNowFacts): FailedTurnNow | undefined {
-	const limitResetsAtMs = recovery?.limitResetsAtMs;
-	if (waitingSinceMs === undefined && limitResetsAtMs === undefined) return undefined;
-	return {
-		...(waitingSinceMs !== undefined ? { sinceMs: waitingSinceMs } : {}),
-		...(limitResetsAtMs !== undefined ? { limitResetsAtMs } : {}),
-	};
-}
-
 /** At rest there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
 	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
-	const { runtime, observed, recovery } = facts;
+	const { runtime, observed, error } = facts;
+	const recovery = agentRecoveryNote(facts.recovery ?? {}, display, false);
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
 		const sinceMs = workingSinceMs(facts);
@@ -139,22 +161,26 @@ export function agentNow(
 			...(reported ? { reported } : {}),
 			...(sinceMs !== undefined ? { sinceMs } : {}),
 			...(unconfirmed ? { unconfirmed: true } : {}),
-			...(display === "connecting" && recovery?.switchingAccount ? { switchingAccount: true } : {}),
+			...(display === "connecting" && recovery.switchingAccount ? { switchingAccount: true } : {}),
 		};
 	}
 	if (waitsForPerson(display)) {
 		const message = waitingProgramStatusNotice(runtime, observed)?.message;
-		const failed = display === "error" ? failedTurn(facts) : undefined;
+		const stop: AgentStop = {
+			...error,
+			...(recovery.limitResetsAtMs !== undefined ? { limitResetsAtMs: recovery.limitResetsAtMs } : {}),
+		};
 		return {
 			kind: "waits",
 			display,
 			...(message && readableProgramMessage(message) ? { reported: message } : {}),
-			...(failed ? { failed } : {}),
+			...(display === "error" && Object.keys(stop).length > 0 ? { stop } : {}),
 		};
 	}
 	// An error that its backend continues by itself reads as waiting
-	// (`recoveryAdjustedDisplayState`).
-	if (display === "waiting" && recovery?.continuesAtMs !== undefined) {
+	// (`recoveryAdjustedDisplayState`). A wait listed for one that finished
+	// since is over.
+	if (display === "waiting" && error && recovery.continuesAtMs !== undefined) {
 		return { kind: "continues", atMs: recovery.continuesAtMs };
 	}
 	if (display === "exited" || display === "unknown") {

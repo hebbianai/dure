@@ -14,7 +14,7 @@ import { agentRecoveryText } from "@/components/agents/AgentRow";
 import { useIndexedAgent } from "@/components/agents/useAgentIndex";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import {
-	failedTurnText,
+	stopWords,
 	useAgentNow,
 	useQuietProgressNowMs,
 	useVerifiedAgentActivityAt,
@@ -35,7 +35,7 @@ import { dmPartner, type TeamListedConversation } from "@/lib/team/teamModel";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 import { momentLabel } from "@/lib/ui/moment";
-import { type FailedTurnNow, unansweredSinceMs } from "@/lib/work/agentNow";
+import { type AgentStop, unansweredSinceMs } from "@/lib/work/agentNow";
 import { quietProgressDetail, unansweredStretchSinceMs } from "@/lib/work/quietProgress";
 import { isWorkAttentionState } from "@/lib/work/workSideWorkView";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
@@ -72,31 +72,31 @@ const Dot = () => (
 
 /** Over the box: the agent's last turn failed. It says why and offers what the
  * agent's Chat pane does, where the reason is known (`failure`), when it
- * stopped (`failed`), and always the way to its work, where the screen has
+ * stopped (`stop`), and always the way to its work, where the screen has
  * one (#4284). */
 export function FailedTurnBar({
 	failure,
-	failed = {},
+	stop = {},
 	reported,
 	children,
 }: {
 	failure?: TurnFailurePresentation;
-	failed?: FailedTurnNow;
+	stop?: AgentStop;
 	reported?: string;
 	/** What came of the last way on, under the reason. */
 	children?: ReactNode;
 }) {
 	const openWork = useContext(OpenAgentWork);
 	const terminal = useContext(OpenAgentTerminal);
+	const { text, atMs } = failure ? { text: t(failure.copy), atMs: stop.sinceMs } : stopWords(stop);
 	return (
 		<WaitBar slot="team-agent-now" tone="danger" stacked>
 			<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 [&_button]:text-foreground">
 				<span role="status" className="min-w-0 font-semibold text-status-error">
-					{failure ? t(failure.copy) : failedTurnText({ limitResetsAtMs: failed.limitResetsAtMs })}
+					{text}
 				</span>
-				{/* A limit's own time says when it resets; a second would blur it. */}
-				{failed.sinceMs !== undefined && (failure || failed.limitResetsAtMs === undefined) && (
-					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(failed.sinceMs, Date.now())}</span>
+				{atMs !== undefined && (
+					<span className="shrink-0 text-muted-foreground tabular-nums">{momentLabel(atMs, Date.now())}</span>
 				)}
 				<Quote message={reported} emphasis />
 				{failure?.detail && (
@@ -125,15 +125,15 @@ export function FailedTurnBar({
 }
 
 /** Also shown when a program asks its first question before the first message. */
-export function AgentWaitBar({ display, reported, failed, onAct }: {
+export function AgentWaitBar({ display, reported, stop, onAct }: {
 	display: AgentDisplayState;
 	reported?: string;
-	failed?: FailedTurnNow;
+	stop?: AgentStop;
 	/** Answers it itself, instead of opening the agent's work. */
 	onAct?: () => void;
 }) {
 	const openWork = useContext(OpenAgentWork);
-	if (display === "error") return <FailedTurnBar reported={reported} failed={failed} />;
+	if (display === "error") return <FailedTurnBar reported={reported} stop={stop} />;
 	const run = onAct ?? (openWork && isWorkAttentionState(display) ? () => openWork(display) : undefined);
 	const act = t(display === "signedOut" ? "agents.row.signInExit" : "work.conversation.showWork");
 	return (
@@ -203,6 +203,25 @@ function EndedLine({ agent, state, resume }: { agent: Agent; state: ReactNode; r
 	);
 }
 
+/** That the agent goes on by itself, and when: no one needs to act (#4550). */
+export function AgentContinuesLine({ atMs }: { atMs: number }) {
+	return <NowLine>{agentRecoveryText({ continuesAtMs: atMs })}</NowLine>;
+}
+
+/** The line's place, level with the words of the message above it. */
+function NowLine({ children }: { children: ReactNode }) {
+	return (
+		// No live region: its time changes as the turn goes.
+		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
+			<div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5">
+				<div className="col-start-2 min-w-0">
+					<div className={LINE}>{children}</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
 export function TeamAgentNow({
 	listed,
 	sideOpen = false,
@@ -242,13 +261,12 @@ export function TeamAgentNow({
 	const needs = useNeedsPerson();
 	if (now === undefined) return null;
 	if (signedOut && app) return <SignedOutBar agent={app} />;
-	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} failed={now.failed} />;
+	if (now.kind === "waits") return <AgentWaitBar display={now.display} reported={now.reported} stop={now.stop} />;
+	if (now.kind === "continues") return <AgentContinuesLine atMs={now.atMs} />;
 	// An ended session reads as its Work row says it (#3407).
 	const crashed = partner?.kind === "agent" && exitedOnItsOwn(needs.get(partner.agentId ?? ""));
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
-	const state = now.kind === "continues" ? (
-		<span className="min-w-0">{agentRecoveryText({ continuesAtMs: now.atMs })}</span>
-	) : now.kind === "away" && (
+	const state = now.kind === "away" && (
 		<span className="shrink-0">
 			{resting && !crashed
 				? resting
@@ -268,74 +286,65 @@ export function TeamAgentNow({
 			{t("common.resumeContinue")}
 		</Button>
 	);
+	if (now.kind === "away")
+		return <NowLine>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</NowLine>;
 	return (
-		// No live region: its time changes as the turn goes.
-		<div data-slot="team-agent-now" className="shrink-0 px-2.5 pb-1 @2xl/chat:px-4">
-			<div className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5">
-				<div className="col-start-2 min-w-0">
-					{now.kind === "responding" ? (
-						// The word moves while the agent is seen to work, and stands
-						// still once nothing says it does.
-						<div className={`${LINE} gap-1.5`}>
-							{now.unconfirmed ? (
-								<span className="shrink-0" title={t("agents.progress.unconfirmedDescription")}>
-									{t("agents.progress.unconfirmed")}
-								</span>
-							) : (
-								<TextShimmer className="shrink-0">
-									{now.switchingAccount
-										? t("agents.row.switchingAccount")
-										: t(AGENT_STATUS_MARK[now.display].labelKey)}
-								</TextShimmer>
-							)}
-							{worked && (
-								<>
-									<Dot />
-									<span className="shrink-0 tabular-nums">{worked}</span>
-								</>
-							)}
-							{quiet?.kind === "finding" ? (
-								<>
-									<Dot />
-									<span
-										data-slot="work-quiet-progress"
-										title={quiet.text}
-										className="min-w-0 truncate text-muted-foreground"
-									>
-										{quiet.text}
-									</span>
-								</>
-							) : quiet?.kind === "step" ? (
-								<>
-									<Dot />
-									<Quote message={quiet.text} />
-								</>
-							) : quiet?.kind === "activity" ? (
-								<>
-									<Dot />
-									<span
-										data-slot="work-quiet-progress"
-										className="min-w-0 truncate text-muted-foreground"
-									>
-										{t("work.backgroundWork.activeAgo", {
-											age: formatRelativeAge(quiet.atMs, quiet.nowMs),
-										})}
-									</span>
-								</>
-							) : (
-								now.reported && (
-									<>
-										<Dot />
-										<Quote message={now.reported} />
-									</>
-								)
-							)}
-						</div>
-					) : (
-						<div className={LINE}>{app ? <EndedLine agent={app} state={state} resume={resumeButton} /> : state}</div>
-					)}
-				</div>
-			</div>
-		</div>
+		// The word moves while the agent is seen to work, and stands still once
+		// nothing says it does.
+		<NowLine>
+			{now.unconfirmed ? (
+				<span className="shrink-0" title={t("agents.progress.unconfirmedDescription")}>
+					{t("agents.progress.unconfirmed")}
+				</span>
+			) : (
+				<TextShimmer className="shrink-0">
+					{now.switchingAccount
+						? t("agents.row.switchingAccount")
+						: t(AGENT_STATUS_MARK[now.display].labelKey)}
+				</TextShimmer>
+			)}
+			{worked && (
+				<>
+					<Dot />
+					<span className="shrink-0 tabular-nums">{worked}</span>
+				</>
+			)}
+			{quiet?.kind === "finding" ? (
+				<>
+					<Dot />
+					<span
+						data-slot="work-quiet-progress"
+						title={quiet.text}
+						className="min-w-0 truncate text-muted-foreground"
+					>
+						{quiet.text}
+					</span>
+				</>
+			) : quiet?.kind === "step" ? (
+				<>
+					<Dot />
+					<Quote message={quiet.text} />
+				</>
+			) : quiet?.kind === "activity" ? (
+				<>
+					<Dot />
+					<span
+						data-slot="work-quiet-progress"
+						className="min-w-0 truncate text-muted-foreground"
+					>
+						{t("work.backgroundWork.activeAgo", {
+							age: formatRelativeAge(quiet.atMs, quiet.nowMs),
+						})}
+					</span>
+				</>
+			) : (
+				now.reported && (
+					<>
+						<Dot />
+						<Quote message={now.reported} />
+					</>
+				)
+			)}
+		</NowLine>
 	);
 }
