@@ -31,8 +31,8 @@ const EVERYTHING: AppCommandContext = {
 	views: [
 		{ key: "work", name: "Work", keywords: ["work"] },
 		{ key: "spaces", name: "Spaces", keywords: ["spaces"] },
-		{ key: "recovery", name: "Sessions", keywords: ["sessions", "history"] },
-		{ key: "ssh", name: "SSH", keywords: ["ssh"] },
+		{ key: "files", name: "Files", keywords: ["files", "folders"] },
+		{ key: "github", name: "Source Control", keywords: ["source control", "git"] },
 		{ key: '["dure.github","dure.github.views","dure.github.issues"]', name: "GitHub", keywords: ["GitHub"] },
 	],
 	shownView: "spaces",
@@ -171,14 +171,14 @@ describe("view commands (#2847)", () => {
 	it("opens every view the window can open but the one on screen, in its order", () => {
 		const rows = viewRows();
 		expect(rows.map(({ title }) => title)).toEqual(
-			["Work", "Sessions", "SSH", "GitHub"].map((name) =>
+			["Work", "Files", "Source Control", "GitHub"].map((name) =>
 				t("search.appCommand.showView", { name }),
 			),
 		);
 		expect(rows[1]?.action).toEqual({
 			type: "app-command",
 			command: "open-view",
-			view: "recovery",
+			view: "files",
 		});
 	});
 
@@ -193,11 +193,11 @@ describe("view commands (#2847)", () => {
 	});
 
 	it("finds a view by its English words under any UI language", () => {
-		const sessions = viewRows().find(
-			(row) => row.id === "command:app:open-view:recovery",
+		const files = viewRows().find(
+			(row) => row.id === "command:app:open-view:files",
 		);
-		expect(sessions?.keywords).toEqual(
-			expect.arrayContaining(["sessions", "history"]),
+		expect(files?.keywords).toEqual(
+			expect.arrayContaining(["files", "folders"]),
 		);
 	});
 });
@@ -324,10 +324,10 @@ describe("app command matching", () => {
 	});
 
 	it("finds a view off the rail by its name", () => {
-		expect(firstId("> sessions")).toBe("command:app:open-view:recovery");
+		expect(firstId("> files")).toBe("command:app:open-view:files");
 		expect(
-			rankNativeSearchItems(items, "> ssh").map(({ id }) => id),
-		).toContain("command:app:open-view:ssh");
+			rankNativeSearchItems(items, "> source control").map(({ id }) => id),
+		).toContain("command:app:open-view:github");
 		expect(firstId("> github")).toBe(
 			'command:app:open-view:["dure.github","dure.github.views","dure.github.issues"]',
 		);

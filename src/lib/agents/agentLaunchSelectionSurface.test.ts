@@ -55,6 +55,14 @@ function presentationOf(launch: AgentRuntimeLaunchSelectionView) {
 }
 
 describe("launch selection presentation", () => {
+	it("ignores the resolved model sent by an older window’s menu", () => {
+		const presentation = presentationOf(launchView({ model: "opus" }));
+		const catalog = { ...presentation.catalog, resolvedModel: "claude-opus-5-5[1m]" };
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...presentation, catalog })?.catalog,
+		).toEqual(presentation.catalog);
+	});
+
 	it("carries the pane's selection, pending change and menus as plain data", () => {
 		const presentation = presentationOf(
 			launchView({

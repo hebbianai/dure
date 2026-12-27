@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkSignIn, WorkSignInPlace } from "@/components/work/useWorkSignIn";
 import { WorkSignInPanel } from "@/components/work/WorkSignInPanel";
@@ -137,4 +137,33 @@ it("installs in the Space where New is a pane of it", () => {
 	install();
 	expect(calls.space).toHaveBeenCalledOnce();
 	expect(calls.local).not.toHaveBeenCalled();
+});
+
+it("shows running hint, non-zero exit status, and retries the installer from the WorkSignInPanel footer", async () => {
+	render(<New />);
+	install();
+	const terminal = await screen.findByText("install-1");
+	const aside = terminal.closest("aside") as HTMLElement;
+	const footer = () => aside.querySelector('[data-slot="sign-in-terminal-footer"]') as HTMLElement;
+
+	expect(within(footer()).getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
+	expect(within(footer()).getByRole("button", { name: t("common.cancel") })).toBeTruthy();
+
+	act(() => calls.exit(127));
+	expect(within(footer()).getByRole("alert").textContent).toBe(
+		t("agents.signIn.terminal.exitedWithCode", { code: 127 }),
+	);
+	expect(within(footer()).getByRole("button", { name: t("common.close") })).toBeTruthy();
+
+	calls.local.mockResolvedValueOnce({ created: { sessionId: "install-2", workspaceId: "ws-2" }, binding: {} });
+	fireEvent.click(within(footer()).getByRole("button", { name: t("common.retry") }));
+	expect(await screen.findByText("install-2")).toBeTruthy();
+	expect(calls.end).toHaveBeenCalledExactlyOnceWith("install-1", "ws-1");
+	expect(within(footer()).queryByRole("alert")).toBeNull();
+	expect(within(footer()).getByText(t("agents.signIn.terminal.closesWhenFinished"))).toBeTruthy();
+
+	act(() => calls.exit(0));
+	expect(screen.queryByText("install-2")).toBeNull();
+	expect(installed).toHaveBeenCalledOnce();
+	expect(calls.refresh).toHaveBeenCalledOnce();
 });

@@ -161,8 +161,8 @@ describe("window sidebar state", () => {
 		const dedicated = serializeWindowSidebarState({
 			open: true,
 			width: 360,
-			tab: "recovery",
-			spacesTab: "recovery",
+			tab: "github",
+			spacesTab: "github",
 			pluginSelection: null,
 		});
 		const legacy = JSON.stringify({
@@ -176,11 +176,40 @@ describe("window sidebar state", () => {
 		expect(initialWindowSidebarState("main", dedicated, legacy)).toEqual({
 			open: true,
 			width: 360,
-			tab: "recovery",
-			spacesTab: "recovery",
+			tab: "github",
+			spacesTab: "github",
 			pluginSelection: null,
 		});
 	});
+
+	it.each(["ssh", "recovery", "extension"] as const)(
+		"normalizes legacy persisted %s sidebar tab to a valid default (#4620)",
+		(retired) => {
+			const dedicated = JSON.stringify({
+				state: { open: true, width: 320, tab: retired, spacesTab: retired },
+				version: 2,
+			});
+			expect(initialWindowSidebarState("main", dedicated, null)).toEqual({
+				open: true,
+				width: 320,
+				tab: "spaces",
+				spacesTab: "spaces",
+				pluginSelection: null,
+			});
+
+			const legacy = JSON.stringify({
+				state: { sidebarOpen: true, sidebarWidth: 320, sidebarTab: retired },
+				version: 3,
+			});
+			expect(initialWindowSidebarState("main", null, legacy)).toEqual({
+				open: true,
+				width: 320,
+				tab: "work",
+				spacesTab: "spaces",
+				pluginSelection: null,
+			});
+		},
+	);
 
 	it("keeps each window store independent and persists only through its own writer", () => {
 		const saveMain = vi.fn();

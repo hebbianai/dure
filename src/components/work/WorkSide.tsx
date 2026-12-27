@@ -197,13 +197,14 @@ export function WorkSide({
 	return (
 		<WorkSideFrame rowKey={rowKey} onClose={onClose}>
 			<ToolbarNoticeLine value={noticeLine}>
-			{/* Nothing here scrolls, is cut or wraps, down to the panel's 304 px (#4129). */}
+			{/* Keep primary tabs and right-hand controls cleanly laid out down to 304 px;
+			    the tablist scrolls horizontally without a scrollbar if narrow (#4646). */}
 			<header className="@container/chat flex h-10 shrink-0 items-center border-b border-glass-hairline pr-2 pl-3">
 				{tabs.length > 0 && (
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="mr-1 flex shrink-0 items-center gap-1 @max-sm/chat:mr-0.5 @max-sm/chat:gap-0.5 @max-xs/chat:-ml-2 @max-xs/chat:gap-0"
+					className="mr-1 flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @max-sm/chat:mr-0.5 @max-sm/chat:gap-0.5 @max-xs/chat:-ml-2 @max-xs/chat:gap-0"
 				>
 					{tabs.map((tab, index) => {
 						const selected = !showingReview && tab === active;
@@ -222,7 +223,7 @@ export function WorkSide({
 								onClick={() => selectTab(tab)}
 								onKeyDown={(event) => onTabKeyDown(event, tab)}
 								className={cn(
-									"inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5 @max-xs/chat:px-1",
+									"inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 @max-sm/chat:px-1.5 @max-xs/chat:px-1",
 									selected
 										? "bg-glass-tint-selected text-foreground"
 										: "text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground",
@@ -243,8 +244,7 @@ export function WorkSide({
 					})}
 				</div>
 				)}
-				<div className="flex flex-1 shrink-0 items-center gap-1 @max-sm/chat:gap-0.5 @max-xs/chat:-mr-1 @max-xs/chat:gap-0">
-					{tabs.length > 0 && <div className="flex-1" />}
+				<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/chat:gap-0.5 @max-xs/chat:-mr-1 @max-xs/chat:gap-0">
 					{!showingReview && active === "work" && (
 						<WorkSideWorkActions
 							agent={agent}
@@ -271,7 +271,6 @@ export function WorkSide({
 						onSelect={selectTab}
 						onOpenShell={onOpenShell}
 					/>
-					{tabs.length === 0 && <div className="flex-1" />}
 					<IconButton title={t("common.close")} onClick={onClose}>
 						<X />
 					</IconButton>

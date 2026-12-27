@@ -107,7 +107,7 @@ fn capture_freezes_a_nested_checkout_without_creating_a_membership_claim() {
     let fixture = fixture();
     let nested = fixture.linked.join("nested");
     fs::create_dir(&nested).unwrap();
-    let nested = nested.canonicalize().unwrap();
+    let nested = dunce::canonicalize(nested).unwrap();
     let registration = capture_git_checkout_registration(&nested).unwrap().unwrap();
     let (authority, _) =
         Authority::for_instance(&fixture.repository, &registration.instance).unwrap();

@@ -14,13 +14,18 @@ interface WorkAccountProps {
 	suggestion?: LaunchAccountNotice["suggestion"];
 }
 
-/** Only a host without a backend needs its pane's sign-in terminal. */
-export function WorkAccount({ agent, model, suggestion }: WorkAccountProps) {
-	const signsInOnItsHost =
+/** Only a host without a backend needs its pane's sign-in terminal: Work
+ * can't change such an agent's account. */
+export function signsInOnItsHost(agent: Agent): boolean {
+	return (
 		isHmuxPaneBinding(agent.runtimeBinding) &&
 		agent.runtimeBinding.source === "ssh" &&
-		!agentManagerBackendProfileId(agent);
-	if (signsInOnItsHost) return suggestion ? null : <AccountName agent={agent} />;
+		!agentManagerBackendProfileId(agent)
+	);
+}
+
+export function WorkAccount({ agent, model, suggestion }: WorkAccountProps) {
+	if (signsInOnItsHost(agent)) return suggestion ? null : <AccountName agent={agent} />;
 	if (suggestion) return <StartAccountSwitch agent={agent} suggestion={suggestion} />;
 	return <AccountSwitch agent={agent} model={model} />;
 }
