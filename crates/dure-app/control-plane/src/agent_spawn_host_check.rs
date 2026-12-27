@@ -130,8 +130,12 @@ async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalRec
         None => std::env::var_os(name),
     };
     // SAFETY: geteuid has no pointer arguments and does not dereference memory.
-    let owner = unsafe { libc::geteuid() };
-    !first_run_prompt::first_run_prompts_off(provider, &environment, Some(owner)).is_empty()
+    #[cfg(unix)]
+    let owner = Some(unsafe { libc::geteuid() });
+    // Windows files carry no user number to compare.
+    #[cfg(windows)]
+    let owner = None;
+    !first_run_prompt::first_run_prompts_off(provider, &environment, owner).is_empty()
 }
 
 /// Why this host can't start the sandbox the Run in `receipt` has Codex use.

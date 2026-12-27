@@ -32,7 +32,7 @@ pub(super) async fn acquire_workspace(
         }
         AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } => {
             return Ok(project_root_handle(
-                std::fs::canonicalize(&source.workspace_root)
+                dunce::canonicalize(&source.workspace_root)
                     .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))?,
             ));
         }
@@ -417,7 +417,7 @@ pub(super) async fn resolve_workspace(
         }
         AgentSpawnWorktreePolicyV1::ExistingWorkspace { source } => {
             return Ok(project_root_handle(
-                std::fs::canonicalize(&source.workspace_root)
+                dunce::canonicalize(&source.workspace_root)
                     .map_err(|_| WorkspaceFailure::new("workspace_root_unavailable"))?,
             ));
         }

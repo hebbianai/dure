@@ -834,7 +834,7 @@ async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     let folder = root.path().join("site");
     std::fs::create_dir(&folder).unwrap();
     runs_in(&state, &folder).await;
-    let project = std::fs::canonicalize(&folder).unwrap();
+    let project = dunce::canonicalize(&folder).unwrap();
     let choice = json!({
         "response": {
             "kind": "select",
@@ -973,7 +973,7 @@ async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out(
     let mut asking = from(LEAD, "Squash or merge?");
     asking["ask"] = choice;
     asking["decisionsRead"] = json!(0);
-    let git = std::fs::canonicalize(repository.join(".git")).unwrap();
+    let git = dunce::canonicalize(repository.join(".git")).unwrap();
     for (folder, project) in [
         (&inside, json!(git.to_string_lossy())),
         (&unnamed, Value::Null),
