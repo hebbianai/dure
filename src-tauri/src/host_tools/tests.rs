@@ -3,6 +3,8 @@ use std::net::TcpListener;
 use std::sync::{Arc, MutexGuard};
 
 pub(crate) const TRIPLE: &str = "x86_64-unknown-linux-musl";
+/// Not this app's: an update can put another version's list on the disk.
+const VERSION: &str = "98.7.65";
 const PROGRAMS: [(&str, &[u8]); 3] = [
     ("dure-git-checkout-helper", b"helper"),
     ("hmux", b"the hmux program"),
@@ -64,6 +66,12 @@ pub(crate) struct App {
     said: Arc<Mutex<Vec<Download>>>,
 }
 
+impl App {
+    fn folder(&self) -> PathBuf {
+        self.tools.kept.join(VERSION).join(TRIPLE)
+    }
+}
+
 fn options() -> crate::ssh::SshOptions {
     serde_json::from_value(serde_json::json!({"host": "box", "user": "dev"})).unwrap()
 }
@@ -90,7 +98,7 @@ pub(crate) fn app(releases: String) -> App {
         .collect();
     std::fs::write(
         list.join("download.json"),
-        serde_json::json!({"schemaVersion": 1, "files": files}).to_string(),
+        serde_json::json!({"schemaVersion": 1, "version": VERSION, "files": files}).to_string(),
     )
     .unwrap();
     App {
@@ -101,7 +109,8 @@ pub(crate) fn app(releases: String) -> App {
 }
 
 #[test]
-fn a_listed_program_comes_from_this_versions_release_once() {
+fn a_listed_program_comes_from_its_lists_release_once() {
+    assert_ne!(VERSION, env!("CARGO_PKG_VERSION"));
     let _alone = alone();
     let (base, asked) = release(vec![("200 OK", archive(&PROGRAMS))]);
     let app = app(base);
@@ -146,7 +155,7 @@ fn a_kept_program_with_other_bytes_is_downloaded_again() {
     ]);
     let app = app(base);
     app.tools.read(TRIPLE, HostTool::Hmux).unwrap();
-    std::fs::write(app.tools.folder(TRIPLE).join("hmux"), b"THE HMUX PROGRAM").unwrap();
+    std::fs::write(app.folder().join("hmux"), b"THE HMUX PROGRAM").unwrap();
     assert_eq!(
         app.tools.read(TRIPLE, HostTool::Hmux).unwrap(),
         b"the hmux program"
@@ -167,7 +176,7 @@ fn an_archive_with_anything_else_is_refused_and_not_kept() {
         let app = app(base);
         let error = app.tools.read(TRIPLE, HostTool::HmuxRuntime).unwrap_err();
         assert!(error.starts_with("host_tools_wrong: "), "{error}");
-        assert!(!app.tools.folder(TRIPLE).exists());
+        assert!(!app.folder().exists());
         assert_eq!(
             app.said.lock().unwrap().last().unwrap().error.as_ref(),
             Some(&error)
@@ -272,6 +281,19 @@ fn a_list_with_anything_but_a_digest_is_refused_whole() {
         let error = app.tools.digest(TRIPLE, HostTool::Hmux).unwrap_err();
         assert!(error.contains("is invalid"), "{error}");
     }
+    for bad in [
+        "",
+        "1.2",
+        "1.2.3.4",
+        "1.2.3-beta",
+        "1.2.",
+        "../../x",
+        "1.2.+3",
+    ] {
+        std::fs::write(&list, good.replace(VERSION, bad)).unwrap();
+        let error = app.tools.digest(TRIPLE, HostTool::Hmux).unwrap_err();
+        assert!(error.contains("is invalid"), "{bad}: {error}");
+    }
 }
 
 #[test]
@@ -286,7 +308,7 @@ fn only_a_full_disk_is_called_one() {
 }
 
 #[test]
-fn only_this_versions_tools_stay_on_disk() {
+fn only_the_listed_versions_tools_stay_on_disk() {
     let _alone = alone();
     let app = app("http://127.0.0.1:9".into());
     for version in ["0.0.1", VERSION] {

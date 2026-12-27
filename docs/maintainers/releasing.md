@@ -371,8 +371,8 @@ A release takes `tauri.host-tools.conf.json` as well: the app and the Linux
 packages carry no programs for SSH Hosts, only the size and SHA-256 of each
 (`download.json`). The macOS build publishes the programs, after it signed its
 own, as `Dure_host-tools_X.Y.Z_<platform>.tar.gz`, one for each of three
-platforms, and the app downloads the one of its own version when a Host first
-needs it. The build, the draft, `verify` and `publish` each stop when an archive
+platforms, and the app downloads the one of the version its list names when a
+Host first needs it. The build, the draft, `verify` and `publish` each stop when an archive
 is missing or holds other programs than the app lists. The draft, `verify` and
 `publish` compare the lists in both Debian packages too, and `linux-sign`
 compares each AppImage's list with its Debian package's before it signs them.

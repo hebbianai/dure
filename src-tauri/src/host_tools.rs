@@ -3,8 +3,8 @@
 //! A build from source carries the ones it staged. A release carries only
 //! their list: `download.json` beside each platform's `install.json`, with the size
 //! and SHA-256 of every program, written when the app was packaged. The
-//! programs are then downloaded from the release of this app's own version,
-//! when a Host first needs them, and kept in the app's cache. A listed program
+//! programs are then downloaded from the release that list names, when a Host
+//! first needs them, and kept in the app's cache. A listed program
 //! leaves here only as bytes that have the listed size and digest.
 
 use crate::release_download::{download, Failure, Limits};
@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/hebbianai/dure/releases/download";
 const DOWNLOAD_EVENT: &str = "dure://ssh/host-tools";
 const MAX_LIST_BYTES: u64 = 16 * 1024;
@@ -83,7 +82,32 @@ impl Listed {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct List {
     schema_version: u8,
+    /// The release that has these programs. An update can replace the list while
+    /// the app before it still runs, so the app's own version doesn't say it.
+    version: String,
     files: BTreeMap<String, Listed>,
+}
+
+impl List {
+    /// The version becomes part of an address and of a path.
+    fn valid(&self) -> bool {
+        let numbers: Vec<&str> = self.version.split('.').collect();
+        self.schema_version == 1
+            && numbers.len() == 3
+            && numbers.iter().all(|number| {
+                (1..=9).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+            && self.files.values().all(Listed::valid)
+    }
+
+    fn listed(&self, triple: &str, tool: HostTool) -> Result<&Listed, String> {
+        self.files.get(tool.name()).ok_or_else(|| {
+            format!(
+                "host_tools_unavailable: {} is not listed for {triple}",
+                tool.name()
+            )
+        })
+    }
 }
 
 /// What the window shows on a Host's row. `error` is the failure's own text,
@@ -210,7 +234,7 @@ impl HostTools {
     pub(crate) fn digest(&self, triple: &str, tool: HostTool) -> Result<String, String> {
         match self.staged(triple, tool)? {
             Some(bytes) => Ok(sha256_hex(&bytes)),
-            None => Ok(self.listed(triple, tool)?.sha256),
+            None => Ok(self.list(triple)?.listed(triple, tool)?.sha256.clone()),
         }
     }
 
@@ -219,13 +243,14 @@ impl HostTools {
         if let Some(bytes) = self.staged(triple, tool)? {
             return Ok(bytes);
         }
-        let listed = self.listed(triple, tool)?;
-        if let Some(bytes) = self.kept(triple, tool.name(), &listed) {
+        let list = self.list(triple)?;
+        let listed = list.listed(triple, tool)?;
+        let folder = self.folder(&list, triple);
+        if let Some(bytes) = kept(&folder, tool.name(), listed) {
             return Ok(bytes);
         }
-        self.download(triple)?;
-        self.kept(triple, tool.name(), &listed)
-            .ok_or_else(|| not_kept("the files changed"))
+        self.download(triple, &list)?;
+        kept(&folder, tool.name(), listed).ok_or_else(|| not_kept("the files changed"))
     }
 
     fn staged(&self, triple: &str, tool: HostTool) -> Result<Option<Vec<u8>>, String> {
@@ -244,7 +269,7 @@ impl HostTools {
             .map_err(|error| format!("host_tools_unavailable: {}: {error}", tool.name()))
     }
 
-    fn list(&self, triple: &str) -> Result<BTreeMap<String, Listed>, String> {
+    fn list(&self, triple: &str) -> Result<List, String> {
         let path = self
             .resources
             .join("hmux-remote")
@@ -261,44 +286,38 @@ impl HostTools {
             .map_err(|_| missing())?;
         let list: List = serde_json::from_slice(&bytes)
             .map_err(|error| format!("host_tools_unavailable: the list for {triple}: {error}"))?;
-        if list.schema_version != 1 || !list.files.values().all(Listed::valid) {
+        if !list.valid() {
             return Err(format!(
                 "host_tools_unavailable: the list for {triple} is invalid"
             ));
         }
-        Ok(list.files)
+        Ok(list)
     }
 
-    fn listed(&self, triple: &str, tool: HostTool) -> Result<Listed, String> {
-        self.list(triple)?.remove(tool.name()).ok_or_else(|| {
-            format!(
-                "host_tools_unavailable: {} is not listed for {triple}",
-                tool.name()
-            )
-        })
-    }
-
-    fn folder(&self, triple: &str) -> PathBuf {
-        self.kept.join(VERSION).join(triple)
-    }
-
-    fn kept(&self, triple: &str, name: &str, listed: &Listed) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        std::fs::File::open(self.folder(triple).join(name))
-            .ok()?
-            .take(listed.size + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        listed.is(&bytes).then_some(bytes)
+    fn folder(&self, list: &List, triple: &str) -> PathBuf {
+        self.kept.join(&list.version).join(triple)
     }
 
     fn forget_other_versions(&self) {
+        let versions: Vec<String> = std::fs::read_dir(self.resources.join("hmux-remote"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| self.list(entry.file_name().to_str()?).ok())
+            .map(|list| list.version)
+            .collect();
+        if versions.is_empty() {
+            return;
+        }
         for entry in std::fs::read_dir(&self.kept)
             .into_iter()
             .flatten()
             .flatten()
         {
-            if entry.file_name() != VERSION {
+            if !versions
+                .iter()
+                .any(|version| entry.file_name() == **version)
+            {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
@@ -323,7 +342,7 @@ impl HostTools {
         self.say(&Transfer::default(), true, None);
     }
 
-    fn download(&self, triple: &str) -> Result<(), String> {
+    fn download(&self, triple: &str, list: &List) -> Result<(), String> {
         let asked = Instant::now();
         let turn = Arc::clone(lock(&TURNS).entry(triple.into()).or_default());
         let mut failed = loop {
@@ -337,16 +356,17 @@ impl HostTools {
                 }
             }
         };
-        let list = self.list(triple)?;
+        let folder = self.folder(list, triple);
         let result = if list
+            .files
             .iter()
-            .all(|(name, listed)| self.kept(triple, name, listed).is_some())
+            .all(|(name, listed)| kept(&folder, name, listed).is_some())
         {
             Ok(())
         } else if let Some((_, error)) = failed.as_ref().filter(|(at, _)| *at > asked) {
             Err(error.clone())
         } else {
-            let result = self.fetch(triple, &list, &turn.under_way);
+            let result = self.fetch(triple, list, &turn.under_way);
             *failed = result
                 .as_ref()
                 .err()
@@ -362,17 +382,13 @@ impl HostTools {
         result
     }
 
-    fn fetch(
-        &self,
-        triple: &str,
-        list: &BTreeMap<String, Listed>,
-        under_way: &Mutex<Transfer>,
-    ) -> Result<(), String> {
+    fn fetch(&self, triple: &str, list: &List, under_way: &Mutex<Transfer>) -> Result<(), String> {
         let url = format!(
-            "{}/v{VERSION}/Dure_host-tools_{VERSION}_{triple}.tar.gz",
-            self.releases
+            "{}/v{version}/Dure_host-tools_{version}_{triple}.tar.gz",
+            self.releases,
+            version = list.version
         );
-        let room = list.values().map(|file| file.size).sum::<u64>() + ARCHIVE_OVERHEAD;
+        let room = list.files.values().map(|file| file.size).sum::<u64>() + ARCHIVE_OVERHEAD;
         let limits = Limits {
             bytes: room,
             within: DOWNLOAD_WITHIN,
@@ -392,8 +408,8 @@ impl HostTools {
                 Failure::NotWritten(error) => not_written(error),
             },
         )?;
-        let programs = unpack(&archive, list, room)?;
-        let folder = self.folder(triple);
+        let programs = unpack(&archive, &list.files, room)?;
+        let folder = self.folder(list, triple);
         std::fs::create_dir_all(&folder).map_err(not_written)?;
         for (name, bytes) in programs {
             let mut file = tempfile::NamedTempFile::new_in(&folder).map_err(not_written)?;
@@ -403,6 +419,16 @@ impl HostTools {
         }
         Ok(())
     }
+}
+
+fn kept(folder: &Path, name: &str, listed: &Listed) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(folder.join(name))
+        .ok()?
+        .take(listed.size + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    listed.is(&bytes).then_some(bytes)
 }
 
 /// Exactly the listed programs out of the archive, each one checked.

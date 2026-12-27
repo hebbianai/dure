@@ -678,7 +678,10 @@ jobs:
             echo "This source's packages carry the programs; nothing to check."
             exit 0
           fi
-          command -v unsquashfs >/dev/null || { sudo apt-get update && sudo apt-get install -y squashfs-tools; }
+          if ! command -v unsquashfs >/dev/null; then
+            sh ../scripts/ci-apt-update.sh
+            sudo apt-get install -y --no-install-recommends squashfs-tools
+          fi
           node ../scripts/host-tools.mjs check-appimages "$RUNNER_TEMP/linux-packages" "${TAG#v}"
       - name: Sign the Linux packages
         env:

@@ -5,9 +5,9 @@ import path from "node:path";
 /** Write the lists an app carries below its `hmux-remote` resources. */
 export function writeHostToolLists(folder, lists) {
   fs.mkdirSync(folder, { recursive: true });
-  for (const [triple, files] of Object.entries(lists)) {
+  for (const [triple, list] of Object.entries(lists)) {
     fs.mkdirSync(path.join(folder, triple));
-    fs.writeFileSync(path.join(folder, triple, "download.json"), JSON.stringify({ schemaVersion: 1, files }));
+    fs.writeFileSync(path.join(folder, triple, "download.json"), JSON.stringify({ schemaVersion: 1, ...list }));
   }
 }
 

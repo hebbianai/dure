@@ -298,7 +298,7 @@ export function checkLinuxSshPrograms(supply, resources) {
       }
       for (const [name, staged] of Object.entries(HOST_TOOLS)) {
         const file = staged(target);
-        if (!files[file] || lists[target]?.[name]?.sha256 !== files[file]) {
+        if (!files[file] || lists[target]?.files[name]?.sha256 !== files[file]) {
           throw new Error(`the app lists another ${file} than the Linux supply's receipt`);
         }
       }

@@ -56,7 +56,8 @@ export function listHostTools(directory) {
   }));
 }
 
-/** The lists an app carries below its `hmux-remote` resources, by platform. */
+/** The lists an app carries below its `hmux-remote` resources, by platform: the
+ * release that has the programs, and the size and SHA-256 of each. */
 export function appHostTools(lists) {
   if (!fs.existsSync(lists)) return {};
   return Object.fromEntries(fs.readdirSync(lists).sort()
@@ -65,8 +66,19 @@ export function appHostTools(lists) {
     .map(([triple, file]) => {
       // The app would use these and never download.
       if (fs.existsSync(path.join(lists, triple, "bin"))) throw new Error(`host_tools_still_carried: ${triple}`);
-      return [triple, JSON.parse(fs.readFileSync(file, "utf8")).files];
+      const { version, files } = JSON.parse(fs.readFileSync(file, "utf8"));
+      return [triple, { version, files }];
     }));
+}
+
+/** Refuse a list that names another release than `version`: the app downloads
+ * from the release its list names. */
+function requireListsOf(version, listed) {
+  for (const [triple, list] of Object.entries(listed)) {
+    if (list.version !== version) {
+      throw new Error(`host_tools_version_mismatch: the list for ${triple} names ${list.version}, the release is ${version}`);
+    }
+  }
 }
 
 /** The lists a finished Debian package carries, by platform. The Linux build
@@ -131,6 +143,7 @@ export function checkAppImageHostTools(directory, version, extract = unsquash) {
         throw new Error(`host_tools_linux_package_mismatch: ${image}`);
       }
       requireHostToolTriples(Object.keys(listed), { publishes: false });
+      requireListsOf(version, listed);
     } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }
@@ -141,6 +154,7 @@ export function checkAppImageHostTools(directory, version, extract = unsquash) {
  * no other, and each holds the listed programs. Returns the lists. */
 export function checkHostToolArchives(lists, directory, version) {
   const listed = appHostTools(lists);
+  requireListsOf(version, listed);
   const archives = fs.readdirSync(directory).filter(isHostToolArchive).sort();
   const triples = Object.keys(listed);
   if (!isDeepStrictEqual(archives, triples.map((triple) => hostToolArchive(version, triple)).sort())) {
@@ -150,7 +164,7 @@ export function checkHostToolArchives(lists, directory, version) {
     const unpacked = fs.mkdtempSync(path.join(os.tmpdir(), "dure-host-tools-"));
     try {
       execFileSync("tar", ["-xzf", path.join(directory, hostToolArchive(version, triple)), "-C", unpacked]);
-      if (!isDeepStrictEqual(listHostTools(path.join(unpacked, HOST_TOOLS_ROOT)), listed[triple])) {
+      if (!isDeepStrictEqual(listHostTools(path.join(unpacked, HOST_TOOLS_ROOT)), listed[triple].files)) {
         throw new Error(`host_tools_digest_mismatch: ${triple}`);
       }
     } finally {

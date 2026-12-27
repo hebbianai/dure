@@ -1552,7 +1552,7 @@ fn ready_remote_managed_create<R: tauri::Runtime>(
             .with_provider_state_environment(provider_state_environment)
             .map_err(|error| format!("remote_hmux_managed_request_invalid: {error}"))?;
     }
-    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, Some(provisioned.runtime()))?;
+    let checkout_host = RemoteCheckoutHost::prepare(app, account_ssh, provisioned.runtime())?;
     Ok(ReadyRemoteManagedCreate {
         checkout_host,
         catalog_target,
@@ -1933,7 +1933,7 @@ pub(crate) async fn remote_hmux_managed_create_chain_stop_v2<R: tauri::Runtime>(
         .map_err(|error| format!("remote_hmux_managed_create_chain_stop_invalid: {error}"))?;
         // Retirement observes the installed runtime on the same SSH connection;
         // it never provisions or activates a build as a cleanup side effect.
-        RemoteCheckoutHost::prepare(&app, options, None)?
+        RemoteCheckoutHost::prepare_closing(&app, options)?
             .execute(
                 CheckoutHostCommandV1::CloseManaged { request: root },
                 CREATE_TIMEOUT,

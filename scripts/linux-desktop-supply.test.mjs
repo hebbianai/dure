@@ -305,6 +305,7 @@ test("an app that downloads the SSH host programs lists the receipt's digests (#
   const resources = path.join(parent, "resources");
   const list = (target, change = {}) => write(path.join(resources, `hmux-remote/${target}/download.json`), JSON.stringify({
     schemaVersion: 1,
+    version: "1.2.3",
     files: {
       hmux: { size: 1, sha256: files[`hmux-remote/${target}/bin/hmux`] },
       "hmux-runtime": { size: 1, sha256: files[`hmux-remote/${target}/bin/hmux-runtime`] },

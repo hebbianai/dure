@@ -27,6 +27,7 @@ import { normalizeFullCommitSha } from "./release-gate.mjs";
 import {
   VERSION_FILES,
   bump,
+  isReleaseTag,
   laterVersion,
   parseVersion,
   readVersionText,
@@ -76,11 +77,6 @@ export const RETIRED_RELEASE_RUN_JOBS = Object.freeze(["release-host"]);
 export function isReleaseRunJob(name) {
   return RELEASE_RUN_JOBS.includes(name) || RETIRED_RELEASE_RUN_JOBS.includes(name) ||
     CALLED_JOB_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
-
-/** Whether a ref name has the shape of a release tag, such as v0.2.84. */
-export function isReleaseTag(tag) {
-  return /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag) && tag.trim() === tag;
 }
 
 export function releaseVersion(tag) {

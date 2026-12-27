@@ -22,11 +22,8 @@ impl RemoteCheckoutHost {
     pub(crate) fn prepare<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         options: ssh::SshOptions,
-        runtime: Option<&RemoteHmuxRuntimeLocation>,
+        runtime: &RemoteHmuxRuntimeLocation,
     ) -> Result<Self, String> {
-        let Some(runtime) = runtime else {
-            return Self::prepare_closing(app, options);
-        };
         let helper = crate::remote_git_checkout_helper::ensure(app, &options)?;
         let (home, executable) = (runtime.home().clone(), runtime.executable().clone());
         Ok(Self::with_helper(options, helper, home, Some(executable)))

@@ -559,10 +559,10 @@ function signedFilesWithHostTools() {
       fs.writeFileSync(path.join(work, "host-tools", program), bytes);
       files[program] = { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
     }
-    if (triple.includes("-linux-")) linuxLists[triple] = files;
+    if (triple.includes("-linux-")) linuxLists[triple] = { version: "0.2.29", files };
     execFileSync("tar", ["-czf", path.join(work, name), "-C", work, "host-tools"], { env: ENV });
     fs.mkdirSync(path.join(lists, triple), { recursive: true });
-    fs.writeFileSync(path.join(lists, triple, "download.json"), JSON.stringify({ schemaVersion: 1, files }));
+    fs.writeFileSync(path.join(lists, triple, "download.json"), JSON.stringify({ schemaVersion: 1, version: "0.2.29", files }));
   }
   execFileSync("tar", ["-czf", path.join(work, "app.tar.gz"), "-C", work, "Dure.app"], { env: ENV });
   const fixture = signedFiles(fs.readFileSync(path.join(work, "app.tar.gz")));
@@ -594,9 +594,11 @@ test("the Linux packages list the programs of the same archives", () => {
     inspectReleaseFiles(assembled(fixture, signedLinuxPackages(fixture, LINUX_FILES, lists)), "v0.2.29", fixture.key);
   expect(inspect(fixture.linuxLists).linux).toBe(true);
   // Built again from another supply, half of the lists, or an earlier app's package.
-  const [triple, files] = Object.entries(fixture.linuxLists)[0];
-  const other = { ...fixture.linuxLists, [triple]: { ...files, hmux: { ...files.hmux, sha256: "0".repeat(64) } } };
-  for (const lists of [other, { [triple]: files }, {}]) {
+  const [triple, list] = Object.entries(fixture.linuxLists)[0];
+  const hmux = { ...list.files.hmux, sha256: "0".repeat(64) };
+  const other = { ...fixture.linuxLists, [triple]: { ...list, files: { ...list.files, hmux } } };
+  const earlier = { ...fixture.linuxLists, [triple]: { ...list, version: "0.2.28" } };
+  for (const lists of [other, earlier, { [triple]: list }, {}]) {
     expect(() => inspect(lists)).toThrow("host_tools_linux_package_mismatch: Dure_0.2.29_arm64.deb");
   }
   // The Mac app carries its programs, so the release has no archives.
