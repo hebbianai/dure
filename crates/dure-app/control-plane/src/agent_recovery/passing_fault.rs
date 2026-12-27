@@ -69,7 +69,7 @@ pub(super) async fn observe(
                 None => None,
             };
             return NativeObservationV1::Failure {
-                failure: AgentNativeTurnFailureV1 {
+                failure: Box::new(AgentNativeTurnFailureV1 {
                     terminal_epoch: epoch.clone(),
                     attention_id: attention_id.to_owned(),
                     reason: AgentTurnFailureReasonV1::ProviderError,
@@ -77,7 +77,7 @@ pub(super) async fn observe(
                     turn_completed_count: inspection.turn_completed_count(),
                     limit_resets_at_ms: None,
                     source_credential_generation: None,
-                },
+                }),
                 last_turn_finished_at_ms,
                 passes: true,
                 reached: None,

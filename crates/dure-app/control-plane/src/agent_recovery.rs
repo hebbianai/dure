@@ -907,7 +907,7 @@ async fn advance_locked(
                 reached,
                 policy_revision,
             } => (
-                Some(failure),
+                Some(*failure),
                 last_turn_finished_at_ms,
                 passes,
                 reached,
@@ -1312,7 +1312,7 @@ enum NativeObservationV1 {
     /// group's limit or Claude's limit dialog), so it can still be listed if
     /// recovery does not continue the agent.
     Failure {
-        failure: AgentNativeTurnFailureV1,
+        failure: Box<AgentNativeTurnFailureV1>,
         /// See `AgentNativeFailureObservationV1`.
         last_turn_finished_at_ms: Option<i64>,
         /// See `AgentNativeFailureObservationV1`.
@@ -1614,7 +1614,7 @@ async fn observe_native_failure(
     // predates group limits reads it: the gates tell its error apart by the
     // provider (`shows_failure`).
     Ok(NativeObservationV1::Failure {
-        failure: AgentNativeTurnFailureV1 {
+        failure: Box::new(AgentNativeTurnFailureV1 {
             terminal_epoch: inspection.terminal_epoch.clone(),
             attention_id: attention_id.to_owned(),
             reason,
@@ -1622,7 +1622,7 @@ async fn observe_native_failure(
             turn_completed_count,
             limit_resets_at_ms,
             source_credential_generation,
-        },
+        }),
         last_turn_finished_at_ms,
         passes: false,
         reached,
