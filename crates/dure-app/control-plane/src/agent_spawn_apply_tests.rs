@@ -414,6 +414,7 @@ async fn exact_resume_adopts_the_source_workspace_through_the_shared_acquirer() 
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -503,6 +504,7 @@ async fn structured_spawn_uses_one_chat_runtime_and_typed_prompt_effect() {
     let launcher = FixtureStructuredLauncher::for_provider("claude");
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -900,6 +902,7 @@ async fn apply_chat(
     let launcher = FixtureStructuredLauncher::for_provider(provider.as_str());
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,
@@ -1488,6 +1491,7 @@ async fn dedicated_worktree_is_acquired_once_and_drives_the_runtime_directory() 
     };
     let execution = AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &workspace,
@@ -1687,6 +1691,7 @@ fn execution_with_prompt_target<'a>(
 ) -> AgentSpawnExecution<'a> {
     AgentSpawnExecution {
         start_cause: Some(dure_app::AgentStartCauseV1::Request),
+        unattended: false,
         project_root: PathBuf::from("/fixture/project"),
         project_display_name: "Dure".into(),
         workspace_acquirer: &FIXTURE_WORKSPACE,

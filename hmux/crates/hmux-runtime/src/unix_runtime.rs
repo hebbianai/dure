@@ -740,6 +740,7 @@ fn launch_managed_with_handoff_and_lineage(
         presentation_handoff,
         conversation_identity: request.conversation_identity().cloned(),
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
         private_input: request.private_input().cloned(),
     };
     // Run the injectable/fallible pre-spawn check while the durable state is
@@ -2394,7 +2395,9 @@ fn run_host(mut packet: HostLaunchPacket) -> Result<()> {
     apply_provider_state_environment(&mut command, &packet.provider_state_environment);
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some() || packet.presentation_source.is_some(),
+        packet.unattended
+            || packet.conversation_identity.is_some()
+            || packet.presentation_source.is_some(),
         &packet.provider_state_environment,
     );
     for (key, value) in &declined_prompts {

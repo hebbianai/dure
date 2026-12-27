@@ -1348,6 +1348,8 @@ async fn target_launch(
         working_directory,
         prelaunch_command: None,
         first_run_prompts: provider.first_run_prompts,
+        // The Host sees that this start goes on with an agent.
+        unattended: false,
     };
     launch.validate().map_err(|_| {
         native_repair(

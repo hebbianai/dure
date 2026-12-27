@@ -33,6 +33,7 @@ fn launch_request(root: &std::path::Path) -> WorkflowSessionLaunchRequestV1 {
         working_directory: root.to_string_lossy().into_owned(),
         prelaunch_command: None,
         first_run_prompts: Vec::new(),
+        unattended: false,
     }
 }
 

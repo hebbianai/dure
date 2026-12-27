@@ -6,8 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use dure_app::{
-    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1, OperationIdV1,
-    ProviderPermissionModeV1,
+    AgentSpawnJournalReceiptV1, AgentSpawnJournalStore, AgentSpawnLaunchPlanV1,
+    AgentSpawnWorktreePolicyV1, OperationIdV1, ProviderPermissionModeV1,
 };
 use hebbian_bounded_process::{CommandSpec, OutputLimitAction, run_async};
 use hmux_client::ProviderStateEnvironment;
@@ -24,6 +24,10 @@ use crate::{BackendDispatchError, ServiceState};
 pub(crate) const OPERATION: &str = "agent_spawn.host_check";
 // Not a refusal: codex_sandbox_unavailable
 const CODEX_SANDBOX_UNAVAILABLE: &str = "codex_sandbox_unavailable";
+/// The Host starts this agent without Code Mode, which its account has not
+/// agreed to: nobody is at its start to answer Claude's question (#4452).
+// Not a refusal: code_mode_not_agreed
+const CODE_MODE_NOT_AGREED: &str = "code_mode_not_agreed";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_PROBE_OUTPUT: usize = 64 * 1024;
 
@@ -54,6 +58,9 @@ pub(crate) async fn read(
         .map(|cause| json!({ "code": CODEX_SANDBOX_UNAVAILABLE, "cause": cause }))
         .into_iter()
         .collect();
+    if declines_code_mode(state, &receipt).await {
+        warnings.push(json!({ "code": CODE_MODE_NOT_AGREED }));
+    }
     // The plan records the chosen login for replay. Only the caller knows
     // whether this was an automatic change from the app's limited account.
     let request = &receipt.plan.request;
@@ -74,6 +81,55 @@ pub(crate) async fn read(
         "operationId": receipt.operation_id,
         "warnings": warnings,
     }))
+}
+
+/// Whether the terminal agent of a Run that another agent orders goes without
+/// Code Mode, which its plan turns on, as its Host decides when it starts.
+/// `false` when that can't be told.
+async fn declines_code_mode(state: &ServiceState, receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    use dure_provider_hooks::first_run_prompt;
+    let request = &receipt.plan.request;
+    let provider = request.provider_id.as_str();
+    if !matches!(
+        receipt.plan.launch,
+        AgentSpawnLaunchPlanV1::NativeCli { .. }
+    ) || matches!(request.worktree, AgentSpawnWorktreePolicyV1::Cloud { .. })
+        || !crate::start_attendance::ordered_by_agent(request)
+    {
+        return false;
+    }
+    let Ok(features) = state
+        .store
+        .agent_spawn_launch_features(&receipt.plan.operation_id)
+        .await
+    else {
+        return false;
+    };
+    if !features
+        .iter()
+        .any(|feature| first_run_prompt::asks_first_run_prompt(provider, feature.as_str()))
+    {
+        return false;
+    }
+    let Ok(profile) = state
+        .credential_profiles
+        .resolve(&request.provider_id, &request.execution_profile)
+        .await
+    else {
+        return false;
+    };
+    let Ok(changes) = native_provider_state_environment(&request.provider_id, profile.as_ref())
+    else {
+        return false;
+    };
+    let environment = |name: &str| match changes.values().get(name) {
+        Some(value) => Some(value.into()),
+        None if changes.removals().contains(name) => None,
+        None => std::env::var_os(name),
+    };
+    // SAFETY: geteuid has no pointer arguments and does not dereference memory.
+    let owner = unsafe { libc::geteuid() };
+    !first_run_prompt::first_run_prompts_off(provider, &environment, Some(owner)).is_empty()
 }
 
 /// Why this host can't start the sandbox the Run in `receipt` has Codex use.

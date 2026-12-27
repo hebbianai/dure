@@ -506,6 +506,12 @@ error. `dure run` checks this before the Run starts and says why on stderr, and
 in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 `auto_edit` alone doesn't help there, since it uses the same sandbox.
 
+A Claude terminal agent you start works without Code Mode while its account hasn't
+agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
+question. `dure run` says so the same way. To agree once for the account, the user
+starts a Claude terminal agent on it in the app and answers Yes there; never answer it
+for them.
+
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
 service commands. Legacy option-style calls that relied on an implicit

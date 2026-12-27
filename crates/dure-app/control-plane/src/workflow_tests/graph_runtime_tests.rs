@@ -349,7 +349,7 @@ async fn complete_agent_graph(
 #[tokio::test]
 async fn an_agent_a_workflow_starts_names_the_schedule_or_the_request() {
     for cause in ["schedule", "request"] {
-        let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
         make_fixture_mutation_authority(&mut state);
         schedule_runtime_tests::prepare_project(&root, &state).await;
         let id = if cause == "schedule" {
@@ -377,6 +377,7 @@ async fn an_agent_a_workflow_starts_names_the_schedule_or_the_request() {
             .unwrap()
             .unwrap();
         assert_eq!(last_start(&state, &spawn.plan.agent_id).await.0, cause);
+        assert!(launcher.requests()[0].unattended, "{cause}");
     }
 }
 

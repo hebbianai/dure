@@ -1904,6 +1904,13 @@ pub struct ManagedCreateRequest {
     /// runtimes that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    /// Nobody is at this start to answer what its provider asks once: another
+    /// agent, a schedule or a workflow makes it. The Host then starts the
+    /// provider without the features whose question the account has not
+    /// answered. Advisory, as `first_run_prompts` is: a runtime that predates
+    /// it leaves the question to a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 /// Transient broker and Host frames only. The ledger binds these bytes
@@ -1971,6 +1978,7 @@ impl ManagedCreateRequest {
             managed_rehost_recipe: None,
             terminal_default_colors: None,
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         request.validate()?;
         Ok(request)
@@ -2097,6 +2105,13 @@ impl ManagedCreateRequest {
         Ok(self)
     }
 
+    /// Says whether nobody is at this start to answer (see `unattended`).
+    #[must_use]
+    pub fn with_unattended(mut self, unattended: bool) -> Self {
+        self.unattended = unattended;
+        self
+    }
+
     #[must_use]
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
@@ -2182,15 +2197,20 @@ impl ManagedCreateRequest {
         &self.first_run_prompts
     }
 
-    /// The request without what launches nothing: its presentation defaults
-    /// and the first-run prompts the Host watches for. A retry that differs
-    /// only in these is the same create, so identities are bound without
-    /// them.
+    #[must_use]
+    pub fn unattended(&self) -> bool {
+        self.unattended
+    }
+
+    /// The request without its presentation defaults and what it says of the
+    /// provider's first-run prompts. A retry that differs only in these is
+    /// the same create, so identities are bound without them.
     pub fn without_advisory_fields(&self) -> Result<Self, RuntimeContractError> {
         self.validate()?;
         let mut request = self.clone();
         request.terminal_default_colors = None;
         request.first_run_prompts = Vec::new();
+        request.unattended = false;
         request.refresh_schema();
         request.validate()?;
         Ok(request)
@@ -8678,6 +8698,19 @@ mod tests {
         assert_eq!(named.without_advisory_fields().unwrap(), plain);
         assert_eq!(
             named.canonical_create_identity_json().unwrap(),
+            plain.canonical_create_identity_json().unwrap()
+        );
+        // Whether somebody attends the start is said the same way.
+        assert!(wire.get("unattended").is_none());
+        let unattended = plain.clone().with_unattended(true);
+        assert_eq!(
+            serde_json::to_value(&unattended).unwrap()["unattended"],
+            serde_json::json!(true)
+        );
+        assert!(unattended.required_host_capabilities().next().is_none());
+        assert_eq!(unattended.without_advisory_fields().unwrap(), plain);
+        assert_eq!(
+            unattended.canonical_create_identity_json().unwrap(),
             plain.canonical_create_identity_json().unwrap()
         );
         // A runtime reads past a field it does not know, which is how one

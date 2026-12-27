@@ -24,6 +24,7 @@ fn launch(request: &DelegateOnceRequestV1) -> WorkflowSessionLaunchRequestV1 {
         working_directory: "/fixture/checkout".into(),
         prelaunch_command: Some(WorkflowSessionPrelaunchCommandV1::new("true").unwrap()),
         first_run_prompts: Vec::new(),
+        unattended: false,
     }
 }
 

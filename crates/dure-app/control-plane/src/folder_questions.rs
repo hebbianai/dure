@@ -24,6 +24,7 @@ use crate::agent_spawn_discard::{discard_as, left_nothing};
 use crate::agent_spawn_parents::run_parents;
 use crate::agent_spawn_support::store_error;
 use crate::asked_folders::AskedFolders;
+use crate::start_attendance::Attendance;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState, agent_spawn_apply};
 
 pub(crate) mod delegated;
@@ -564,6 +565,7 @@ pub(crate) async fn settle(
         apply,
         UntrustedFolder::AskFromStart,
         cause,
+        Attendance::Recorded,
     )
     .await
 }

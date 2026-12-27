@@ -136,6 +136,9 @@ pub(crate) struct HostLaunchPacket {
     /// The launch's first-run prompts (`ManagedCreateRequest::first_run_prompts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) first_run_prompts: Vec<String>,
+    /// Nobody is at the start to answer (`ManagedCreateRequest::unattended`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) unattended: bool,
 }
 
 #[cfg(debug_assertions)]

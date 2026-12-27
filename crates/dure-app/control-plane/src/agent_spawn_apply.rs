@@ -73,6 +73,9 @@ pub(crate) struct AgentSpawnExecution<'a> {
     pub(crate) keep_folder: &'a KeepFolder<'a>,
     /// What starts the Agent (#3249).
     pub(crate) start_cause: Option<AgentStartCauseV1>,
+    /// Nobody is at the start to answer what the provider asks once
+    /// ([`crate::start_attendance`]).
+    pub(crate) unattended: bool,
     pub(crate) launch: AgentSpawnLaunchExecution<'a>,
 }
 
@@ -970,6 +973,7 @@ async fn execute_prepared_stage(
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
                 first_run_prompts: first_run_prompts.clone(),
+                unattended: execution.unattended,
             };
             launch
                 .validate()

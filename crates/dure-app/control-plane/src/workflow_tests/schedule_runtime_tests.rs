@@ -379,6 +379,7 @@ async fn due_schedule_reuses_the_spawn_saga_once_per_minute() {
     );
     assert!(occurrences[0].operation_id.is_some());
     assert_eq!(launcher.requests().len(), 1);
+    assert!(launcher.requests()[0].unattended, "nobody attends it");
     assert_ne!(
         Path::new(&launcher.requests()[0].working_directory),
         project_root

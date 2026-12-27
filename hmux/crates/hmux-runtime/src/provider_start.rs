@@ -5,9 +5,10 @@
 //! `dure_provider_hooks::{start, first_run_prompt}`). The Host then raises the
 //! person's wait (`hmux_host::terminal_replay::ExpectedStart`).
 //!
-//! A start that goes on with an agent asks no first-run question: Dure moves, restores and
-//! restarts agents with nobody there to answer, and what the agent was doing
-//! would wait for the person. It starts with the feature off instead
+//! A start that nobody attends asks no first-run question: one that another
+//! agent, a schedule or a workflow makes, and one that goes on with an agent
+//! Dure moves, restores or restarts. What the agent is to do would wait for a
+//! person who isn't there. It starts with the feature off instead
 //! ([`declined`]), read as the provider starts, so an answer given since the
 //! launch was composed counts. A Chat's Claude never sees that: its relay
 //! gives it an environment of its own, and it asks nothing.
@@ -108,15 +109,16 @@ fn unanswered(
 }
 
 /// The environment that keeps the unanswered one-time questions of
-/// `provider_id` from being asked, for a start that `goes_on` with an agent:
-/// with its conversation, or in place of its earlier session. Empty for a new
-/// agent, whose questions are the person's to answer.
+/// `provider_id` from being asked, for an `unattended` start: its launch says
+/// so, or it goes on with an agent, with its conversation or in place of its
+/// earlier session. Empty for a new agent that a person starts, whose questions
+/// are theirs to answer.
 pub(crate) fn declined(
     provider_id: &str,
-    goes_on: bool,
+    unattended: bool,
     provider_state: &ProviderStateEnvironment,
 ) -> Vec<(&'static str, &'static str)> {
-    if !goes_on {
+    if !unattended {
         return Vec::new();
     }
     dure_provider_hooks::first_run_prompt::first_run_prompts_off(

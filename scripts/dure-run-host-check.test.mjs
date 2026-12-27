@@ -56,6 +56,17 @@ describe("dure run on a host that keeps its agent from working", () => {
     expect(report.hostWarnings[0].message.startsWith(`${start}Until that's fixed`)).toBe(true);
   });
 
+  it("says that an agent's Claude works without Code Mode, and where a person agrees to it", async () => {
+    const receipt = canonicalNativeReceipt(request({ providerId: "claude" }));
+    const backend = { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities: [HOST_CHECK_CAPABILITY] } } };
+    const requestBackend = async () => ({ result: answer({ code: "code_mode_not_agreed" })(receipt.operationId) });
+    const [warning, ...others] = await readHostWarnings({ backend, requestBackend, receipt });
+    expect(others).toEqual([]);
+    expect(warning.code).toBe("code_mode_not_agreed");
+    expect(warning.message).toMatch(/^This agent works without Code Mode, because its Claude account on this computer hasn't agreed to it\. /);
+    expect(warning.message).toMatch(/a person starts a Claude terminal agent on it in the Dure app and answers Yes there\.$/);
+  });
+
   it.each([
     ["finds nothing", answer()],
     ["names what only a newer CLI explains", answer({ code: "some_later_warning" })],
@@ -74,7 +85,7 @@ describe("dure run on a host that keeps its agent from working", () => {
 
   it("asks nothing for a provider no warning is about", async () => {
     const requestBackend = vi.fn();
-    const receipt = canonicalNativeReceipt(request({ providerId: "claude" }));
+    const receipt = canonicalNativeReceipt(request({ providerId: "opencode" }));
     const backend = { profile: { expected: { capabilities: [HOST_CHECK_CAPABILITY] } } };
     expect(await readHostWarnings({ backend, requestBackend, receipt })).toEqual([]);
     expect(requestBackend).not.toHaveBeenCalled();

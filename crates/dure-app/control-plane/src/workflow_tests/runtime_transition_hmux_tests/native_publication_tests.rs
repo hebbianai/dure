@@ -340,6 +340,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
                 working_directory: repo_root_text.clone(),
                 prelaunch_command: None,
                 first_run_prompts: Vec::new(),
+                unattended: false,
             },
             account_a_env.clone(),
             None,

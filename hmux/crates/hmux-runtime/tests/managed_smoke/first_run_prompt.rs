@@ -508,6 +508,44 @@ fn a_new_conversation_in_place_of_an_earlier_session_starts_with_the_feature_off
     fixture.stop("code-mode-successor");
 }
 
+/// A new agent that nobody attends is not asked either (#4452): it starts with
+/// the feature off where the account's record holds no yes, and the Host
+/// expects no question. An account that said yes keeps the feature.
+#[test]
+fn an_unattended_new_agent_starts_with_the_feature_off_unless_its_account_said_yes() {
+    for (label, record, shown) in [
+        ("unattended-unanswered", None, "CODE_MODE=[0]"),
+        ("unattended-answered", Some(YES), "CODE_MODE=[]"),
+    ] {
+        let account = signed_in_account();
+        if let Some(record) = record {
+            fs::write(account.path().join(".claude.json"), record).unwrap();
+        }
+        let bin = account.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let provider = bin.join("claude");
+        fs::write(&provider, shows_code_mode()).unwrap();
+        let fixture = UnixAgentPromptFixture::with_launch(
+            label,
+            &format!("exec /bin/sh '{}' \"$1\"", provider.display()),
+            std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
+            "claude",
+            |request| {
+                request
+                    .with_provider_state_environment(account_folder(account.path()))
+                    .unwrap()
+                    .with_first_run_prompts(vec!["experimental_code_mode".into()])
+                    .unwrap()
+                    .with_unattended(true)
+            },
+        );
+        wait_for_screen_text(fixture.created.session(), &[shown]);
+        thread::sleep(GRACE + Duration::from_secs(3));
+        assert_ne!(wait_of(&fixture), RAISED, "{label}");
+        fixture.stop(label);
+    }
+}
+
 /// A record the runtime cannot read may hold the person's yes, so the feature
 /// stays on. The source asked nothing, so the replacement launch's own list is
 /// what raises the wait on the new Host.

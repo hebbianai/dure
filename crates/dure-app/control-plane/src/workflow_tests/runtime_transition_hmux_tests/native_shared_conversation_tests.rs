@@ -233,6 +233,7 @@ impl Accounts {
                     working_directory: self.hmux.root.to_str().unwrap().into(),
                     prelaunch_command: None,
                     first_run_prompts: Vec::new(),
+                    unattended: false,
                 },
                 prepared.environment(),
                 None,

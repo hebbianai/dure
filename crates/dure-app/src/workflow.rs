@@ -815,6 +815,10 @@ pub struct WorkflowSessionLaunchRequestV1 {
     /// (`AgentProviderSessionLaunchPlanV1::first_run_prompts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
+    /// Nobody is at this start to answer them: another agent, a schedule or a
+    /// workflow makes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 impl WorkflowSessionLaunchRequestV1 {
@@ -1651,6 +1655,7 @@ mod tests {
                 WorkflowSessionPrelaunchCommandV1::new("pnpm install").unwrap(),
             ),
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         assert!(launch.validate().is_ok());
         let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
@@ -1705,6 +1710,7 @@ mod tests {
             working_directory: "/tmp/workspace".into(),
             prelaunch_command: None,
             first_run_prompts: Vec::new(),
+            unattended: false,
         };
         let generation = |session_id: &str| WorkflowSessionGenerationV1 {
             session_id: session_id.into(),

@@ -154,7 +154,16 @@ async fn apply_agent_spawn(
     body: agent_spawn_apply::AgentSpawnApplyBody,
 ) -> Result<Value, BackendDispatchError> {
     let cause = dure_app::AgentStartCauseV1::Request;
-    apply_agent_spawn_in(state, authority, body, UntrustedFolder::Launch, cause).await
+    let attendance = start_attendance::Attendance::Recorded;
+    apply_agent_spawn_in(
+        state,
+        authority,
+        body,
+        UntrustedFolder::Launch,
+        cause,
+        attendance,
+    )
+    .await
 }
 
 /// The process's own home, which only a QA runner's own may be written to: a

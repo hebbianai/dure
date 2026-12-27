@@ -125,7 +125,8 @@ pub(super) fn prepare(
                 .collect(),
         )
     })
-    .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"))?;
+    .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"))?
+    .with_unattended(request.unattended);
     let managed = if let Some(provider_conversation_ref) = &request.provider_conversation_ref {
         managed
             .with_conversation_identity(

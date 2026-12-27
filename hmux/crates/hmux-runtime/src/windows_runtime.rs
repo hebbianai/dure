@@ -309,6 +309,8 @@ struct WindowsHostLaunchPacket {
     retirement_policy: Option<SessionRetirementPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unattended: bool,
 }
 
 fn main() {
@@ -556,6 +558,7 @@ fn launch_managed_with_lineage(
         launch_owner_proof: None,
         retirement_policy: None,
         first_run_prompts: request.first_run_prompts().to_vec(),
+        unattended: request.unattended(),
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
@@ -1122,6 +1125,7 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         launch_owner_proof: Some(launch_owner_proof.clone()),
         retirement_policy: request.retirement_policy(),
         first_run_prompts: Vec::new(),
+        unattended: false,
     };
     spawn_host(&packet)?;
     Ok(StandaloneCreateReceipt::new(
@@ -1457,7 +1461,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     // conversation says that it goes on with an agent.
     let declined_prompts = provider_start::declined(
         &packet.provider_id,
-        packet.conversation_identity.is_some(),
+        packet.unattended || packet.conversation_identity.is_some(),
         &packet.provider_state_environment,
     );
     let mut environment = provider_environment(&packet, &fence);

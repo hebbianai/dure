@@ -20,6 +20,11 @@ const HOST_WARNINGS = Object.freeze({
       "Until that's fixed, every command this Run tries there, even one that only reads, " +
       "fails or waits for a person to approve it.",
   },
+  code_mode_not_agreed: {
+    providerId: "claude",
+    message: ({ host }) => `This agent works without Code Mode, because its Claude account on ${host} hasn't agreed to it. ` +
+      "To agree once for the account, a person starts a Claude terminal agent on it in the Dure app and answers Yes there.",
+  },
 });
 
 function hostName({ id, transport }) {

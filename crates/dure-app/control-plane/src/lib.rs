@@ -60,6 +60,7 @@ mod boot_clock;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 use folder_questions::UntrustedFolder;
+use start_attendance::Attendance;
 mod agent_goal;
 mod agent_inbox;
 mod agent_lifecycle;
@@ -179,6 +180,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod signed_folder_trust;
+mod start_attendance;
 mod start_gate;
 mod stdio_connection_driver;
 mod storage_api;
@@ -2555,16 +2557,19 @@ async fn show_agent_spawn(
     Ok(shown)
 }
 
-/// Applies a start. `cause` is what starts the Agent (#3249).
+/// Applies a start. `cause` is what starts the Agent (#3249), and
+/// `attendance` who is there to answer it.
 async fn apply_agent_spawn_in(
     state: &ServiceState,
     authority: &BackendRequestAuthority,
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     let operation_id = body.operation_id.clone();
-    let applied = apply_agent_spawn_once(state, authority, body, untrusted_folder, cause).await;
+    let applied =
+        apply_agent_spawn_once(state, authority, body, untrusted_folder, cause, attendance).await;
     if applied.is_err() {
         folder_questions::broke_off(state, &operation_id).await;
     }
@@ -2577,6 +2582,7 @@ async fn apply_agent_spawn_once(
     body: agent_spawn_apply::AgentSpawnApplyBody,
     untrusted_folder: UntrustedFolder,
     cause: AgentStartCauseV1,
+    attendance: Attendance,
 ) -> Result<Value, BackendDispatchError> {
     // The request authority already fences this dispatch to the active service
     // generation. The persisted plan generation identifies its creator; it
@@ -2719,6 +2725,12 @@ async fn apply_agent_spawn_once(
             },
             keep_folder: &keep_folder,
             start_cause: Some(cause),
+            unattended: match attendance {
+                Attendance::Nobody => true,
+                Attendance::Recorded => {
+                    start_attendance::unattended(state, &receipt, has_note).await?
+                }
+            },
             launch,
         })
     } else {
@@ -3009,6 +3021,8 @@ async fn workflow_launch_request(
             .into(),
         prelaunch_command: None,
         first_run_prompts: plan.first_run_prompts,
+        // Its coordinator is an agent.
+        unattended: true,
     };
     launch
         .validate()
@@ -4644,7 +4658,15 @@ async fn dispatch_authorized(
                     .map_err(|_| "agent_spawn_apply_request_invalid".to_string())?;
             let cause = AgentStartCauseV1::Request;
             boxed_operation(|| {
-                apply_agent_spawn_in(state, &authority, body, UntrustedFolder::Ask, cause)
+                let attendance = Attendance::Recorded;
+                apply_agent_spawn_in(
+                    state,
+                    &authority,
+                    body,
+                    UntrustedFolder::Ask,
+                    cause,
+                    attendance,
+                )
             })
             .await
         }

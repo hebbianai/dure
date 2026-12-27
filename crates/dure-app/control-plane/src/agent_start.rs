@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog};
+use crate::start_attendance::Attendance;
 use crate::team::Decided;
 use crate::{BackendDispatchError, BackendRequestAuthority, ServiceState};
 
@@ -454,6 +455,7 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
+        Attendance::Recorded,
     )
     .await?;
     let mut result = applied;
@@ -502,15 +504,20 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
     if let Some(parent) = &request.parent_client {
         return Some(&parent.agent_id);
     }
-    let suffix = request.idempotency_key.strip_prefix("run-")?;
-    if suffix.len() != 12
-        || !suffix
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !is_cli_key(&request.idempotency_key) {
         return None;
     }
     Some(&request.parent_agent.as_ref()?.agent_id)
+}
+
+/// Whether the CLI made up this idempotency key.
+pub(crate) fn is_cli_key(key: &str) -> bool {
+    key.strip_prefix("run-").is_some_and(|suffix| {
+        suffix.len() == 12
+            && suffix
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn start_identity(agent: &AgentIdV1, backend: &str, key: &str) -> bool {

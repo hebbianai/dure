@@ -882,6 +882,7 @@ mod permission_tests {
             prelaunch_command: prelaunch_command
                 .map(|command| dure_app::WorkflowSessionPrelaunchCommandV1::new(command).unwrap()),
             first_run_prompts: Vec::new(),
+            unattended: false,
         }
     }
 
