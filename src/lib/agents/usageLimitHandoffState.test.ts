@@ -71,3 +71,18 @@ it("leaves an attempt that named no target, and a newer failure's, as they ended
 	state.arrived(agentId, target);
 	expect(state.read(agentId, 20)?.result).toEqual({ kind: "failed", error: "newer" });
 });
+
+it("still answers a failure by the last move's arrival after an attempt that goes nowhere, and never by an older failure's", () => {
+	const agentId = "handoff-state-kept";
+	const target = { provider: "codex", credentialId: "next" };
+	state.settle(state.begin(agentId, 10, target)!, { kind: "failed", error: "under way" });
+	state.settle(state.beginAgain(agentId)!, { kind: "failed", error: "could not keep it" });
+	state.arrived(agentId, target);
+	expect(state.read(agentId, 10)?.result).toEqual({ kind: "completed", continues: false });
+
+	const other = "handoff-state-next-failure";
+	state.settle(state.begin(other, 10, target)!, { kind: "failed", error: "under way" });
+	state.settle(state.begin(other, 20)!, { kind: "failed", error: "could not keep it" });
+	state.arrived(other, target);
+	expect(state.read(other, 20)?.result.kind).toBe("failed");
+});

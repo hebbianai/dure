@@ -56,6 +56,7 @@ fn post(body: &str, id: &str) -> Command {
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }
@@ -71,6 +72,7 @@ fn naming(named: &PrincipalId, id: &str) -> Command {
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }
@@ -340,6 +342,7 @@ fn an_agent_and_its_person_send_each_other_files_in_their_conversation() {
         client_id: client(id),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let fetch = |seq: u64, file: &AttachmentId| Query::Attachment {
