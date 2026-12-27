@@ -632,7 +632,7 @@ impl Turn {
             failure.error.code.as_str(),
             "cloud_turn_failed" | "rate_limit"
         );
-        if waits && asks_for_lost_answer(&self.turn) {
+        if waits && self.ack.is_some() && asks_for_lost_answer(&self.turn) {
             Failure::busy()
         } else {
             failure
@@ -914,7 +914,7 @@ impl Turn {
                     return Ok(End::Failed(if failure.error.code == "cloud_turn_failed" {
                         reported.unwrap_or(failure)
                     } else {
-                        failure
+                        self.or_wait(failure)
                     }));
                 }
                 _ => {}

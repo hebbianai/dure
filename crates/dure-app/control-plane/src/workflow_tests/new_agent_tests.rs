@@ -1221,7 +1221,7 @@ fi
         assert_eq!(settled.reading["state"], "working");
         if !asked {
             let asked = crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer(
-                &state, &binding,
+                &state, &binding, 0,
             )
             .await;
             assert!(asked.is_ok());

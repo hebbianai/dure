@@ -47,12 +47,12 @@
 //! once.
 
 use dure_app::{
-    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentClientMessageIdV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionSessionIdV1, AgentQueuedInputRouteV1, AgentTimelineItemBodyV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _, AgentTurnEffectStateV1,
-    AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentQueuedInputRouteV1,
+    AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
+    AgentTurnEffectStateV1, AgentTurnFailureReasonV1, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
@@ -69,6 +69,8 @@ use crate::{ServiceState, now_ms};
 const TAIL_ROWS: usize = 64;
 /// How long after its cut a turn is told of.
 const TOLD_WITHIN_MS: i64 = 60 * 60 * 1000;
+/// How long after a lost cloud turn Dure asks for its answer.
+const ASKED_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
 /// The last step's line, in characters.
 const STEP_CHARS: usize = 200;
 /// What the input that tells a cut turn starts with, its turn's ID too.
@@ -157,11 +159,15 @@ pub(super) async fn tell(
 /// cloud refuses that while the turn still runs, so the question waits in the
 /// conversation's queue, which tries until the thread is free, ahead of the
 /// messages that were sent behind the lost turn. It goes there also while no
-/// provider runs: the queue starts one, and shows what holds it.
+/// provider runs: the queue starts one, and shows what holds it. A question
+/// that still waits a day after the loss is withdrawn, which reports it.
+/// `Some` is when that is.
 pub(crate) async fn ask_for_lost_answer(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
-) -> Result<(), Stalled> {
+    now_ms: i64,
+) -> Result<Option<i64>, Stalled> {
+    let failed = || Stalled::owed("agent_cloud_answer_ask_failed");
     let store = &state.store;
     if binding.provider_id.as_str() != "codex"
         // A closed conversation takes no input.
@@ -169,19 +175,33 @@ pub(crate) async fn ask_for_lost_answer(
             state.agent_conversation_runtimes.resolve(binding),
             Err(AgentConversationApiErrorV1::NotFound)
         )
-        || tail_between_turns(store, binding, 1).await?.is_none()
+        || !store
+            .agent_runs_in_cloud(&binding.agent_id)
+            .await
+            .map_err(|_| failed())?
     {
-        return Ok(());
+        return Ok(None);
     }
     let Some(page) = tail_between_turns(store, binding, TAIL_ROWS).await? else {
-        return Ok(());
+        return Ok(None);
     };
-    let Some(lost) =
-        lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer && !lost.asked)
-    else {
-        return Ok(());
+    let Some(lost) = lost_turn(binding, &page.rows).filter(|lost| lost.awaits_answer) else {
+        return Ok(None);
     };
-    let failed = || Stalled::owed("agent_cloud_answer_ask_failed");
+    let until = lost.exit.created_at_ms.saturating_add(ASKED_WITHIN_MS);
+    if let Some(question) = lost.question {
+        if now_ms < until {
+            return Ok(Some(until));
+        }
+        let request = AgentCancelQueuedTurnV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            client_message_id: question.clone(),
+            notice_revision: None,
+        };
+        let withdrawn = state.agent_conversations.cancel_queued(&request).await;
+        return withdrawn.map(|()| None).map_err(|_| failed());
+    }
     let id = format!(
         "{CODEX_CLOUD_ANSWER_INPUT_PREFIX}{}",
         lost.exit.item_id.as_str()
@@ -193,7 +213,7 @@ pub(crate) async fn ask_for_lost_answer(
         .enqueue_turn(&intent, None, AgentQueuedInputRouteV1::First)
         .await
         .map_err(|_| failed())?;
-    Ok(())
+    Ok(Some(until))
 }
 
 /// What the agent is asked after Dure missed its answer.

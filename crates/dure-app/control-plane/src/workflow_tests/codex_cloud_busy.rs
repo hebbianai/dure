@@ -26,6 +26,10 @@ if [ "$4" = resume ]; then
   if [ -f "$0.usage" ]; then echo 'Usage limit' >&2; exit 1; fi
   if [ -f "$0.login" ]; then echo 'Not signed in' >&2; exit 1; fi
   if [ -f "$0.limit" ]; then echo 'Rate limit' >&2; exit 1; fi
+  if [ -f "$0.limited" ]; then
+    echo '{"type":"turn.failed","error":{"message":"Rate limit"}}'
+    exit 1
+  fi
   if [ ! -f "$0.free" ]; then
     if [ -f "$0.noisy" ]; then printf '%9000s\n' 'WARNING: retrying connection' >&2; fi
     echo "Error: remote thread already has an active turn" >&2
@@ -183,6 +187,7 @@ impl Cloud {
         let asked = crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer(
             &self.state,
             &self.binding,
+            0,
         )
         .await;
         assert!(asked.is_ok());
@@ -367,7 +372,7 @@ async fn the_question_for_a_lost_answer_goes_before_the_messages_that_wait() {
 
 #[tokio::test]
 async fn the_question_for_a_lost_answer_outlasts_a_broken_connection_and_a_rate_limit() {
-    for refusal in ["offline", "connect", "limit"] {
+    for refusal in ["offline", "connect", "limit", "limited"] {
         let chat = Cloud::new().await;
         chat.lose().await;
         chat.flag(refusal);
@@ -402,6 +407,31 @@ async fn a_turn_a_restart_cut_off_is_reported_when_no_codex_can_ask() {
     let mut chat = Cloud::new().await;
     assert!(chat.reopen(false).await.is_err());
     assert_eq!(lost_reading(&chat).await, (true, false));
+}
+
+#[tokio::test]
+async fn a_question_nobody_answers_for_a_day_reports_the_loss_also_without_codex() {
+    use crate::agent_conversation::continuation::cut_turn::ask_for_lost_answer;
+    let mut chat = Cloud::new().await;
+    assert_eq!(chat.send("next").await["delivery"], "queued");
+    chat.lose().await;
+    let lost_at = chat.page().await.rows.last().unwrap().item.created_at_ms;
+    let day = lost_at + 24 * 60 * 60 * 1000;
+    assert_eq!(chat.step().await.map(|at| at < day), Some(true));
+    // The CLI goes away while the question waits.
+    assert!(chat.reopen(false).await.is_err());
+    assert_eq!(chat.step().await, Some(day), "the loop comes back for it");
+    let ask = async |now| {
+        let asked = ask_for_lost_answer(&chat.state, &chat.binding, now).await;
+        assert!(asked.is_ok());
+        asked.ok().flatten()
+    };
+    assert_eq!(ask(day - 1).await, Some(day));
+    assert_eq!(lost_reading(&chat).await, (false, true));
+    assert_eq!(ask(day).await, None);
+    assert_eq!(chat.waiting().await, ["next"]);
+    assert!(lost_reading(&chat).await.0, "the parent hears of the loss");
+    assert_eq!(ask(day).await, None, "it is not asked again");
 }
 
 #[tokio::test]

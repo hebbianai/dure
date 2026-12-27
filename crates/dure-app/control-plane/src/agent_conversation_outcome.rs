@@ -8,14 +8,15 @@
 //! the goal and committed rows. Streamed text belongs to the active turn and is
 //! never evidence on its own.
 use dure_app::{
-    AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1,
-    AgentInteractionProfileV1, AgentInteractionRequestIdV1, AgentPendingRequestKindV1,
-    AgentQueuedTurnStateV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1,
-    AgentRuntimeTransitionStateV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
-    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore,
-    CODEX_CLOUD_ANSWER_INPUT_PREFIX, CodexCloudContactLostV1, DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentCloudResultV1, AgentGoalStatusV1, AgentIdV1,
+    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionRequestIdV1,
+    AgentPendingRequestKindV1, AgentQueuedTurnStateV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1, AgentTimelineReadV1,
+    AgentTimelineRowV1, AgentTimelineStore, CODEX_CLOUD_ANSWER_INPUT_PREFIX,
+    CodexCloudContactLostV1, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -427,8 +428,8 @@ pub(crate) struct LostTurn<'a> {
     resumable: bool,
     /// Dure asks the cloud thread for the answer, or is about to.
     pub(crate) awaits_answer: bool,
-    /// The input that asks for it is in the conversation.
-    pub(crate) asked: bool,
+    /// The input that asks for it, once it is in the conversation.
+    pub(crate) question: Option<&'a AgentClientMessageIdV1>,
 }
 
 impl LostTurn<'_> {
@@ -475,7 +476,9 @@ pub(crate) fn lost_turn<'a>(
                 .is_some_and(|id| id.as_str().starts_with(CODEX_CLOUD_ANSWER_INPUT_PREFIX))
         })
         .find_map(|row| match &row.item.body {
-            AgentTimelineItemBodyV1::QueuedInput { state } => Some(state),
+            AgentTimelineItemBodyV1::QueuedInput { state } => {
+                Some((state, row.item.client_message_id.as_ref()?))
+            }
             _ => None,
         });
     Some(LostTurn {
@@ -483,8 +486,8 @@ pub(crate) fn lost_turn<'a>(
         cause: lost.cause,
         resumable: lost.resumable,
         awaits_answer: lost.followed
-            && question.is_none_or(|state| *state == AgentQueuedTurnStateV1::Queued),
-        asked: question.is_some(),
+            && question.is_none_or(|(state, _)| *state == AgentQueuedTurnStateV1::Queued),
+        question: question.map(|(_, id)| id),
     })
 }
 
