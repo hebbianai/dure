@@ -4,9 +4,13 @@
 // worktree. A missing or ambiguous owner fails, and no other identity is
 // substituted for it.
 import { isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
+import { recordedAgentBackend, requestWithin } from "./backend-query-context.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { agentDisplayName, agentsInSession, matchingAgents } from "./client-registry.mjs";
+import { isDirectIdentity, listedNow, readAgentNames } from "./listed-agent-names.mjs";
 import { CommandExit } from "./process-exit.mjs";
+
+const WHOAMI_NAME_DEADLINE_MS = 2500;
 
 export const WHOAMI_HELP = `dure whoami — print the current agent's latest IDE identity
 
@@ -45,7 +49,7 @@ function failWhoami(fail, code, message, json) {
 
 /** The Agent this process runs for (callerAgent) is authoritative: hints
  * cannot replace one that is not known. */
-async function resolveSelf(opts, { loadRegistry, fail, environment, cwd }) {
+async function resolveSelf(opts, { loadRegistry, fail, environment, cwd, callerBackend, backendOf, requestBackend }) {
   const unique = (matches, source, unread) => {
     if (matches.length !== 1) {
       failWhoami(fail, `dure_whoami_${source}_${matches.length === 0 ? "unregistered" : "ambiguous"}`,
@@ -55,7 +59,12 @@ async function resolveSelf(opts, { loadRegistry, fail, environment, cwd }) {
     return { agent: matches[0], source };
   };
   // A list that is there but cannot be read may name the caller, so it fails.
-  const caller = await callerAgent({ loadRegistry: () => loadRegistry({ mayBeAbsent: true }), environment });
+  const caller = await callerAgent({
+    loadRegistry: () => loadRegistry({ mayBeAbsent: true }),
+    environment,
+    ...(callerBackend ? { callerBackend } : {}),
+    ...(requestBackend ? { requestBackend } : {}),
+  });
   const managed = environment.HMUX_SESSION_ID;
   const legacy = environment.HEBBIAN_SESSION;
   if (caller.source !== "caller_agent" && managed && legacy && managed !== legacy) {
@@ -63,10 +72,15 @@ async function resolveSelf(opts, { loadRegistry, fail, environment, cwd }) {
   }
   if (caller.source) return unique(caller.agents, caller.source, caller.unread);
   const reg = loadRegistry();
+  const lookup = requestBackend ?? requestWithin({ deadlineMs: WHOAMI_NAME_DEADLINE_MS });
   if (legacy) return unique(agentsInSession(reg, legacy), "session");
-  if (opts.agent) return unique(matchingAgents(reg, opts.agent), "explicit_agent");
+  if (opts.agent) {
+    const now = await listedNow({ registry: reg, selector: opts.agent, backendOf, requestBackend: lookup });
+    return unique(matchingAgents(now, opts.agent), "explicit_agent");
+  }
   if (environment.HEBBIAN_AGENT) {
-    return unique(reg.agents.filter(
+    const now = await listedNow({ registry: reg, selector: environment.HEBBIAN_AGENT, backendOf, requestBackend: lookup });
+    return unique(now.agents.filter(
       (x) =>
         x.name === environment.HEBBIAN_AGENT ||
         agentDisplayName(x) === environment.HEBBIAN_AGENT,
@@ -145,16 +159,40 @@ function resolveStrictSessionIdentity(reg, sessionId, json, fail) {
  * its stable identity fields, null where nothing says, and how it was found
  * (`source`). `loadRegistry` fails the command when the app's Agent list
  * cannot be read, or with `mayBeAbsent` only when there is one. */
+/** Reads the backend's kept name for a single resolved Agent when its lookup
+ * did not already ask its backend (direct ID/pane, worktree, legacy session or
+ * --strict-session). */
+async function withLatestName(agent, { backendOf, requestBackend }) {
+  if (!agent?.id) return agent;
+  const backend = await Promise.resolve().then(() => backendOf(agent)).catch(() => null);
+  if (!backend) return agent;
+  const kept = await readAgentNames(backend, [agent.id], { requestBackend, deadlineMs: WHOAMI_NAME_DEADLINE_MS });
+  const name = kept?.names.get(agent.id);
+  return name !== undefined && name !== agentDisplayName(agent) ? { ...agent, displayName: name } : agent;
+}
+
 export async function runWhoamiCommand(opts, {
   loadRegistry,
   fail,
   environment = process.env,
   cwd = process.cwd(),
+  callerBackend,
+  backendOf = recordedAgentBackend,
+  requestBackend,
 }) {
   const strict = opts.strictSession !== undefined;
-  const { agent, source } = strict
-    ? { agent: resolveStrictSessionIdentity(loadRegistry(), opts.strictSession, opts.json, fail), source: "strict_session" }
-    : await resolveSelf(opts, { loadRegistry, fail, environment, cwd });
+  const lookup = requestBackend ?? requestWithin({ deadlineMs: WHOAMI_NAME_DEADLINE_MS });
+  const reg = strict ? loadRegistry() : undefined;
+  let { agent, source } = strict
+    ? { agent: resolveStrictSessionIdentity(reg, opts.strictSession, opts.json, fail), source: "strict_session" }
+    : await resolveSelf(opts, { loadRegistry, fail, environment, cwd, callerBackend, backendOf, requestBackend });
+  const alreadyRefreshed = source === "caller_agent" ||
+    (source === "session" && Boolean(environment.HMUX_SESSION_ID)) ||
+    (source === "explicit_agent" && !isDirectIdentity(loadRegistry(), opts.agent)) ||
+    source === "legacy_agent";
+  if (!alreadyRefreshed) {
+    agent = await withLatestName(agent, { backendOf, requestBackend: lookup });
+  }
   const displayName = agentDisplayName(agent);
   if (opts.json) {
     process.stdout.write(
