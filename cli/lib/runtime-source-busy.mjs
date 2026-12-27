@@ -34,12 +34,9 @@ const REASONS = {
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
 
-// Cron jobs alone do not hold a Terminal account switch, so nobody should
-// delete them while something else runs.
-const SCHEDULED_BESIDE_RUNNING = "Leave the cron jobs listed below until the running work ends: " +
-  "they may not hold this back on their own.";
-// They do hold a Chat session, a move to another project and a session whose
-// Host predates that, and a recurring one never ends.
+// Scheduled cron jobs hold a Chat session, a move to another project and a
+// session whose Host predates scheduled-work stops, and a recurring one never
+// ends. They are named only when they are what holds the session (#4644).
 const SCHEDULED_GUIDANCE = "A scheduled cron job keeps this session from restarting: to continue now, " +
   "delete it inside the session (Claude Code's CronDelete takes the id listed below) " +
   "and create it again afterwards.";
@@ -281,6 +278,7 @@ const AFTER_LIMIT = "Run the same command again after its next turn, which it ta
   "the limit resets or when you message it.";
 
 function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, known, next }) {
+  const heldByScheduled = Boolean(backgroundWork?.scheduled?.length) && onlyScheduled(reasonCode, backgroundWork);
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     known,
@@ -290,9 +288,8 @@ function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgro
       BACKGROUND_REASONS.has(reasonCode) ? [
       "In Claude Code, exiting stops its background tasks, and \"Move to background and exit\" keeps the conversation running without a pane on the current account.",
     ] : []),
-    ...(backgroundWork?.scheduled?.length
-      ? [onlyScheduled(reasonCode, backgroundWork) ? SCHEDULED_GUIDANCE : SCHEDULED_BESIDE_RUNNING] : []),
-  ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork) : [])].join("\n");
+    ...(heldByScheduled ? [SCHEDULED_GUIDANCE] : []),
+  ].join(" "), ...(backgroundWork ? formatBackgroundWork(backgroundWork, { includeScheduled: heldByScheduled }) : [])].join("\n");
 }
 
 /** Pauses between looks at a session that is not idle yet, the last one

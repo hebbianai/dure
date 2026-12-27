@@ -1,3 +1,4 @@
+import { isProviderModelSelection } from "../../../cli/lib/contracts/provider-launch-selection.mjs";
 import {
 	definePaneAction,
 	type PaneActionExecution,
@@ -36,6 +37,7 @@ export function agentRuntimeSettingActions({
 	busy,
 	turnRunning = false,
 	takesTurnSettings = false,
+	allowCustomModel = false,
 	refreshCatalog,
 }: {
 	provider: Provider;
@@ -52,6 +54,9 @@ export function agentRuntimeSettingActions({
 	/** The running runtime takes a named model and effort from its next turn,
 	 * without a restart (#2718). */
 	takesTurnSettings?: boolean;
+	/** An older installed program can't list models: allow entering a valid
+	 * model ID instead of restricting to the catalog allowlist. */
+	allowCustomModel?: boolean;
 	refreshCatalog?: () => Promise<ObservedProviderCatalogV1 | undefined>;
 }) {
 	const { options: catalogModels, runtimeNote: modelRuntimeNote } =
@@ -121,13 +126,14 @@ export function agentRuntimeSettingActions({
 	const setting = (
 		field: "model" | "effort" | "permissionMode",
 		description: string,
-		values: readonly (string | null)[],
+		values: readonly (string | null)[] | undefined,
 		current: string | null,
 		unavailableNow: typeof unavailable,
 		run: (
 			value: string | null,
 			expected: AgentRuntimeLaunchExpectation,
 		) => Promise<PaneActionExecution>,
+		nullable = values?.includes(null) ?? false,
 	) =>
 		definePaneAction(
 			{
@@ -137,8 +143,8 @@ export function agentRuntimeSettingActions({
 					value: {
 						type: "string",
 						required: true,
-						nullable: values.includes(null),
-						values,
+						nullable,
+						...(values !== undefined ? { values } : {}),
 					},
 					expectedSourceRevision: {
 						type: "integer",
@@ -267,16 +273,40 @@ export function agentRuntimeSettingActions({
 		"settings.model": setting(
 			"model",
 			"Select the model while preserving this conversation.",
-			[
-				...(restartWaits ? [] : [null]),
-				...modelOptions.flatMap(({ value, unavailableReason }) =>
-					unavailableReason === undefined ? [value] : [],
-				),
-			],
+			allowCustomModel
+				? undefined
+				: [
+						...(restartWaits ? [] : [null]),
+						...modelOptions.flatMap(({ value, unavailableReason }) =>
+							unavailableReason === undefined ? [value] : [],
+						),
+					],
 			launch.model,
 			turnSettingUnavailable,
-			(model, expected) =>
-				launch.switchSelection(
+			async (model, expected) => {
+				if (
+					allowCustomModel &&
+					model !== null &&
+					!isProviderModelSelection(model)
+				) {
+					return {
+						outcome: "refused",
+						error: {
+							code: "pane_action_arguments_invalid",
+							message: "Invalid value for value.",
+							retryable: false,
+						},
+					};
+				}
+				if (
+					allowCustomModel &&
+					restartWaits &&
+					model !== launch.model &&
+					!inPlace(model, keptEffort(model, launch.effort))
+				) {
+					return { outcome: "refused", error: turnReason };
+				}
+				return launch.switchSelection(
 					(source) => ({
 						model,
 						effort: keptEffort(model, source.effort),
@@ -286,7 +316,9 @@ export function agentRuntimeSettingActions({
 					inPlace(model, keptEffort(model, launch.effort))
 						? { inPlace: true }
 						: undefined,
-				),
+				);
+			},
+			!restartWaits,
 		),
 		"settings.effort": setting(
 			"effort",

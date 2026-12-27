@@ -94,9 +94,8 @@ describe("bundled plugin copy", () => {
 	it("reads every manifest and contribution resource", () => {
 		expect(FILES.map(({ file }) => file)).toEqual(
 			expect.arrayContaining([
-				"plugins/beads/contributions/settings.json",
+				"plugins/core/dure-plugin.json",
 				"plugins/core/contributions/workflows.json",
-				"plugins/github/contributions/views.json",
 			]),
 		);
 	});

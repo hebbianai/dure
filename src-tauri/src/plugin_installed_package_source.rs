@@ -336,11 +336,57 @@ fn read_bounded_relative_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_bundled_package::{BUNDLED_BEADS_MANIFEST, BUNDLED_BEADS_SETTINGS};
     use dure_app::{
         PluginIdV2, PluginPackageRegistryV2, PluginPackageSourceIdV2,
         PluginPackageSourceRegistrationV2,
     };
+
+    const TEST_NATIVE_PLUGIN_MANIFEST: &[u8] = br#"{
+  "schema_version": 2,
+  "id": "example.native",
+  "publisher": "example",
+  "version": "1.0.0",
+  "display_name": "Example Native",
+  "host_api": { "min_inclusive": 1, "max_inclusive": 2 },
+  "activation": [{ "kind": "explicit" }],
+  "contributions": [
+    {
+      "id": "example.native.settings",
+      "family": "dure.settings",
+      "family_api": { "min_inclusive": 1, "max_inclusive": 1 },
+      "required": true,
+      "placement": "ui",
+      "resource": "./contributions/settings.json"
+    }
+  ],
+  "agent_integrations": [
+    {
+      "id": "example.native.codex",
+      "adapter": "codex",
+      "required": false,
+      "resource": "./agents/codex",
+      "selector": {
+        "plugin": "example-native",
+        "marketplace": "example-bundled"
+      }
+    }
+  ],
+  "permissions": []
+}"#;
+
+    const TEST_PLUGIN_SETTINGS: &[u8] = br#"{
+  "schema_version": 1,
+  "settings": [
+    {
+      "kind": "boolean",
+      "key": "notifications",
+      "title": { "default": "Notifications" },
+      "description": { "default": "Show plugin notifications." },
+      "scope": "user",
+      "default": true
+    }
+  ]
+}"#;
 
     fn write_package(root: &Path, candidate: &str, plugin_id: &str) -> PathBuf {
         let package_root = root
@@ -348,7 +394,7 @@ mod tests {
             .join(candidate);
         fs::create_dir_all(package_root.join("contributions")).unwrap();
         let mut manifest: serde_json::Value =
-            serde_json::from_slice(BUNDLED_BEADS_MANIFEST).unwrap();
+            serde_json::from_slice(TEST_NATIVE_PLUGIN_MANIFEST).unwrap();
         manifest["id"] = serde_json::Value::String(plugin_id.to_owned());
         manifest["publisher"] = serde_json::Value::String(
             plugin_id
@@ -377,7 +423,7 @@ mod tests {
         .unwrap();
         fs::write(
             package_root.join("contributions/settings.json"),
-            BUNDLED_BEADS_SETTINGS,
+            TEST_PLUGIN_SETTINGS,
         )
         .unwrap();
         package_root
@@ -435,7 +481,7 @@ mod tests {
             .join(INSTALLED_PLUGIN_PACKAGES_DIRECTORY)
             .join("example.native");
         fs::create_dir_all(&package_root).unwrap();
-        fs::write(package_root.join(MANIFEST_FILE), BUNDLED_BEADS_MANIFEST).unwrap();
+        fs::write(package_root.join(MANIFEST_FILE), TEST_NATIVE_PLUGIN_MANIFEST).unwrap();
         let source = InstalledPluginPackageSourceV2::under_app_root(app_root.path());
 
         let registry = registry(&source);
@@ -496,7 +542,7 @@ mod tests {
         let outside = app_root.path().join("outside");
         fs::create_dir_all(&source_root).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join(MANIFEST_FILE), BUNDLED_BEADS_MANIFEST).unwrap();
+        fs::write(outside.join(MANIFEST_FILE), TEST_NATIVE_PLUGIN_MANIFEST).unwrap();
         symlink(&outside, source_root.join("example.symlinked-directory")).unwrap();
         let source = InstalledPluginPackageSourceV2::under_app_root(app_root.path());
 
@@ -518,7 +564,7 @@ mod tests {
             .join("example.symlink");
         fs::create_dir_all(&package_root).unwrap();
         let outside = app_root.path().join("outside.json");
-        fs::write(&outside, BUNDLED_BEADS_MANIFEST).unwrap();
+        fs::write(&outside, TEST_NATIVE_PLUGIN_MANIFEST).unwrap();
         symlink(&outside, package_root.join(MANIFEST_FILE)).unwrap();
         let source = InstalledPluginPackageSourceV2::under_app_root(app_root.path());
 

@@ -11,6 +11,7 @@ import type { AccountProfile, Agent, Project, Provider } from "@/types";
 
 export interface ProviderCatalogSource {
 	readonly key: string;
+	readonly profileId?: string;
 	load(): Promise<ObservedProviderCatalogV1>;
 }
 
@@ -27,6 +28,7 @@ export function providerCatalogSource(
 	};
 	return {
 		key: JSON.stringify(scope),
+		profileId,
 		load: async () => {
 			if (account && account.provider !== provider)
 				throw new Error("provider_catalog_credential_invalid");
