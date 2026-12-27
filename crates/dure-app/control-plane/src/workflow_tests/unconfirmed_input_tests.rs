@@ -287,6 +287,31 @@ async fn dures_own_queued_input_whose_steer_got_no_answer_is_queued_again() {
     assert!(said_unconfirmed(&chat).await.is_empty());
 }
 
+/// A provider that says itself that it could not confirm Dure's own queued
+/// input leaves it as it was: unconfirmed, nothing queued, and no line in
+/// the conversation, which has no sender to tell.
+#[tokio::test]
+async fn dures_own_queued_input_its_provider_left_unconfirmed_says_nothing() {
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    let intent = chat.intent("own-lost", TEXT);
+    let conversations = &chat.state.agent_conversations;
+    conversations.deliver_input(&intent, None).await.unwrap();
+    assert_eq!(chat.queue().await, ["own-lost"]);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.provider
+        .lost_acknowledgement
+        .store(true, Ordering::SeqCst);
+    let binding = &chat.conversation.binding;
+    assert!(conversations.start_queued_turn(binding).await.is_err());
+    assert_eq!(
+        steer_error(&chat, "own-lost").await,
+        "agent_conversation_turn_unconfirmed"
+    );
+    assert!(chat.queue().await.is_empty());
+    assert!(said_unconfirmed(&chat).await.is_empty());
+}
+
 #[tokio::test]
 async fn an_unanswered_local_queue_dispatch_reads_as_unconfirmed_after_replacement() {
     use dure_app::AgentQueuedTurnStore as _;

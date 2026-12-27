@@ -3709,10 +3709,11 @@ async fn complete_turn_effect_on(
     if completion.state == AgentTurnEffectStateV1::Failed && !reserved {
         if dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref()) {
             // Nobody waits for the answer to a drain, and nothing gives the
-            // input again: the conversation says so under the message
-            // (#4301). The effect keeps naming the message's own row.
-            let drained = crate::agent_queued_steer::drained_on(connection, &receipt.intent);
-            if drained.await?.is_some() {
+            // input again: the conversation says so under a message that
+            // someone sent (#4301). The effect keeps naming the message's
+            // own row.
+            let sent = crate::agent_queued_steer::sent_drain_on(connection, &receipt.intent);
+            if sent.await? {
                 append_admission_rows_on(
                     connection,
                     &binding,
@@ -3735,6 +3736,10 @@ async fn complete_turn_effect_on(
             )
             .await?;
         }
+    }
+    if !reserved {
+        // A drain kept the mark of what a client sent for the lines above.
+        crate::agent_sent_inputs::drop_on(connection, &receipt.intent).await?;
     }
     turn_effect_on(
         connection,

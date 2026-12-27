@@ -151,8 +151,8 @@ pub(crate) async fn prepare(
                 .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown)
         }
     };
-    // Read before the claim, which drops the mark of what was sent.
-    let sent = someone_sent_on(&mut tx, session, &intent.client_message_id).await?;
+    // Read before the claim, which drops the mark of what a client sent.
+    let (person, client) = sender_on(&mut tx, &queued.intent).await?;
     record_state_on(
         &mut tx,
         &binding,
@@ -161,32 +161,51 @@ pub(crate) async fn prepare(
         at_ms,
     )
     .await?;
+    // Nobody waits for this steer's answer. What the conversation says of
+    // an outcome nobody could confirm depends on who sent the input, so
+    // that mark stays until the outcome is recorded (#4301).
+    if client {
+        crate::agent_sent_inputs::record_on(&mut tx, &queued.intent).await?;
+    }
     let effect = record_steer_intent_on(&mut tx, &intent, notice.as_ref()).await?;
     tx.commit()
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))?;
+    let sent = person || client;
     Ok(Some(AgentQueuedSteerV1 { effect, sent }))
 }
 
-/// Whether someone sent the input that waits as `message`: the person, or a
-/// client's request such as an agent's `dure send`. Both lookups use primary
-/// keys.
-async fn someone_sent_on(
+/// Who sent `intent`'s input: whether the person did, and whether a
+/// client's request did, such as an agent's `dure send`. Both lookups use
+/// primary keys.
+async fn sender_on(
     connection: &mut SqliteConnection,
-    session: &AgentInteractionSessionIdV1,
-    message: &AgentClientMessageIdV1,
-) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar(
+    intent: &AgentStartTurnIntentV1,
+) -> Result<(bool, bool), DomainStoreErrorV1> {
+    sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM agent_person_inputs \
-            WHERE interaction_session_id = ?1 AND client_message_id = ?2) \
-         OR EXISTS(SELECT 1 FROM agent_sent_inputs \
+            WHERE interaction_session_id = ?1 AND client_message_id = ?2), \
+         EXISTS(SELECT 1 FROM agent_sent_inputs \
             WHERE interaction_session_id = ?1 AND client_message_id = ?2)",
     )
-    .bind(session.as_str())
-    .bind(message.as_str())
+    .bind(intent.interaction_session_id.as_str())
+    .bind(intent.client_message_id.as_str())
     .fetch_one(connection)
     .await
     .map_err(|error| map_sqlx("read_queued_input_sender", error))
+}
+
+/// Whether `intent` is a drain of input that someone sent. Its sender was
+/// answered when it was queued and does not wait for the steer's answer.
+pub(crate) async fn sent_drain_on(
+    connection: &mut SqliteConnection,
+    intent: &AgentStartTurnIntentV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    if drained_on(connection, intent).await?.is_none() {
+        return Ok(false);
+    }
+    let (person, client) = sender_on(connection, intent).await?;
+    Ok(person || client)
 }
 
 fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
@@ -285,7 +304,7 @@ async fn copy_origin_on(
 /// The queue's record of `intent` when a running turn claimed it there and
 /// it joined that turn: a drain. `None` for input given to a turn directly,
 /// and for input that began a turn of its own.
-pub(crate) async fn drained_on(
+async fn drained_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<Option<AgentQueuedTurnRecordV1>, DomainStoreErrorV1> {
