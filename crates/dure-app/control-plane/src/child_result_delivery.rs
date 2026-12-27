@@ -234,7 +234,9 @@ impl ChildResultDeliveries {
         for child in self.children.values_mut() {
             child.retry_at_ms = child.retry_at_ms.saturating_sub(passed);
             if let Some((_, since)) = &mut child.settling {
-                *since = since.saturating_sub(passed);
+                *since = since
+                    .checked_sub(Duration::from_millis(passed.unsigned_abs()))
+                    .unwrap();
             }
         }
     }
@@ -344,8 +346,9 @@ struct LinkedChild {
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
     /// The marker of an error that recovery has not settled, and since when
-    /// the parent isn't told of it.
-    settling: Option<(String, i64)>,
+    /// the parent isn't told of it. This clock stands still while the computer
+    /// sleeps, as recovery does.
+    settling: Option<(String, Instant)>,
     /// The parent conversation whose notice holds an outcome of this child.
     waiting_in: Option<AgentInteractionSessionIdV1>,
     failures: u32,
@@ -400,10 +403,10 @@ impl LinkedChild {
     fn settling_since(&mut self, marker: &str, now: i64) -> i64 {
         let since = match &self.settling {
             Some((settling, since)) if settling == marker => *since,
-            _ => now,
+            _ => Instant::now(),
         };
         self.settling = Some((marker.to_owned(), since));
-        since
+        now.saturating_sub(i64::try_from(since.elapsed().as_millis()).unwrap_or(i64::MAX))
     }
 
     /// Keeps what an old Run already showed when it was first read as no news

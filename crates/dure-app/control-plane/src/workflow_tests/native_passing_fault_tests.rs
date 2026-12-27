@@ -212,8 +212,10 @@ async fn after_a_change_of_network_every_agent_goes_on_once_the_provider_answers
     assert!(claude.prompts.requests().is_empty());
     assert!(claude.is_no_news(MINUTE_MS).await);
     // A provider out of reach for long is news, though the agents still wait.
+    // A computer that slept meanwhile held the error back only briefly.
     claude.wait_was_over(61 * MINUTE_MS).await;
-    assert!(!claude.is_no_news(MINUTE_MS).await);
+    assert!(claude.is_no_news(MINUTE_MS).await);
+    assert!(!claude.is_no_news(61 * MINUTE_MS).await);
 
     tokio::spawn(answer_each(new_network().await));
     for agent_id in &agents {
@@ -267,6 +269,30 @@ async fn after_five_tries_in_a_row_the_agent_stays_stopped_and_that_is_news() {
     assert!(
         matches!(claude.advance().await, Ok(AgentRecoveryHoldV1::WaitsUntil(at))
             if at <= now + MINUTE_MS)
+    );
+}
+
+/// The Host counts no turn while a cron job is scheduled; Claude's records
+/// say that one finished after the try, so the next fault is a first one.
+#[tokio::test]
+async fn a_turn_that_finished_after_a_try_ends_the_row() {
+    let mut claude = cut_off().await;
+    claude.advance().await.unwrap();
+    claude.wait_is_over().await;
+    assert_eq!(claude.advance().await, Ok(AgentRecoveryHoldV1::Owned));
+    let at = chrono::DateTime::from_timestamp_millis(now_ms().unwrap() + 1).unwrap();
+    claude.record(&[
+        json!({"type": "assistant", "timestamp": at.to_rfc3339(), "message": {
+            "role": "assistant", "model": "claude-fable-5-2", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "Done"}]}}),
+        api_error("server_error", None, 0),
+    ]);
+    claude.show(provider_error("cut-2"));
+    let now = now_ms().unwrap();
+    let hold = claude.advance().await;
+    assert!(
+        matches!(hold, Ok(AgentRecoveryHoldV1::WaitsUntil(at)) if at <= now + 40_000),
+        "{hold:?}"
     );
 }
 

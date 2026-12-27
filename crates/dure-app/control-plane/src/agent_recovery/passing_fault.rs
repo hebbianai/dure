@@ -37,9 +37,9 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long recovery gets to take up a new fault: a Host pass, and the time
 /// Claude gets to write its record.
 const DECIDES_WITHIN_MS: i64 = 45_000;
-/// How long after a try was due its error stays no news. One that still
-/// waits for the provider then goes on waiting, but whoever started the
-/// agent may have a way to go on without it.
+/// How long after a try was due its error stays no news, by the time this
+/// backend ran. One that still waits for the provider then goes on waiting,
+/// but whoever started the agent may have a way to go on without it.
 const REPAIRS_WITHIN_MS: i64 = 60 * 60 * 1_000;
 
 /// The provider error `attention_id` the Host shows, when Claude's records
@@ -111,7 +111,7 @@ fn passes(error: &ApiError, observed_at_ms: i64) -> bool {
         .passes()
 }
 
-/// Whether the error a child's terminal shows, first seen at `since_ms`, is
+/// Whether the error a child's terminal shows, held back since `since_ms`, is
 /// no news yet for whoever started the child: recovery goes on after it, or
 /// has not said yet whether it does.
 pub(crate) async fn is_repaired(
@@ -137,7 +137,7 @@ pub(crate) async fn is_repaired(
             attempt.stopped().is_none()
                 && attempt
                     .resume_at_ms()
-                    .is_some_and(|at| now_ms.saturating_sub(at) < REPAIRS_WITHIN_MS)
+                    .is_some_and(|at| now_ms.saturating_sub(at.max(since_ms)) < REPAIRS_WITHIN_MS)
         }
         None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
     })
