@@ -4833,7 +4833,7 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		body.markdown = "x".repeat(256 * 1024 + 1);
 		const fixture = client(value);
 		const controller = await started(fixture);
-		await controller.sendUnconfirmedAgain();
+		await expect(controller.sendUnconfirmedAgain()).rejects.toThrow();
 		expect(asked(fixture)).toEqual([]);
 		const { actionError, sentAgainMessageId, sending } = controller.getSnapshot();
 		expect(actionError).toBeTruthy();
