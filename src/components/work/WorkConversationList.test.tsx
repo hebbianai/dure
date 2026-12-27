@@ -393,7 +393,7 @@ describe("a Work row whose agent works (#2651)", () => {
 			each.key === "asks"
 				? { ...each, direct: { ...each.direct, asking: 1 } as DirectConversation }
 				: each.key === "lost"
-					? { ...each, direct: { ...each.direct, messagesUnconfirmed: true } as DirectConversation }
+					? { ...each, waits: true, direct: { ...each.direct, messagesUnconfirmed: true } as DirectConversation }
 					: each,
 		);
 		useAgentAttention.setState({
@@ -451,6 +451,8 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 			const made = agentRow(key, unread, state);
 			return {
 				...made,
+				// Such a row waits for the person, as the list makes it.
+				waits: made.waits || extra?.messagesUnconfirmed === true,
 				agent: { ...(made.agent as NonNullable<WorkRow["agent"]>), profile: profile ?? "local" },
 				direct: { ...made.direct, ...extra } as DirectConversation,
 			};
@@ -503,6 +505,7 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		rows([
 			["ended", "exited", 0, lost],
 			["idle", "waiting", 0, lost],
+			["busy", "working", 0, lost],
 			["waiting", "exited", 0, mine],
 		]);
 		render(<WorkConversationList />);
@@ -514,6 +517,9 @@ describe("a Work row whose agent isn't running (#3407)", () => {
 		expect(said("ended")).not.toContain(t("work.conversations.notRunningMessageWaits"));
 		expect(said("ended")).toContain(`, ${t("work.conversations.notRunning")}`);
 		expect(said("idle")).not.toContain(t("work.conversations.notRunning"));
+		// Nor does one whose agent works say both, and a screen reader still hears that it works.
+		expect(words("busy")).toBe(t("work.conversations.deliveryUnconfirmed"));
+		expect(said("busy")).toContain(`, ${t("common.working")}`);
 	});
 
 	it("says it for a screen reader on a row without its words", () => {

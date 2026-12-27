@@ -86,10 +86,10 @@ export function readerMessageWaits(row: TeamRecentConversation): boolean {
 	return readerMessageUnanswered(row) && !row.messagesReceived;
 }
 
-/** Nobody knows whether the agent has something the reader wrote since its
- * last answer (#4301). Dure gives no such message again by itself, so its
- * row waits for the reader until the agent answers. An agent that was removed
- * answers nothing any more: its row waits for nothing. */
+/** Nobody knows whether the agent has something the reader wrote since it
+ * last wrote (#4301). Dure gives no such message again by itself, so its
+ * row waits for the reader until the agent writes. An agent that was removed
+ * writes nothing any more: its row waits for nothing. */
 export function readerMessageUnconfirmed(row: TeamRecentConversation): boolean {
 	return row.messagesUnconfirmed === true && recentAgent(row)?.here !== false;
 }

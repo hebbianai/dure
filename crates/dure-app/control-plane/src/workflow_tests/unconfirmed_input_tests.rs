@@ -204,12 +204,14 @@ async fn work_shows_a_queued_message_whose_steer_got_no_answer_as_unconfirmed() 
 }
 
 /// The Work list's row says so where nobody knows whether the agent has
-/// something the person wrote since its last answer (#4301). It said that
+/// something the person wrote since it last wrote (#4301). It said that
 /// their message waits, and Dure gives no such message again by itself. A
 /// later message of theirs does not hide it, whether that one waits or the
-/// agent has it, and the agent's answer ends it.
+/// agent has it. What the agent writes ends it, also a turn's own reply
+/// that answers neither message, and so does taking the message back.
 #[tokio::test]
 async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed() {
+    use dure_app::AgentQueuedTurnStore as _;
     let chat = Chat::working().await;
     let binding = &chat.conversation.binding;
     chat.provider.lacks_steering.store(true, Ordering::SeqCst);
@@ -273,12 +275,46 @@ async fn the_work_list_says_that_a_message_since_the_last_answer_is_unconfirmed(
     assert!(chat.queue().await.is_empty());
     assert_eq!(says(&row().await), [true, false, false]);
 
+    // The agent writes: its turn's own reply, which answers only what that
+    // turn took in at its start, so neither message. The row stops saying
+    // it, and does not start again when the person writes next.
     let agent = Some(binding.agent_id.as_str());
-    let answer = personal::post(&dm, "got it", "answer");
+    let reply = format!("reply-{}-0", "0".repeat(64));
+    let answer = personal::post(&dm, "got it", &reply);
     personal::command(&chat.state, agent, &answer)
         .await
         .unwrap();
     assert_eq!(says(&row().await), [false; 3]);
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    write("third").await;
+    let queue = chat.queue().await;
+    assert_eq!(queue.len(), 1);
+    assert_eq!(says(&row().await), [false; 3]);
+
+    // The person takes that one back while its hand-over is being made and
+    // nobody awaits it. Nobody knows whether a provider had it by then, and
+    // the row waits for nothing, as for any message taken back.
+    let (store, session) = (&chat.state.store, &binding.interaction_session_id);
+    store
+        .prepare_queued_agent_steer(session, &binding.runtime, now_ms().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let taken_back = dure_app::AgentCancelQueuedTurnV1 {
+        schema_version: 1,
+        interaction_session_id: session.clone(),
+        client_message_id: AgentClientMessageIdV1::new(queue[0].as_str()).unwrap(),
+        notice_revision: None,
+    };
+    store
+        .cancel_queued_agent_turn_unless(&taken_back, now_ms().unwrap(), &|_| false)
+        .await
+        .unwrap();
+    let unconfirmed =
+        store.agent_input_unconfirmed(&binding.agent_id, &taken_back.client_message_id);
+    assert!(unconfirmed.await.unwrap());
+    // Of what they wrote since the last answer, the agent has the second.
+    assert_eq!(says(&row().await), [false, true, false]);
 }
 
 /// What the conversation keeps of the steer that carried the input `id`.

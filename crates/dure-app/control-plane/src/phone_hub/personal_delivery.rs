@@ -165,7 +165,7 @@ pub(crate) async fn read_chat_input(
 /// Keep the preview and its author intact. Only what the records prove ends
 /// the wait for a message that the person wrote last: it was withdrawn, its
 /// agent has it, or nobody knows whether its agent has something they wrote
-/// since its last answer (#4301). That last one hides the other two: Dure
+/// since it last wrote (#4301). That last one hides the other two: Dure
 /// gives no such message again by itself, so its row waits for the person.
 ///
 /// A record that can't be read marks nothing on its row: that message then
@@ -196,6 +196,9 @@ struct Since {
 
 /// [`settled`] for all the person wrote since the last answer, newest first,
 /// as far back as the first one of which nobody knows whether it arrived.
+/// Only what they wrote after the agent's newest post can be such a one: a
+/// turn's own reply answers no more than its turn took in, and the row
+/// stopped saying it when that reply came.
 async fn all_settled(
     state: &ServiceState,
     opened: &Opened,
@@ -212,8 +215,8 @@ async fn all_settled(
         return Ok(unknown);
     };
     let id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
-    let check = |seqs| settled(state, opened, &row.conversation, &id, seqs);
-    let mut since = check(vec![newest.seq]).await?;
+    let check = |seqs, posted| settled(state, opened, &row.conversation, &id, seqs, posted);
+    let mut since = check(vec![newest.seq], 0).await?;
     if since.unconfirmed {
         return Ok(since);
     }
@@ -240,7 +243,7 @@ async fn all_settled(
             .await
             .map_err(personal_error)?;
         let seqs = earlier.iter().map(|message| message.seq).collect();
-        let more = check(seqs).await?;
+        let more = check(seqs, reply.posted).await?;
         since.waits |= more.waits;
         since.received |= more.received;
         since.unconfirmed |= more.unconfirmed;
@@ -250,13 +253,16 @@ async fn all_settled(
 }
 
 /// What the records say of the messages `seqs`. One whose delivery nothing
-/// tells of waits.
+/// tells of waits. One the person took back waits for nothing, also where
+/// nobody knows whether a provider had it by then. Nor is one unconfirmed
+/// that the agent has written after: `posted` is its newest post.
 async fn settled(
     state: &ServiceState,
     opened: &Opened,
     conversation: &ResourceId,
     agent: &AgentIdV1,
     seqs: Vec<u64>,
+    posted: u64,
 ) -> Result<Since, BackendDispatchError> {
     let count = seqs.len();
     let deliveries = opened
@@ -272,18 +278,25 @@ async fn settled(
             since.waits = true;
             continue;
         }
-        match has(state, opened, agent, &delivery).await? {
-            Has::Yes => since.received = true,
-            Has::Unconfirmed => since.unconfirmed = true,
-            Has::No => {
-                let ids = mention_ids(&opened.organization, &delivery.id);
-                let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
-                since.waits |= !state
-                    .store
-                    .agent_input_withdrawn(agent, &input)
-                    .await
-                    .map_err(unreadable)?;
-            }
+        let has = has(state, opened, agent, &delivery).await?;
+        if matches!(has, Has::Yes) {
+            since.received = true;
+            continue;
+        }
+        let ids = mention_ids(&opened.organization, &delivery.id);
+        let input = AgentClientMessageIdV1::new(ids.input_id).map_err(unreadable)?;
+        let withdrawn = state
+            .store
+            .agent_input_withdrawn(agent, &input)
+            .await
+            .map_err(unreadable)?;
+        if withdrawn {
+            continue;
+        }
+        if matches!(has, Has::Unconfirmed) {
+            since.unconfirmed |= delivery.seq > posted;
+        } else {
+            since.waits = true;
         }
     }
     Ok(since)

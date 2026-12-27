@@ -898,18 +898,7 @@ async fn an_input_is_unconfirmed_once_its_hand_over_ended_without_an_answer() {
     store.record_agent_turn_intent(&first, None).await.unwrap();
     assert!(!unconfirmed(&first).await);
     store
-        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
-            schema_version: 1,
-            interaction_session_id: first.interaction_session_id.clone(),
-            expected_binding_revision: 1,
-            source: runtime(1),
-            source_execution_profile: interaction_binding().execution_profile,
-            target: runtime(2),
-            target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            provider_conversation_ref: Some("conversation-1".into()),
-            replaced_at_ms: 400,
-            target_provider_id: None,
-        })
+        .replace_agent_interaction_runtime(&replacement(1, 2, 1, 400))
         .await
         .unwrap();
     assert!(unconfirmed(&first).await);

@@ -57,11 +57,11 @@ pub struct Recent {
     /// waits for it, answered or not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_received: bool,
-    /// The person's backend knows of something they wrote since the agent's
-    /// last answer that nobody knows whether the agent has (#4301): its
-    /// hand-over ended without an answer, and Dure does not give it again by
-    /// itself. The row then says neither of the two above, and waits for the
-    /// person until the agent answers.
+    /// The person's backend knows of something they wrote since the agent
+    /// last wrote, and did not take back, that nobody knows whether the
+    /// agent has (#4301): its hand-over ended without an answer, and Dure
+    /// does not give it again by itself. The row then says neither of the
+    /// two above, and waits for the person until the agent writes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub messages_unconfirmed: bool,
     /// How many messages came after the reader's read mark.
