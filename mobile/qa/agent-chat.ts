@@ -4,6 +4,7 @@
  * a failed turn as a computer sends it:
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
+ * - `usage-limit`: the account's limit, in the colour of what waits (#4493);
  * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
  * - `cloud_sign_in`, `cloud_environment_unavailable`, `cloud_turn_failed`,
  *   `cloud_not_resumable`, `cloud_cli_missing`, `cloud_cli_old`: Dure's detail
@@ -81,6 +82,11 @@ const FAILURES: Record<string, Failure> = {
     reason: "provider_error",
     cause: { error: "server_error" },
     words: "API Error: Connection error. (ECONNRESET)",
+  },
+  "usage-limit": {
+    reason: "usage_limit",
+    cause: { error: "rate_limit" },
+    words: "You've hit your weekly limit · resets Dec 29 at 6pm",
   },
   runtime: {
     reason: "provider_error",
