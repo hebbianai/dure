@@ -1,10 +1,10 @@
 //! Tells the agent that started a Run what became of it. When a child
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A stop at rest after a turn the parent already
-//! heard stays in the Run and the parent's waits without a second notice
-//! ([`stops`]). A terminal parent's exact Session receives one
-//! durable Message through the same path as `dure send --track`, and is woken
-//! to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
+//! heard, or under a policy that reports no turns, stays in the Run and the
+//! parent's waits without a notice ([`stops`]). A terminal parent's exact
+//! Session receives one durable Message through the same path as `dure send
+//! --track`, and is woken to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
 //! in its conversation: a running turn takes it at the provider's next step,
 //! and otherwise it waits in the parent's queue in one notice for all its
 //! children, each child with its newest outcome
@@ -787,7 +787,8 @@ impl ObservedOutcome {
 #[derive(Clone)]
 enum Observation {
     Outcome(ObservedOutcome),
-    /// This stop ended the Run after a turn the parent heard.
+    /// This stop ended the Run at rest after this turn, which the parent
+    /// heard or whose policy reports no turns.
     QuietStop(String),
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
@@ -1161,8 +1162,15 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            if let Some(turn) =
-                stops::reported_turn(state, run, &child.parent, &operation_id, interface).await?
+            if let Some(turn) = stops::quiet_turn(
+                state,
+                run,
+                &child.parent,
+                &operation_id,
+                interface,
+                turns_reported,
+            )
+            .await?
             {
                 return Ok(Observation::QuietStop(turn));
             }

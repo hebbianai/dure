@@ -139,12 +139,16 @@ async fn heard_at_stop(
     }
 }
 
-pub(super) async fn reported_turn(
+/// The turn a stopped child rested after, when that stop is no news to its
+/// parent: it heard that turn, or its policy reports no turns, so it chose
+/// not to hear of a child that rests (#4626).
+pub(super) async fn quiet_turn(
     state: &ServiceState,
     run: &OperationIdV1,
     parent: &LinkedParent,
     close: &OperationIdV1,
     interface: AgentInterface,
+    turns_reported: bool,
 ) -> Result<Option<String>, BackendDispatchError> {
     let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
     let resting = state
@@ -152,7 +156,12 @@ pub(super) async fn reported_turn(
         .resting_turn_at_close(close)
         .await
         .map_err(unavailable)?;
-    if !quiet_stop(interface, resting.as_ref()) {
+    let turn = match resting {
+        Some(resting) if quiet_stop(interface, Some(&resting)) => resting.heard_turn,
+        Some(resting) if !turns_reported => Some(resting.turn),
+        Some(_) | None => None,
+    };
+    if turn.is_none() {
         return Ok(None);
     }
     if let LinkedParent::Client(parent) = parent {
@@ -163,7 +172,7 @@ pub(super) async fn reported_turn(
             .await
             .map_err(unavailable)?;
     }
-    Ok(resting.and_then(|turn| turn.heard_turn))
+    Ok(turn)
 }
 
 /// A terminal's turn count increases only within its own epoch. Chat row

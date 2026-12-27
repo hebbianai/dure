@@ -1,3 +1,4 @@
+use super::super::child_result_policy_tests::set_policy;
 use super::super::inbox_digest_tests::worker_read;
 use super::*;
 use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
@@ -661,4 +662,262 @@ async fn an_idle_host_left_by_another_build_cannot_confirm_the_stop_fence() {
         .await
         .unwrap();
     assert!(lead.provider.steered()[1].contains("was stopped"));
+}
+
+/// Under `attention` a parent chose not to hear of finished turns, so having
+/// heard none is no reason to tell it of the stop (#4626).
+#[tokio::test]
+async fn under_attention_stopping_a_resting_child_sends_no_message_and_no_wake() {
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    set_policy(&state, &child, "attention").await;
+    let agent = &child.plan.agent_id;
+    finish_chat_turn(&mut state, agent).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 0);
+    let before = worker_read(&state, &context, "read-before", &json!(0), 128, None).await;
+    let turn = child_result_delivery::settlement(&state, agent).await;
+    stop(&state, agent).await;
+
+    for mut poll in [deliveries, ChildResultDeliveries::new(&state)] {
+        child_result_delivery::tick(&state, &mut poll)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 0);
+    }
+    let after = worker_read(
+        &state,
+        &context,
+        "read-stop",
+        &before["nextCursor"],
+        128,
+        None,
+    )
+    .await;
+    assert_eq!(after["events"], json!([]));
+
+    // What `dure runs show` and `dure wait --children next` read: the stop is
+    // an outcome of its own, which ends a wait that saw the turn.
+    let stopped = child_result_delivery::settlement(&state, agent).await;
+    assert_eq!(stopped.reading, json!({"state": "stopped"}));
+    assert_ne!(stopped.outcome_id.unwrap(), turn.outcome_id.unwrap());
+}
+
+/// What a child was doing when it was stopped, and whether its parent hears of
+/// the stop. No finished turn was heard before: `attention` drops only the
+/// stop of a child at rest.
+#[tokio::test]
+async fn each_notify_mode_reports_the_stops_it_covers() {
+    use Boundary::*;
+    let none = ("none", None);
+    let unsent = |session: &mut Value| session["controllerInputPending"] = json!(true);
+    let background =
+        |session: &mut Value| session["agentRuntimeState"]["background_work"] = json!(true);
+    let plain = |_: &mut Value| {};
+    type Attention = (&'static str, Option<&'static str>);
+    type Case = (
+        &'static str,
+        &'static str,
+        Attention,
+        Boundary,
+        fn(&mut Value),
+    );
+    let cases: [Case; 10] = [
+        ("resting", "waiting", none, Resting, plain),
+        ("in a turn", "working", none, Unfenced, plain),
+        (
+            "a question",
+            "waiting",
+            ("input_required", Some("q")),
+            Unfenced,
+            plain,
+        ),
+        (
+            "an approval",
+            "working",
+            ("approval_required", Some("p")),
+            Unfenced,
+            plain,
+        ),
+        ("failed", "waiting", ("error", Some("e")), Unfenced, plain),
+        ("unsent text", "waiting", none, Unfenced, unsent),
+        ("background work", "waiting", none, Unfenced, background),
+        ("began a turn", "waiting", none, Resumed, plain),
+        ("exited by itself", "waiting", none, Exited, plain),
+        ("an older broker", "waiting", none, OlderBroker, plain),
+    ];
+    for mode in ["all", "attention", "none"] {
+        for (did, activity, attention, boundary, change) in cases {
+            let told = match mode {
+                "all" => true,
+                "attention" => did != "resting",
+                _ => false,
+            };
+            let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+            let lead = BusyLead::start(&state, &["work-5"]).await;
+            set_policy(&state, &lead.runs[0], mode).await;
+            lead.report(&state, 0, activity, attention, "1");
+            lead.rewrite_report(&state, 0, change);
+            let evidence = stop_terminal(&mut state, &lead.children[0], boundary).await;
+            assert_eq!(evidence.is_some(), did == "resting", "{mode}: {did}");
+            for _ in 0..2 {
+                child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+                    .await
+                    .unwrap();
+                let heard = lead.provider.steered();
+                assert_eq!(heard.len(), usize::from(told), "{mode}: {did}");
+                assert!(
+                    heard.iter().all(|text| text.contains("was stopped")),
+                    "{mode}: {did}: {heard:?}"
+                );
+                assert!(lead.queue(&state).await.is_empty(), "{mode}: {did}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn under_attention_a_stop_with_unreadable_evidence_reaches_the_parent() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    set_policy(&state, &lead.runs[0], "attention").await;
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    assert!(
+        stop_terminal(&mut state, &lead.children[0], Boundary::Resting)
+            .await
+            .is_some()
+    );
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let broken = sqlx::query("UPDATE agent_runtime_closes SET resting_turn_json = '{'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(broken.rows_affected(), 1);
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let heard = lead.provider.steered();
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].contains("was stopped"));
+}
+
+/// Nobody ordered these, so no evidence of rest speaks for them.
+#[tokio::test]
+async fn under_attention_a_parent_hears_of_an_exit_nobody_ordered_and_of_a_failure() {
+    for (lifecycle, attention, said) in [
+        ("exited", ("none", None), "exited"),
+        ("ready", ("error", Some("e")), "stopped on an error"),
+    ] {
+        let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        let lead = BusyLead::start(&state, &["work-5"]).await;
+        set_policy(&state, &lead.runs[0], "attention").await;
+        lead.report(&state, 0, "waiting", ("none", None), "1");
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        assert!(lead.provider.steered().is_empty());
+        report_child(
+            &state,
+            &lead.children[0],
+            lifecycle,
+            "waiting",
+            attention,
+            "1",
+        );
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+                .await
+                .unwrap();
+            let heard = lead.provider.steered();
+            assert_eq!(heard.len(), 1, "{said}");
+            assert!(heard[0].contains(said), "{heard:?}");
+        }
+    }
+}
+
+/// The stop request names no one who ordered it, so a parent's own stop is
+/// told like any other: which child, that it was stopped, and the command
+/// that shows the turn it cut off.
+#[tokio::test]
+async fn a_parents_own_stop_in_the_middle_of_a_turn_still_says_what_was_cut_off() {
+    for mode in ["all", "attention"] {
+        let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        let busy = BusyCoordinator::start(&state).await;
+        set_policy(&state, &busy.child, mode).await;
+        let agent = &busy.authority.binding.agent_id;
+        let mut chat = finish_chat_turn(&mut state, agent).await;
+        chat.commit(
+            &state,
+            vec![chat.lifecycle("next", AgentTimelineLifecycleStateV1::TurnStarted)],
+        )
+        .await;
+        stop(&state, agent).await;
+        for _ in 0..2 {
+            child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+                .await
+                .unwrap();
+            let heard = busy.provider.steered();
+            assert_eq!(heard.len(), 1, "{mode}");
+            assert!(heard[0].contains("Your child Run **fix-12** was stopped."));
+            assert!(heard[0].contains(&format!(
+                "Read its conversation with `dure transcript {agent}`."
+            )));
+        }
+    }
+}
+
+/// An agent of another computer hears by the same rule, and a question that
+/// still waited for it there is withdrawn with the quiet stop.
+#[tokio::test]
+async fn under_attention_a_resting_childs_stop_leaves_nothing_for_the_other_computer() {
+    let read = || read_body_accepting(0, &["child_result"]);
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "remote-lead" } }),
+    )
+    .await;
+    set_policy(&state, &child, "attention").await;
+    outbox_request(&state, "client_outbox.read", read())
+        .await
+        .unwrap();
+    let agent = &child.plan.agent_id;
+    let mut chat = finish_chat_turn(&mut state, agent).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    chat.commit(
+        &state,
+        vec![chat.ask("later", AgentPendingRequestKindV1::Question)],
+    )
+    .await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let waiting = outbox_request(&state, "client_outbox.read", read())
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting["entries"][0]["content"]["outcome"],
+        "input_required"
+    );
+    chat.commit(&state, vec![chat.answer("later")]).await;
+    stop(&state, agent).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let after = outbox_request(&state, "client_outbox.read", read())
+        .await
+        .unwrap();
+    assert_eq!(after["entries"], json!([]));
 }
