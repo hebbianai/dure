@@ -30,16 +30,20 @@ function subscribe(changed: () => void): () => void {
 /** A string, so that a renewed lease that says the same changes nothing. */
 function shownElsewhere(ownLabel: string): string {
 	const now = Date.now();
-	const shown = Object.keys(localStorage).flatMap((key) => {
-		if (!key.startsWith(LEASE_PREFIX)) return [];
+	const shown = new Set<string>();
+	for (let index = 0; index < localStorage.length; index += 1) {
+		const key = localStorage.key(index);
+		if (!key?.startsWith(LEASE_PREFIX)) continue;
 		const lease = parseDesktopVisibilityLease(localStorage.getItem(key));
-		return lease?.visible &&
+		if (
+			lease?.visible &&
 			lease.windowLabel !== ownLabel &&
 			now - lease.updatedAtMs <= DESKTOP_VISIBILITY_LEASE_TTL_MS
-			? [lease.desktopId]
-			: [];
-	});
-	return JSON.stringify([...new Set(shown)].sort());
+		) {
+			shown.add(lease.desktopId);
+		}
+	}
+	return JSON.stringify([...shown].sort());
 }
 
 /** The Spaces the app's other windows have in front now. */
