@@ -1,4 +1,5 @@
 import type { Project } from "@/types";
+import { pathBasename } from "@/lib/files/paths";
 import type { FocusContext } from "@/lib/workspace/focusContext";
 import { shellQuote } from "@/lib/platform/shell";
 
@@ -22,5 +23,5 @@ export function filesPaneTitle(focus: FocusContext | null, projects: readonly Pr
     .sort((a, b) => b.path.length - a.path.length)[0];
   if (project) return project.name;
   const base = cwd.replace(/\/\.(?:claude-)?worktrees\/[^/]+$/, "");
-  return base.split("/").filter(Boolean).pop() || cwd;
+  return pathBasename(base, cwd);
 }

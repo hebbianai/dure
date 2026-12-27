@@ -6,6 +6,7 @@
 import type { RecoveryFault, RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import {
 	type AgentDisplayState,
+	isFailedDisplayState,
 	recoveryAdjustedDisplayState,
 	restingMarkState,
 	shownAgentState,
@@ -135,8 +136,8 @@ export interface AgentRowFacts extends AgentRecoveryNote {
 	readonly agentId: string;
 	readonly title: string;
 	readonly state?: AgentDisplayState;
-	/** It rests, and its last turn had failed. */
-	readonly restsAfterFailure?: boolean;
+	/** It rests, and its last turn had failed (`"limit"` for a usage/rate limit). */
+	readonly restsAfterFailure?: boolean | "limit";
 	/** True when `state` is a quiet fallback mark and nothing reported a state
 	 * (such as a plain shell running no provider). */
 	readonly stateUnreported?: boolean;
@@ -267,12 +268,12 @@ export function agentRecoveryNote(
 	state: AgentDisplayState | undefined,
 	listed: boolean,
 ): AgentRecoveryNote {
-	if (recovery.limitResetsAtMs !== undefined && state === "error") {
+	if (recovery.limitResetsAtMs !== undefined && isFailedDisplayState(state)) {
 		return { limitResetsAtMs: recovery.limitResetsAtMs };
 	}
 	if (listed) return {};
 	if (recovery.switchingAccount) return { switchingAccount: true };
-	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown" || state === "error"))
+	if (recovery.restingSinceMs !== undefined && (!state || state === "exited" || state === "unknown" || isFailedDisplayState(state)))
 		return { restingSinceMs: recovery.restingSinceMs };
 	if (recovery.continuesAtMs === undefined || state === "working") return {};
 	return {

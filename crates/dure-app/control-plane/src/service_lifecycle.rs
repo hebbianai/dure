@@ -363,6 +363,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(crate::storage_warning::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::first_prompt::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::pull_requests::run_loop(Arc::clone(&state)));
+        background_tasks.spawn(crate::pull_requests::follow::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::agent_lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
@@ -962,6 +963,7 @@ async fn prepare_control_plane(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
+        provider_suggestions: Default::default(),
         schedule_review: Default::default(),
         agent_directory_root: std::env::var_os("HOME")
             .filter(|home| !home.is_empty())

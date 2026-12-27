@@ -978,6 +978,7 @@ export const agents: Record<string, string> = {
 	"agents.status.unknown": "Status indisponível",
 	"agents.status.awaitingResponse": "Aguardando resposta",
 	"agents.status.error": "Erro",
+	"agents.status.limitReached": "Limite atingido",
 	"agents.worktree.notGitRepo": "Não é um repositório Git — não é possível criar um worktree",
 	"agents.worktree.repositoryChecking": "Verificando o repositório Git…",
 	"agents.worktree.repositoryUnknown": "Não foi possível verificar o repositório Git. Verifique a pasta e a instalação do Git e tente novamente.",

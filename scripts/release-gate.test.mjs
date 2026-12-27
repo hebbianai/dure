@@ -1,4 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { posix } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { moduleImportClosure } from "./lib/module-import-closure.mjs";
@@ -215,7 +217,7 @@ describe("release CI job evidence", () => {
 });
 
 describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
-  test("is every workflow, every script but tests, Cargo's configuration, the pins and what the launch check reads", () => {
+  test("is every workflow, every script but tests and test data, Cargo's configuration, the pins and what the launch check reads", () => {
     for (const path of [
       ".github/workflows/release.yml",
       ".github/workflows/linux-desktop-build.yml",
@@ -232,12 +234,21 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "src-tauri/macos-release.entitlements",
       "src-tauri/tauri.beta.conf.json",
       "cli/lib/older-readers.mjs",
+      "scripts/qa/macos-package-smoke.sh",
+      "scripts/qa/fake-provider/claude",
+      "scripts/qa/lib/ui-capture-plan.mjs",
+      "scripts/lib/release-cargo-workspaces.json",
     ]) {
       expect(isReleaseTooling(path), path).toBe(true);
     }
     for (const path of [
       "scripts/release-public.test.mjs",
       "scripts/lib/release-gate.test.ts",
+      "scripts/fixtures/public-release-cli.mjs",
+      "scripts/qa/fixtures/claude-background-work.json",
+      "scripts/qa/work-versions.fixture.tsx",
+      "scripts/qa/work-versions.fixture.html",
+      "scripts/architecture-fitness-baseline.json",
       "src/App.tsx",
       "crates/dure-app/src/lib.rs",
       "hmux/Cargo.toml",
@@ -250,35 +261,83 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
     }
   });
 
-  // The scripts release.yml and the workflows it calls name, with those their
-  // shell scripts name, and everything those load: whatever lies outside
-  // scripts/ must be on the list, or a change to it would run unchecked.
+  // Whatever lies outside scripts/ must be on the list, or a change to it would
+  // run unchecked.
   test("names every file the release workflows' scripts load from outside scripts/", () => {
-    const named = (text) => [...text.matchAll(/scripts\/[\w./-]+\.(?:mjs|cjs|js|sh)\b/g)].map(([path]) => path);
-    const workflows = new Set();
-    const scripts = new Set();
-    const pending = [".github/workflows/release.yml"];
-    while (pending.length > 0) {
-      const file = pending.pop();
-      const text = readFileSync(file, "utf8");
-      if (file.startsWith(".github/")) {
-        workflows.add(file);
-        for (const [, called] of text.matchAll(/uses: \.\/(\.github\/workflows\/[\w.-]+\.ya?ml)/g)) {
-          if (!workflows.has(called)) pending.push(called);
-        }
-      }
-      for (const path of named(text)) {
-        if (scripts.has(path)) continue;
-        scripts.add(path);
-        // A workflow may name a shell script only when it is there.
-        if (path.endsWith(".sh") && existsSync(path)) pending.push(path);
-      }
-    }
-    const modules = [...scripts].filter((path) => !path.endsWith(".sh"));
-    const { importers, missing } = moduleImportClosure(process.cwd(), modules);
+    const { workflows, scripts, modules, missing } = releaseWorkflowFiles();
     expect(missing).toEqual([]);
     expect(workflows.size).toBeGreaterThan(1);
-    expect([...importers.keys()]).toContain("scripts/lib/release-gate.mjs");
-    expect([...importers.keys()].filter((path) => !isReleaseTooling(path))).toEqual([]);
+    expect(scripts).toContain("scripts/qa/macos-package-smoke.sh");
+    expect([...modules.keys()]).toContain("scripts/lib/release-gate.mjs");
+    expect([...modules.keys()].filter((path) => !isReleaseTooling(path))).toEqual([]);
+  });
+
+  // A Beta needs no new check for a change to them alone. A file the release
+  // workflows run may name one only to sort paths, as these do.
+  test("leaves out only tests and the data that tests, QA runs and the architecture check read", () => {
+    const tracked = execFileSync("git", ["ls-files", "-z", "scripts"], { encoding: "utf8" }).split("\0").filter(Boolean);
+    const left = tracked.filter((path) => !isReleaseTooling(path) && !/\.test\.[cm]?[jt]sx?$/.test(path));
+    expect(left).toContain("scripts/architecture-fitness-baseline.json");
+    expect(left.filter((path) => !/\/fixtures\/|\.fixture\.[^/]+$|^scripts\/architecture-fitness-baseline\.json$/.test(path))).toEqual([]);
+
+    const { workflows, scripts, modules } = releaseWorkflowFiles();
+    const run = [...new Set([...workflows, ...scripts, ...modules.keys()])].filter((path) => existsSync(path));
+    expect(run.filter((path) => !isReleaseTooling(path))).toEqual([]);
+    const sortsPaths = new Set(["scripts/lib/release-gate.mjs", "scripts/lib/push-gate-scope.mjs"]);
+    const naming = run.filter((file) =>
+      /fixtures\/|\/fixtures\b|\.fixture\.|architecture-fitness-baseline/.test(readFileSync(file, "utf8")),
+    );
+    expect(naming).toContain("scripts/lib/release-gate.mjs");
+    expect(naming.filter((file) => !sortsPaths.has(file))).toEqual([]);
   });
 });
+
+/**
+ * The release workflows (release.yml and those it calls), the files they name
+ * under scripts/, with those their shell scripts name or load from their own
+ * folder, and the modules all of them import.
+ */
+let walked;
+function releaseWorkflowFiles() {
+  walked ??= walkReleaseWorkflows();
+  return walked;
+}
+
+function walkReleaseWorkflows() {
+  const isFile = (path) => existsSync(path) && statSync(path).isFile();
+  // Scripts by their extension, there or not, and any other file that is there.
+  const named = (text) => [
+    ...[...text.matchAll(/scripts\/[\w./-]+\.(?:mjs|cjs|js|sh)\b/g)].map(([path]) => path),
+    ...[...text.matchAll(/scripts\/[\w./-]+[\w-]/g)].map(([path]) => path).filter(isFile),
+  ];
+  const nearby = (file, text) =>
+    [...text.matchAll(/\$\{?[A-Za-z_]\w*\}?\/([\w./-]+[\w-])/g)].map(([, relative]) =>
+      posix.normalize(posix.join(posix.dirname(file), relative)),
+    );
+  const isShell = (path) =>
+    isFile(path) && (path.endsWith(".sh") || /^#!.*\b(?:ba|z)?sh\b/.test(readFileSync(path, "utf8").split("\n", 1)[0]));
+  const workflows = new Set();
+  const scripts = new Set();
+  const pending = [".github/workflows/release.yml"];
+  while (pending.length > 0) {
+    const file = pending.pop();
+    const text = readFileSync(file, "utf8");
+    if (file.startsWith(".github/")) {
+      workflows.add(file);
+      for (const [, called] of text.matchAll(/uses: \.\/(\.github\/workflows\/[\w.-]+\.ya?ml)/g)) {
+        if (!workflows.has(called)) pending.push(called);
+      }
+    }
+    for (const path of [...named(text), ...(isShell(file) ? nearby(file, text).filter(isFile) : [])]) {
+      if (scripts.has(path)) continue;
+      scripts.add(path);
+      // A workflow may name a shell script only when it is there.
+      if (isShell(path)) pending.push(path);
+    }
+  }
+  const { importers, missing } = moduleImportClosure(
+    process.cwd(),
+    [...scripts].filter((path) => /\.[cm]?js$/.test(path)),
+  );
+  return { workflows, scripts, modules: importers, missing };
+}

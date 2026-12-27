@@ -13,6 +13,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { listedNow, listedWord, unconfirmedNameBackend } from "./listed-agent-names.mjs";
 import { listProjects } from "./project-selector.mjs";
 import { backendPlace, formatRunCandidates } from "./run-candidates.mjs";
+import { FOLLOW_CHECKS } from "./run-pull-requests.mjs";
 import { existsNow, liveFirst, runningAgents } from "./running-agents.mjs";
 import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
@@ -72,7 +73,8 @@ export async function listRunRecords({ backend, requestBackend, selector, cursor
 
 function requestRunPage({ backend, requestBackend, selector, cursor }) {
   return requestBackend(backend.profile, {
-    requestId: randomUUID(), operation: "agent_spawn.list", requiredCapabilities: ["agent_spawn.list"],
+    requestId: randomUUID(), operation: "agent_spawn.list", requiredCapabilities: ["agent_spawn.list",
+      ...(backend.profile.expected?.capabilities?.includes(FOLLOW_CHECKS) ? [FOLLOW_CHECKS] : [])],
     body: { schemaVersion: 1, ...(cursor ? { after: cursor } : {}), ...(selector ? { selector } : {}) },
   }, backend.transportOptions);
 }

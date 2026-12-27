@@ -150,7 +150,7 @@ fn resolve_login_command_environment_with_shell(
     terminal_environment
         .validate()
         .map_err(|error| error.to_string())?;
-    let cwd = fs::canonicalize(cwd)
+    let cwd = dunce::canonicalize(cwd)
         .map_err(|error| format!("resolve login command cwd failed: {error}"))?;
     if !cwd.is_dir() {
         return Err("login command cwd must be a directory".to_string().into());
@@ -235,7 +235,7 @@ pub fn run(
     terminal_environment
         .validate()
         .map_err(|error| error.to_string())?;
-    let cwd = fs::canonicalize(cwd)
+    let cwd = dunce::canonicalize(cwd)
         .map_err(|error| format!("resolve provider preflight cwd failed: {error}"))?;
     if !cwd.is_dir() {
         return Err("provider preflight cwd must be a directory".to_string());
@@ -363,7 +363,7 @@ fn inspect_command(
         PathResolution::NotExecutable { command_path } => {
             result.status = "not_executable";
             result.command_path = Some(command_path.to_string_lossy().into_owned());
-            result.resolved_path = fs::canonicalize(&command_path)
+            result.resolved_path = dunce::canonicalize(&command_path)
                 .ok()
                 .map(|path| path.to_string_lossy().into_owned());
             result.message = format!(
@@ -775,7 +775,7 @@ fn launch_path_supplement_with_shell(
     shell: &Path,
 ) -> Option<String> {
     validate_command_name(command_name).ok()?;
-    let cwd = fs::canonicalize(cwd).ok()?;
+    let cwd = dunce::canonicalize(cwd).ok()?;
     match remembered_path_supplement(shell, &cwd, command_name) {
         Some(decision) => decision.entries().map(str::to_string),
         None => {
@@ -902,7 +902,7 @@ fn resolve_symlink_chain(path: &Path) -> Result<(PathBuf, Vec<PathBuf>), (Vec<Pa
             Err(_) => return Err((chain, current)),
         };
         if !metadata.file_type().is_symlink() {
-            return match fs::canonicalize(&current) {
+            return match dunce::canonicalize(&current) {
                 Ok(resolved) => Ok((resolved, chain)),
                 Err(_) => Err((chain, current)),
             };
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn slow_or_failing_interactive_shell_reports_typed_status() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
 
         let slow_shell = root.join("slow-shell");
@@ -1303,7 +1303,7 @@ mod tests {
         assert!(result.version.is_none());
         assert_eq!(
             result.resolved_path,
-            Some(fs::canonicalize(&command).unwrap().to_string_lossy().into_owned())
+            Some(dunce::canonicalize(&command).unwrap().to_string_lossy().into_owned())
         );
 
         let diagnostic = inspect_command(preflight(), directory.path(), &environment, true);
@@ -1400,7 +1400,7 @@ mod tests {
                 symlink_chain,
             } => {
                 assert_eq!(command_path, command);
-                assert_eq!(resolved_path, fs::canonicalize(target).unwrap());
+                assert_eq!(resolved_path, dunce::canonicalize(target).unwrap());
                 assert_eq!(symlink_chain, [command]);
             }
             other => panic!("expected ready executable, got {other:?}"),
@@ -1479,7 +1479,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(resolved.executable, fs::canonicalize(executable).unwrap());
+        assert_eq!(resolved.executable, dunce::canonicalize(executable).unwrap());
         assert_eq!(
             resolved.environment.get("PATH").map(String::as_str),
             Some(tools.to_string_lossy().as_ref())
@@ -1569,7 +1569,7 @@ mod tests {
     #[test]
     fn interactive_only_command_resolves_after_the_login_path_without_a_terminal() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let tools = root.join("nvm").join("bin");
         write_executable(&tools.join("codex"));
         let shell = fake_login_shell(&root, &tools);
@@ -1609,7 +1609,7 @@ mod tests {
     #[test]
     fn login_path_command_never_starts_an_interactive_shell() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let tools = root.join("nvm").join("bin");
         write_executable(&tools.join("codex"));
         let shell = fake_login_shell(&root, &tools);
@@ -1636,7 +1636,7 @@ mod tests {
     #[test]
     fn command_missing_from_both_shells_gets_no_supplement() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let tools = root.join("nvm").join("bin");
         write_executable(&tools.join("codex"));
         let shell = fake_login_shell(&root, &tools);
@@ -1663,7 +1663,7 @@ mod tests {
     #[test]
     fn launch_reuses_the_supplement_its_preflight_just_resolved() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let tools = root.join("nvm").join("bin");
         write_executable(&tools.join("codex"));
         let shell = fake_login_shell(&root, &tools);
@@ -1692,7 +1692,7 @@ mod tests {
     #[test]
     fn codex_app_cli_is_used_when_no_shell_path_runs_codex() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let bundle = root.join("home/Applications/Codex.app/Contents/Resources");
         write_executable(&bundle.join("codex"));
         let shell = fake_login_shell(&root, &root.join("nvm").join("bin"));
@@ -1724,7 +1724,7 @@ mod tests {
     #[test]
     fn a_user_installed_cli_takes_precedence_over_the_codex_app() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let tools = root.join("nvm").join("bin");
         write_executable(&tools.join("codex"));
         write_executable(&root.join("home/Applications/Codex.app/Contents/Resources/codex"));
@@ -1766,7 +1766,7 @@ mod tests {
     #[test]
     fn background_lookups_reuse_an_unhelpful_interactive_shell_but_preflight_retries() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
         let shell = fake_login_shell(&root, &root.join("nvm").join("bin"));
         let lookup = || {
             resolve_login_command_environment_with_shell(

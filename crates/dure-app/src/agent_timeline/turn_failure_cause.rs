@@ -35,6 +35,18 @@ pub enum AgentPassingFaultCauseV1 {
     ServerError,
 }
 
+impl AgentPassingFaultCauseV1 {
+    /// The word it is written as.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ConnectionLost => "connection_lost",
+            Self::Overloaded => "overloaded",
+            Self::ServerError => "server_error",
+        }
+    }
+}
+
 /// The provider's own class for a failure and the HTTP status of the request
 /// that failed, each `null` when the provider gave none.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

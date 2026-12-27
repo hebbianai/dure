@@ -24,10 +24,17 @@ describe("agent status mark", () => {
 	it("spends the accent only on what waits for the person, and red on failure", () => {
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "attention"),
-		).toEqual(["blocked", "input", "signedOut"]);
+		).toEqual(["blocked", "input", "limit", "signedOut"]);
 		expect(
 			statesWhere((state) => AGENT_STATUS_MARK[state].tone === "danger"),
 		).toEqual(["error"]);
+		expect(AGENT_STATUS_MARK.limit).toMatchObject({
+			tone: "attention",
+			fill: "solid",
+			motion: "still",
+			onGlyph: true,
+			labelKey: "agents.status.limitReached",
+		});
 	});
 
 	it("keeps a finished turn quiet, connecting a passing pulse, exited and signed out hollow", () => {
