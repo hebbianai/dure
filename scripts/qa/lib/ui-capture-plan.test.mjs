@@ -87,6 +87,17 @@ describe("ui:capture fixtures", () => {
     }
   });
 
+  it("shows the hint on hiding the agent update progress, running and stopped, in both languages, widths and themes", () => {
+    for (const name of ["agent-update-progress", "agent-update-progress-narrow"]) {
+      const fixture = UI_CAPTURE_FIXTURES[name];
+      expect(fixture?.viewport.width).toBe(name.endsWith("narrow") ? 380 : 1100);
+      expect(uiCaptureViews(fixture)).toEqual(
+        ["update-running-en", "update-stopped-en", "update-running-ko", "update-stopped-ko"]
+          .flatMap((scene) => ["light", "dark"].map((theme) => ({ scene, theme }))),
+      );
+    }
+  });
+
   it("shows command messages in both languages at the minimum and a wider window size", () => {
     for (const width of [900, 1200]) {
       const fixture = UI_CAPTURE_FIXTURES[width === 900 ? "backend-commands-narrow" : "backend-commands"];

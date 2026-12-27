@@ -276,6 +276,12 @@ export function TeamAgentNow({
 	const away = crashed ? "agents.row.unexpectedExit" : "work.conversations.notRunning";
 	const state = now.kind === "away" && (
 		<span className="shrink-0">
+			{now.restsAfterFailure && !crashed && (
+				<>
+					<span className="text-status-error">{t("agents.chat.lifecycle.turn_failed")}</span>
+					{" · "}
+				</>
+			)}
 			{resting && !crashed
 				? resting
 				: t(now.display === "exited" ? away : AGENT_STATUS_MARK[now.display].labelKey)}

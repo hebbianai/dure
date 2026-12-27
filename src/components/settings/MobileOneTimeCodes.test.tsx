@@ -133,11 +133,17 @@ describe("a one-time pairing code", () => {
 		expect(qr()).not.toBeNull();
 		expect(screen.getByText(/0\.1\.10/)).toBeTruthy();
 		expect(screen.getByText(t("settings.mobile.pair.oneTime", { minutes: 5 }))).toBeTruthy();
-		expect(button("common.done")?.disabled).toBe(true);
+		expect(button("common.done")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(
+			t("settings.mobile.pair.waitingForPhone"),
+		);
 
 		await pass(10_000);
 		expect(qr()).not.toBeNull();
-		expect(button("common.done")?.disabled).toBe(true);
+		expect(button("common.done")).toBeNull();
+		expect(screen.getByRole("status").textContent).toContain(
+			t("settings.mobile.pair.waitingForPhone"),
+		);
 	});
 
 	it("shows who redeemed it, and then that the phone connected", async () => {
@@ -147,6 +153,7 @@ describe("a one-time pairing code", () => {
 
 		const age = t("common.time.justNow");
 		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
+		expect(screen.queryByText(t("settings.mobile.pair.waitingForPhone"))).toBeNull();
 		expect(screen.getByText(t("settings.mobile.pair.waiting", { age }))).toBeTruthy();
 		expect(qr()).toBeNull();
 		expect(button("common.back")).toBeNull();
@@ -234,6 +241,7 @@ describe("a one-time pairing code", () => {
 		await pass(LIFETIME_MS + 2000);
 		expect(qr()).toBeNull();
 		expect(screen.getByText(t("settings.mobile.pair.expired"))).toBeTruthy();
+		expect(screen.queryByText(t("settings.mobile.pair.waitingForPhone"))).toBeNull();
 
 		await press("settings.mobile.pair.regenerate");
 		expect(qr()).not.toBeNull();

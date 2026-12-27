@@ -15,7 +15,10 @@ vi.mock("@/lib/terminal/structuredTerminalRecordAdapter", () => ({
 import { HmuxStructuredTerminalAttachError } from "@/lib/hmux/failure/structuredTerminalAttachFailure";
 import { watchReleasedTerminal } from "@/lib/terminal/releasedTerminalWatch";
 import type { StructuredTerminalCarrierRecord } from "@/lib/terminal/structuredTerminalRecord";
-import { hmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import {
+	hmuxStandaloneBinding,
+	remoteHmuxStandaloneBinding,
+} from "@/lib/terminal/terminalBinding";
 
 const terminal = (body: unknown): StructuredTerminalCarrierRecord =>
 	({
@@ -215,4 +218,39 @@ it("lets go of the connection when the pane shows its terminal again", async () 
 	);
 	expect(mocks.attach).toHaveBeenCalledOnce();
 	expect(seen.onEvent).not.toHaveBeenCalled();
+});
+
+it("connects a few terminals at a time", async () => {
+	const answers: ((session: unknown) => void)[] = [];
+	mocks.attach.mockImplementation(
+		() => new Promise((resolve) => answers.push(resolve)),
+	);
+	const stops = Array.from({ length: 6 }, () => {
+		watch();
+		return stop;
+	});
+	await settle();
+	expect(mocks.attach).toHaveBeenCalledTimes(4);
+	// A server that doesn't answer holds up only its own terminals.
+	const elsewhere = watchReleasedTerminal({
+		surfaceId: "server-surface",
+		binding: remoteHmuxStandaloneBinding("session-b", "workspace-b", "server", "nonce"),
+		sshHosts: () => [],
+		onEvent: vi.fn(),
+		onTitle: vi.fn(),
+		onFact: vi.fn(),
+		onExit: vi.fn(),
+		onConnecting: vi.fn(),
+	});
+	await settle();
+	expect(mocks.attach).toHaveBeenCalledTimes(5);
+	void elsewhere();
+	answers[0](attachment(frame(0n)));
+	await settle();
+	expect(mocks.attach).toHaveBeenCalledTimes(6);
+	for (const each of stops) void each?.();
+	for (const answer of answers) answer(attachment(frame(0n)));
+	await settle();
+	for (const answer of answers) answer(attachment(frame(0n)));
+	await settle();
 });

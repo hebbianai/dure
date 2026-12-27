@@ -983,6 +983,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.restart.finish": "Finish restart",
 	"agents.restart.checkFailed": "Dure couldn't check whether the restart is still running. Try again.",
 	"agents.restart.finishFailed": "The restart couldn't finish: {error}",
+	"agents.restart.settingsNotKept": "The model and effort of {name} may not have been kept: the Dure on this server can't read them. Check them before you go on.",
 	"agents.keepAwake.on": "Keep awake",
 	"agents.keepAwake.off": "Allow to rest",
 	"agents.keepAwake.failed": "Couldn't change whether {name} stays awake. Try again.",
@@ -1060,5 +1061,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.state.asked": "Asked to end its background work. Waits until it does.",
 	"agents.update.state.tryingAgain": "Restart refused. Trying again.",
 	"agents.update.state.updatedUntold": "Updated. Dure tells it to start its background work again.",
+	"agents.update.hideProgress": "Hide progress",
+	"agents.update.goesOn": "The update continues.",
 	"agents.remove.keptFolder": "Its folder stays: {path}",
 };
