@@ -2232,9 +2232,9 @@ impl ManagedCreateRequest {
     }
 
     /// Canonical logical-create identity. Recovery authority, presentation
-    /// defaults and the first-run prompts the Host watches for are bound
-    /// separately, so none invalidates an exact retry: the provider launches
-    /// the same either way.
+    /// defaults and what the request says of first-run prompts are bound
+    /// separately, so none invalidates an exact retry: one that differs only
+    /// in these is the same create.
     pub fn canonical_create_identity_json(&self) -> Result<String, RuntimeContractError> {
         let mut identity = self.without_advisory_fields()?;
         identity.managed_rehost_recipe = None;
