@@ -127,7 +127,7 @@ function FindConversation({ row, agent: listed, name }: {
 }) {
 	const agent = listed.app;
 	const { runtime } = useNativeAgentResponseState(agent);
-	const finding = useFindWorkConversation(listed.profile);
+	const finding = useFindWorkConversation(listed.profile, listed.id);
 	if (finding) return <WorkConversationWait profile={listed.profile} onAgain={finding} />;
 	if (workRowBox({ written: false, app: agent }, runtime) === "agentWork") {
 		return <AgentWork row={row} agent={agent} name={name} />;

@@ -148,6 +148,7 @@ jobs:
       - name: Prepare proof and remote checkout helper
         env:
           DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+          DURE_GHOSTTY_VT_ODD_DIR: ${{ runner.temp }}/ghostty-vt-odd
         run: |
           node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-pc-windows-msvc
           node scripts/ensure-ghostty-vt-proof.mjs --target x86_64-unknown-linux-musl
@@ -158,6 +159,16 @@ jobs:
           tar -C "$proof" -czf "$RUNNER_TEMP/windows-desktop-supply/ghostty-proof.tar.gz" .
           tar -C src-tauri/resources/remote-git-checkout-helper \
             -czf "$RUNNER_TEMP/windows-desktop-supply/checkout-helper.tar.gz" .
+      - name: Upload a terminal core library with other bytes
+        # As in the Linux supply (linux-desktop-build.yml).
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostty-vt-odd-windows-supply-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ghostty-vt-odd
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-desktop-supply-${{ github.run_id }}

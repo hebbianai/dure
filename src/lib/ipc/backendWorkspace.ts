@@ -45,6 +45,8 @@ export type WorkspaceStatus =
 	| {
 			says: "open";
 			workspace: PersonalWorkspaceFacts;
+			/** Can read an existing DM without opening one. */
+			directWith?: true;
 			/** Files can be sent there and read. */
 			files: boolean;
 			/** A message there can say which one it answers. */
@@ -91,6 +93,7 @@ async function readStatus(profile: string): Promise<WorkspaceStatus> {
 		return {
 			says: "open",
 			workspace: { organization: organizationId, person },
+			...(offered.includes("conversations.direct_with.v1") ? { directWith: true as const } : {}),
 			files: offered.includes(KEEPS_FILES),
 			...(offered.includes(KEEPS_ANSWERS) ? { answers: true as const } : {}),
 			...(here && offered.includes(KEEPS_DECISIONS) ? { decisions: true as const } : {}),

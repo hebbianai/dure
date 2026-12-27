@@ -38,8 +38,8 @@ mod tests;
 use cleanup::close_successor_slot;
 #[cfg(any(feature = "local-runtime", test))]
 pub use cleanup::{
-    close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
-    closed_retired_chain_receipt, resolve_create_origin,
+    abandoned_chain_is_closed, close_abandoned_create, close_exact_create, close_retired_create,
+    closed_retired_chain, closed_retired_chain_receipt, resolve_create_origin,
 };
 pub use conversation_continuation::{
     ConversationContinuationClaim, claim_continued_conversation, claim_first_observed_conversation,
