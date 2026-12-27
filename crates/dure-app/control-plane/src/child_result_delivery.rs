@@ -756,6 +756,8 @@ struct ObservedOutcome {
     result: Option<AnswerSource>,
     /// The local client's exit reason or the provider's cleaned failure.
     diagnostic: Option<String>,
+    /// Where the changes of a cloud child's finished turn are.
+    cloud_result: Option<String>,
     /// The person a chat child's queued input waits on (#2662): to sign its
     /// own login in again, as its runtime could not be reattached on it,
     /// with the runtime's code for it and the check of its account's folder
@@ -775,6 +777,7 @@ impl ObservedOutcome {
             marker: format!("exited:{session}:{id}"),
             result: None,
             diagnostic: Some(reason.clone()),
+            cloud_result: None,
             wait: None,
         }
     }
@@ -985,6 +988,9 @@ async fn deliver_outcome(
     {
         markdown.push_str(&format!("\n{reason}\n"));
     }
+    if let Some(result) = &observed.cloud_result {
+        markdown.push_str(&format!("\n{result}\n"));
+    }
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
         _ if old_news => {
@@ -1166,6 +1172,7 @@ async fn observe_child(
                 marker: stopped_marker(&operation_id),
                 result: None,
                 diagnostic: None,
+                cloud_result: None,
                 wait: None,
             }));
         }
@@ -1191,6 +1198,7 @@ async fn observe_child(
             marker: format!("exited:{}", authority.terminal_epoch),
             result,
             diagnostic: None,
+            cloud_result: None,
             wait: None,
         }));
     }
@@ -1240,6 +1248,7 @@ async fn observe_child(
         marker,
         result,
         diagnostic: None,
+        cloud_result: None,
         wait: None,
     }))
 }
@@ -1554,6 +1563,12 @@ fn chat_outcome(
         ),
         result,
         diagnostic: None,
+        cloud_result: reading
+            .turn_completed
+            .as_ref()
+            .filter(|_| outcome == ChildOutcomeV1::TurnCompleted)
+            .and_then(|turn| turn.cloud_result.as_ref())
+            .map(dure_app::AgentCloudResultV1::summary),
         wait: wait.filter(|_| exit.is_none()).cloned(),
     })
 }
@@ -2601,6 +2616,38 @@ mod tests {
     }
 
     #[test]
+    fn a_parent_hears_where_a_cloud_childs_changes_are_only_for_its_finished_turn() {
+        let session = AgentInteractionSessionIdV1::new("chat-1").unwrap();
+        let mut reading = ConversationOutcome {
+            activity: ConversationActivity {
+                working: false,
+                attention: ConversationAttention::None,
+                quiescent: true,
+                last_activity_ms: 1,
+                person_wait: None,
+            },
+            attention_id: None,
+            turn_completed: Some(CompletedTurn {
+                item_id: AgentTimelineItemIdV1::new("completed-3").unwrap(),
+                final_response: Some("Done.".into()),
+                cloud_result: Some(dure_app::AgentCloudResultV1 {
+                    branch: "codex/dure-1".into(),
+                    commit: "a".repeat(40),
+                    state: dure_app::AgentCloudResultStateV1::Here,
+                }),
+            }),
+            latest_failure: Some(AgentTimelineItemIdV1::new("failed-4").unwrap()),
+            provider_exit: None,
+            client_exit: None,
+            left_ended: false,
+        };
+        let told = chat_outcome(&session, &reading).unwrap().cloud_result;
+        assert!(told.unwrap().contains("in branch `codex/dure-1`"));
+        reading.activity.attention = ConversationAttention::Error;
+        assert_eq!(chat_outcome(&session, &reading).unwrap().cloud_result, None);
+    }
+
+    #[test]
     fn a_short_answer_is_quoted_whole_without_a_pointer_to_the_rest() {
         let agent = AgentIdV1::new("agent-1").unwrap();
         let operation = OperationIdV1::new("operation-1").unwrap();
@@ -2913,6 +2960,7 @@ mod tests {
                 turn_completed: Some(CompletedTurn {
                     item_id: AgentTimelineItemIdV1::new("completed-3").unwrap(),
                     final_response: Some("Done.".into()),
+                    cloud_result: None,
                 }),
                 latest_failure: Some(AgentTimelineItemIdV1::new("failed-2").unwrap()),
                 provider_exit: None,

@@ -6,6 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { readCloudResult } from "@/lib/agents/chat/cloudResult";
 import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { showInputOnce } from "../../../../cli/lib/contracts/agent-input-shown-once.mjs";
 import { cloudContactLost } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -530,6 +531,12 @@ export function projectAgentChatTranscript(
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
 	const skippedHooks = currentSkippedHooksRow(rows);
+	// Where a cloud turn's changes are stands below that turn.
+	let cloudResult: AgentTimelineRowV1 | undefined;
+	const placeCloudResult = () => {
+		if (cloudResult) blocks.push(...standaloneBlocks(cloudResult));
+		cloudResult = undefined;
+	};
 	for (const [at, row] of rows.entries()) {
 		const body = row.item.body;
 		// The turn this row failed left the page with its message, which Dure
@@ -545,6 +552,10 @@ export function projectAgentChatTranscript(
 		// stands before the turn, and never splits it.
 		if (row === skippedHooks) {
 			blocks.push(...standaloneBlocks(row));
+			continue;
+		}
+		if (readCloudResult(body)) {
+			cloudResult = row;
 			continue;
 		}
 		// A queue's state row draws nothing: `showInputOnce` has read it.
@@ -597,6 +608,7 @@ export function projectAgentChatTranscript(
 			blocks.push(
 				finishTurn(active, terminalState, row.item.createdAtMs, row, rows),
 			);
+			placeCloudResult();
 			active = undefined;
 			partialAnchor = timelineRevision(row);
 			continue;
@@ -618,6 +630,7 @@ export function projectAgentChatTranscript(
 					rows,
 				),
 			);
+			placeCloudResult();
 			partialRows = [];
 			partialAnchor = timelineRevision(row);
 			continue;

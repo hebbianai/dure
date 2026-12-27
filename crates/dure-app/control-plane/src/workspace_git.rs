@@ -11,10 +11,12 @@ use hebbian_bounded_process::UnixDirectoryAnchor;
 use sha2::{Digest, Sha256};
 
 mod checkout;
+mod cloud_branch;
 mod destination;
 mod existing_checkout;
 mod process;
 use checkout::{acquire_workspace, resolve_workspace, restore_workspace};
+pub(crate) use cloud_branch::{BRING_BRANCH_LIMIT, bring_branch};
 #[cfg(test)]
 use destination::dedicated_path;
 use destination::{
@@ -476,6 +478,7 @@ pub(crate) mod tests {
         );
     }
 
+    mod cloud_branch_tests;
     mod creation_recovery_tests;
     mod destination_tests;
     mod existing_branch_tests;

@@ -1161,6 +1161,27 @@ describe("agent chat projection", () => {
 		expect(state({ ...lost, kind: "other" })).toMatchObject({ state: "interrupted" });
 	});
 
+	it("shows where a cloud turn's changes are below that turn", () => {
+		const ids = { turnId: "turn-1", clientMessageId: "message-1" };
+		const result = row(4);
+		result.item.body = {
+			type: "provider_evidence",
+			namespace: "dure",
+			kind: "cloud_result",
+			value: { branch: "codex/dure-1", commit: "a", state: "here" },
+		};
+		const rows = [lifecycleRow(2, "turn_started", ids), row(3), result];
+		const kinds = (all: AgentTimelinePageV1["rows"]) =>
+			projectAgentChatTranscript(all).map((block) =>
+				block.kind === "row" ? block.row.timeline.item.body.type : block.kind,
+			);
+		const ended = lifecycleRow(5, "turn_completed", ids);
+		expect(kinds([...rows, ended])).toEqual(["turn", "provider_evidence"]);
+		// The start of the turn is on an earlier page.
+		expect(kinds([...rows.slice(1), ended])).toEqual(["turn", "provider_evidence"]);
+		expect(kinds(rows)).toEqual(["turn"]);
+	});
+
 	// Its person pressed Stop and the provider ended without acting on it:
 	// Dure ends the turn as stopped when it replaces the runtime (#3633).
 	it("shows a turn as stopped when the row that ends it after its session says so", () => {

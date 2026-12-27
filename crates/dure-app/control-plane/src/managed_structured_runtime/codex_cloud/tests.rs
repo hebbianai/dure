@@ -31,7 +31,7 @@ async fn requires_a_cloud_capable_codex() {
     }
 }
 
-async fn cloud(script: &str) -> (TempDir, CodexCloud, AgentInteractionBindingV1) {
+async fn client(script: &str) -> (TempDir, CodexCloud, AgentInteractionBindingV1) {
     let (temp, service, binding) = conversation_with_reference("codex", None).await;
     let program = fixture(
         &temp,
@@ -93,7 +93,7 @@ async fn finished(
 
 #[tokio::test]
 async fn text_and_links_reach_work_and_the_next_input_resumes_the_returned_uuid() {
-    let (temp, provider, binding) = cloud(&format!(r#"
+    let (temp, provider, binding) = client(&format!(r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}","thread_url":"https://chatgpt.com/c/thread"}}'
 echo '{{"type":"turn.started"}}'
 echo '{{"type":"item.completed","item":{{"type":"agent_message","phase":"commentary","text":"Looking"}}}}'
@@ -145,7 +145,7 @@ echo '{{"type":"turn.completed","pr_url":"https://github.com/sample/repo/pull/1"
         )
     );
     assert_eq!(
-        std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+        cloud::without_push_request(&std::fs::read_to_string(temp.path().join("prompts")).unwrap()),
         "hello first\nhello again\n"
     );
 }
@@ -165,7 +165,7 @@ async fn rejects_unconfirmed_turns_and_never_restarts_a_thread_without_its_id() 
         ),
         (r#"echo '{"type":"turn.started"}'"#, "cloud_not_resumable"),
     ] {
-        let (temp, mut provider, binding) = cloud(script).await;
+        let (temp, mut provider, binding) = client(script).await;
         provider.environment_id = None;
         let error = provider
             .start(&binding, &intent(&binding, "first"))
@@ -201,7 +201,7 @@ async fn losing_a_started_turn_reports_only_the_client_exit() {
             "rate_limit",
         ),
     ] {
-        let (temp, provider, binding) = cloud(&format!(
+        let (temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -229,7 +229,9 @@ echo '{{"type":"turn.started"}}'
         assert!(text.contains("Check the thread in Codex before asking again."));
         assert!(!text.contains("private") && !text.contains("sk-secret"));
         assert_eq!(
-            std::fs::read_to_string(temp.path().join("prompts")).unwrap(),
+            cloud::without_push_request(
+                &std::fs::read_to_string(temp.path().join("prompts")).unwrap()
+            ),
             first.input
         );
     }
@@ -237,7 +239,7 @@ echo '{{"type":"turn.started"}}'
 
 #[tokio::test]
 async fn a_turn_lost_before_its_thread_id_does_not_say_to_ask_again() {
-    let (_temp, provider, binding) = cloud("while [ -f args ]; do sleep 0.05; done").await;
+    let (_temp, provider, binding) = client("while [ -f args ]; do sleep 0.05; done").await;
     let first = intent(&binding, "first");
     let turn = tokio::select! {
         _ = provider.service.start_turn(&provider, &first, None) => {
@@ -280,7 +282,7 @@ async fn an_error_does_not_hide_the_terminal_event() {
             "TurnFailed usage_limit",
         ),
     ] {
-        let (_temp, provider, binding) = cloud(&format!(
+        let (_temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -337,7 +339,7 @@ async fn failed_cloud_turns_keep_their_reason_and_identify_the_detail() {
             "is rate limiting this account",
         ),
     ] {
-        let (_temp, provider, binding) = cloud(&format!(
+        let (_temp, provider, binding) = client(&format!(
             r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -391,7 +393,7 @@ async fn an_old_cli_is_recorded_on_the_follow_up() {
 }
 
 async fn cli_failure_on_follow_up(code: &str, words: &str) {
-    let (temp, provider, binding) = cloud(&format!(
+    let (temp, provider, binding) = client(&format!(
         r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -431,7 +433,7 @@ echo '{{"type":"turn.completed"}}'
 
 #[tokio::test]
 async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_on_resume() {
-    let (_temp, provider, binding) = cloud(r#"echo '{"type":"turn.started"}'"#).await;
+    let (_temp, provider, binding) = client(r#"echo '{"type":"turn.started"}'"#).await;
     for id in ["first", "again"] {
         provider
             .service
@@ -449,7 +451,7 @@ async fn a_missing_thread_id_reaches_the_failed_turn_before_acknowledgment_and_o
 
 #[tokio::test]
 async fn stop_sends_ctrl_c_to_only_the_matching_cli() {
-    let (temp, provider, binding) = cloud(&format!(
+    let (temp, provider, binding) = client(&format!(
         r#"
 trap 'echo interrupted > stopped; exit 130' INT
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -515,7 +517,7 @@ fn cloud_ids_carry_the_scope_but_never_urls_or_secrets() {
 
 #[tokio::test]
 async fn a_changed_login_never_falls_back_to_the_default() {
-    let (temp, provider, mut binding) = cloud("exit 1").await;
+    let (temp, provider, mut binding) = client("exit 1").await;
     binding.execution_profile = AgentExecutionProfileV1::CredentialReference {
         reference_id: "missing".into(),
         credential_generation: Some("generation-1".into()),
@@ -540,7 +542,7 @@ async fn a_changed_login_never_falls_back_to_the_default() {
 /// its folder (#3202).
 #[tokio::test]
 async fn a_forgotten_account_keeps_serving_its_cloud_agents_turns() {
-    let (_temp, provider, mut binding) = cloud("exit 1").await;
+    let (_temp, provider, mut binding) = client("exit 1").await;
     let (login, folder) = provider
         .profiles
         .forgotten_login_for_test("codex", "codex-work")
@@ -583,7 +585,7 @@ async fn only_a_refusal_before_start_can_mean_the_cloud_thread_is_busy() {
 
 #[tokio::test]
 async fn an_active_turn_error_after_start_does_not_requeue_the_message() {
-    let (_temp, provider, binding) = cloud(&format!(
+    let (_temp, provider, binding) = client(&format!(
         r#"
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
 echo '{{"type":"turn.started"}}'
@@ -608,7 +610,7 @@ echo '{{"type":"turn.failed","error":{{"message":"remote thread already has an a
 
 #[tokio::test]
 async fn an_automatic_turn_keeps_the_normal_cloud_failure_row() {
-    let (_dir, mut provider, binding) = cloud(&format!(
+    let (_dir, mut provider, binding) = client(&format!(
         r#"
 if [ "$4" = resume ]; then echo 'Error: remote thread already has an active turn' >&2; exit 1; fi
 echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
@@ -640,4 +642,101 @@ echo '{{"type":"turn.completed"}}'
         "cloud_turn_failed",
         "Check the thread",
     );
+}
+
+fn cloud_results(page: &AgentTimelinePageV1) -> Vec<AgentCloudResultV1> {
+    page.rows
+        .iter()
+        .filter_map(|row| AgentCloudResultV1::read(&row.item.body))
+        .collect()
+}
+
+/// The agent pushes from the cloud, here from a clone, names its commit, and
+/// is corrected once. The branch is in the project before the turn reads as
+/// finished, so whoever waits for the turn finds it.
+#[tokio::test]
+async fn the_branch_an_agent_pushed_is_in_the_project_when_its_turn_ends() {
+    let (temp, provider, binding) = client(&format!(
+        r#"
+branch=$(sed -n 's/^Branch `\(.*\)` at `COMMIT`$/\1/p' prompts)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.test
+export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.test
+git -C cloud commit -q --allow-empty -m work
+git -C cloud push -q origin "HEAD:refs/heads/$branch"
+commit=$(git -C cloud rev-parse HEAD)
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+printf '{{"type":"item.completed","item":{{"type":"agent_message","phase":"final_answer","text":"Done.\\n\\nBranch `%s` at `%s`"}}}}\n' "$branch" "$commit"
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(temp.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{arguments:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "--bare", "origin.git"]);
+    git(&["init", "-q", "."]);
+    git(&["init", "-q", "cloud"]);
+    let origin = temp.path().join("origin.git");
+    for repository in [".", "cloud"] {
+        git(&[
+            "-C",
+            repository,
+            "remote",
+            "add",
+            "origin",
+            origin.to_str().unwrap(),
+        ]);
+    }
+    let branch = cloud::result_branch(&binding);
+    for (at, id) in ["first", "again"].into_iter().enumerate() {
+        provider
+            .service
+            .start_turn(&provider, &intent(&binding, id), None)
+            .await
+            .unwrap();
+        let page = finished(&provider, &binding).await;
+        let pushed = git(&["-C", "cloud", "rev-parse", "HEAD"]);
+        assert_eq!(git(&["rev-parse", &format!("refs/heads/{branch}")]), pushed);
+        let results = cloud_results(&page);
+        assert_eq!(results.len(), at + 1);
+        assert_eq!(
+            results[at],
+            AgentCloudResultV1 {
+                branch: branch.clone(),
+                commit: pushed,
+                state: AgentCloudResultStateV1::Here,
+            }
+        );
+        let outcome = crate::agent_conversation_outcome::ConversationOutcome::from_page(&page);
+        let turn = outcome.turn_completed.unwrap();
+        assert_eq!(turn.cloud_result.as_ref(), results.last());
+        assert!(turn.final_response.unwrap().starts_with("Done."));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_without_a_pushed_commit_says_nothing_about_a_branch() {
+    let (_temp, provider, binding) = client(&format!(
+        r#"
+echo '{{"type":"thread.started","thread_id":"{THREAD}"}}'
+echo '{{"type":"turn.started"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"Nothing to change."}}}}'
+echo '{{"type":"turn.completed"}}'
+"#
+    ))
+    .await;
+    provider
+        .service
+        .start_turn(&provider, &intent(&binding, "first"), None)
+        .await
+        .unwrap();
+    assert!(cloud_results(&finished(&provider, &binding).await).is_empty());
 }

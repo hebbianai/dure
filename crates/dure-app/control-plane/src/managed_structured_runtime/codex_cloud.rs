@@ -25,6 +25,8 @@ use crate::provider_turn_boundary::TurnBoundary;
 
 pub(super) mod catalog;
 mod events;
+mod result;
+use super::cloud;
 use events::{Event, Failure};
 
 // Allow a cold resume to start without letting a silent client hold the queue indefinitely.
@@ -282,7 +284,12 @@ impl CodexCloud {
         }
         drop(slot);
         let active = self.active.clone();
-        let input = intent.input.clone();
+        let branch = cloud::result_branch(binding);
+        let input = match binding.provider_conversation_ref {
+            // The thread remembers it for every later message.
+            None => format!("{}\n\n{}", intent.input, result::request(&branch)),
+            Some(_) => intent.input.clone(),
+        };
         let (ack, receipt) = oneshot::channel();
         let mut stream = Turn {
             turn,
@@ -292,6 +299,9 @@ impl CodexCloud {
             active: active.clone(),
             admission: self.admission.clone(),
             committed,
+            cwd: self.cwd.clone(),
+            branch,
+            pushed: None,
         };
         tokio::spawn(async move {
             let _finished = finished;
@@ -424,6 +434,11 @@ struct Turn {
     turn: AgentTimelineActiveTurnV1,
     thread: Option<String>,
     ack: Option<Acknowledgment>,
+    cwd: PathBuf,
+    /// Where the agent was asked to push its changes.
+    branch: String,
+    /// The commit its answer says that it pushed there.
+    pushed: Option<String>,
 }
 
 async fn append(
@@ -608,7 +623,9 @@ impl Turn {
             if let Some(old) = self.active.lock().await.running.as_mut() {
                 let _ = old.child.start_kill();
             }
-            if timeout(Duration::from_secs(4), drained).await.is_err() {
+            // It may be bringing that turn's branch into the project.
+            let ending = Duration::from_secs(4) + crate::workspace_git::BRING_BRANCH_LIMIT;
+            if timeout(ending, drained).await.is_err() {
                 return Err(unconfirmed());
             }
         }
@@ -704,8 +721,19 @@ impl Turn {
                     self.append([AgentTimelineItemBodyV1::Reasoning { text: text.into() }])
                         .await?
                 }
-                Some(Event::Answer(text)) => self.message(text.into()).await?,
-                Some(Event::Completed) if self.ack.is_none() => return Ok(End::Completed),
+                Some(Event::Answer(text)) => {
+                    if let Some(commit) = result::named_commit(text, &self.branch) {
+                        self.pushed = Some(commit.to_owned());
+                    }
+                    self.message(text.into()).await?
+                }
+                Some(Event::Completed) if self.ack.is_none() => {
+                    if let Some(commit) = self.pushed.take() {
+                        let result = cloud::bring_result(&self.cwd, &self.branch, &commit).await;
+                        self.append([result]).await?;
+                    }
+                    return Ok(End::Completed);
+                }
                 Some(Event::Error(message)) => {
                     let failure = Failure::from_message(message, before_start);
                     if self.ack.is_none() {

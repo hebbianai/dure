@@ -1,4 +1,4 @@
-import { Copy, Info } from "lucide-react";
+import { Copy, GitBranch, Info } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import {
 	AgentChatVirtualTimeline,
@@ -62,6 +62,7 @@ import {
 	sessionExitDetail,
 	sessionHeldUntil,
 } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { readCloudResult } from "@/lib/agents/chat/cloudResult";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import {
 	type PlanStepState,
@@ -334,6 +335,22 @@ function TimelineRow({
 		case "history_boundary":
 			return <HistoryBoundaryRow itemId={projected.timeline.item.itemId} />;
 		case "provider_evidence": {
+			const result = readCloudResult(body);
+			if (result) {
+				return (
+					<ChatSystemRow
+						icon={GitBranch}
+						attention={!result.here}
+						disclosureKey={`cloud-result:${projected.key}`}
+						wraps
+						line={
+							<span data-selectable className="min-w-0 break-words">
+								{t(result.copy, { branch: result.branch })}
+							</span>
+						}
+					/>
+				);
+			}
 			const skipped = readSkippedHooks(body);
 			return skipped ? (
 				<ChatSkippedHooks skipped={skipped} rowKey={projected.key} />

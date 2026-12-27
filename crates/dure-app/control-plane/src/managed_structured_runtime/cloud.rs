@@ -14,6 +14,29 @@ pub(crate) async fn environments(
     }
 }
 
+/// The branch a cloud agent's changes are pushed to, the same for its whole
+/// conversation.
+pub(crate) fn result_branch(binding: &AgentInteractionBindingV1) -> String {
+    let session = crate::provider_timeline_journal::digest(binding.interaction_session_id.as_str());
+    format!("{}/dure-{}", binding.provider_id, &session[..20])
+}
+
+/// Brings that branch into the project at `directory` if it is at `commit`,
+/// and says in the turn where the changes are.
+pub(crate) async fn bring_result(
+    directory: &std::path::Path,
+    branch: &str,
+    commit: &str,
+) -> AgentTimelineItemBodyV1 {
+    let state = crate::workspace_git::bring_branch(directory, branch, commit).await;
+    dure_app::AgentCloudResultV1 {
+        branch: branch.to_owned(),
+        commit: commit.to_owned(),
+        state,
+    }
+    .into_body()
+}
+
 /// Whether `provider` can stop a turn it runs in the cloud.
 pub(crate) fn stops(provider: &ProviderIdV1) -> bool {
     match provider.as_str() {
@@ -95,6 +118,18 @@ pub(super) async fn preflight(provider: &ManagedProviderExecutable) -> Result<()
         }),
         _ => Err(unsupported()),
     }
+}
+
+/// What a Codex Cloud client was given, without what Dure adds to the first
+/// message about pushing its changes.
+#[cfg(test)]
+pub(crate) fn without_push_request(input: &str) -> String {
+    let (message, rest) = input
+        .split_once("\n\nWhenever you change files")
+        .expect("the first message asks for a push");
+    let (_, later) = rest.split_once("at `COMMIT`").expect("its last line");
+    assert!(!later.contains("Whenever you change files"), "asked twice");
+    format!("{message}{later}")
 }
 
 #[cfg(test)]
