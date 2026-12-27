@@ -1048,12 +1048,15 @@ fn show<R: Runtime>(
     realized(app, &quick)?;
     #[cfg(all(any(windows, target_os = "linux"), not(test)))]
     capture::note_front(&quick);
-    if place {
+    let target = if place {
         let width = lock(&state.form).width();
-        if let Some(spot) = spot(app, width) {
-            if let Err(error) = quick.set_position(spot) {
-                eprintln!("[quick-message] the box shows where it was: {error}");
-            }
+        spot(app, width)
+    } else {
+        None
+    };
+    if let Some(spot) = target {
+        if let Err(error) = quick.set_position(spot) {
+            eprintln!("[quick-message] the box shows where it was: {error}");
         }
     }
     // Linux: the window manager forgets the workspaces of a window that
@@ -1073,6 +1076,10 @@ fn show<R: Runtime>(
     #[cfg(all(target_os = "linux", not(test)))]
     state.comes_up.store(true, Ordering::SeqCst);
     quick.show().map_err(unavailable)?;
+    #[cfg(windows)]
+    if let Some(tauri::Position::Physical(expected)) = target {
+        settle_position(app, &quick, expected);
+    }
     // macOS: a panel takes the keys as it shows, and the app stays where it
     // is. Bringing the app to the front would take the person off another
     // app's full screen.
@@ -1093,6 +1100,30 @@ fn show<R: Runtime>(
     {
         tell_shown(app);
         Ok(())
+    }
+}
+
+/// Windows: after a display disconnects and comes back, showing the hidden
+/// box can leave it where Windows moved it while its display was gone
+/// instead of at the target spot set before `show`. Once shown, check its
+/// outer position and move it again if it drifted.
+#[cfg(windows)]
+fn settle_position<R: Runtime>(
+    app: &AppHandle<R>,
+    quick: &WebviewWindow<R>,
+    expected: tauri::PhysicalPosition<i32>,
+) {
+    let read = || -> Result<tauri::PhysicalPosition<i32>, String> {
+        // Wait for the prior Show or SetPosition on the main thread so any
+        // messages it posted to the queue run before `outer_position` reads.
+        on_main(app, || ())?;
+        quick.outer_position().map_err(unavailable)
+    };
+    let place = |spot: tauri::PhysicalPosition<i32>| -> Result<(), String> {
+        quick.set_position(spot).map_err(unavailable)
+    };
+    if let Err(error) = placement::settle(expected, read, place) {
+        eprintln!("[quick-message] the box shows where it was: {error}");
     }
 }
 
