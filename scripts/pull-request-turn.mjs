@@ -34,9 +34,8 @@ export const LOOK_AGAIN_MS = 60_000;
 // here) to the merge queue and the release well before they would run short.
 export const API_RESERVE = 1_500;
 
-const messageOf = (error) => (error instanceof Error ? error.message : String(error));
 const sharedHosted = (labels) =>
-  Array.isArray(labels) && labels.length > 0 && !labels.some((label) => /^macos-|^self-hosted$/i.test(label));
+  Array.isArray(labels) && labels.some((label) => /^(?:ubuntu|windows)-/i.test(label));
 
 /**
  * Of `jobs`, the one that has waited longest for a hosted machine other than a

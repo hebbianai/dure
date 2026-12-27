@@ -65,6 +65,7 @@ describe("which waiting job shows that the machines are full", () => {
     for (const other of [
       job("Desktop checks", { labels: ["macos-15"] }),
       job("build", { labels: ["self-hosted", "macOS"] }),
+      job("on the queue's own machine", { labels: ["dure-queue-v3"] }),
       job("running", { status: "in_progress" }),
       job("linux-sign", { status: "waiting" }),
       job("behind its group", { status: "pending" }),
@@ -236,9 +237,9 @@ describe("the plan job of the public checks", () => {
     for (const [event] of WAITS) {
       expect(evaluate(plan["timeout-minutes"], { event_name: event }), event).toBeGreaterThanOrEqual(step["timeout-minutes"] + 5);
     }
-    // Pushes and queue entries keep the plan's own five minutes.
-    for (const event of ["merge_group", "push"]) {
-      expect(evaluate(plan["timeout-minutes"], { event_name: event }), event).toBe(5);
+    // What goes first keeps the plan's own five minutes.
+    for (const [event, options] of FIRST) {
+      expect(evaluate(plan["timeout-minutes"], { event_name: event, ...options }), event).toBe(5);
     }
     // It needs the repository's scripts and Node, which the steps before it set up.
     const index = plan.steps.indexOf(step);
