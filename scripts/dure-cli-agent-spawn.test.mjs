@@ -283,7 +283,7 @@ describe("agent spawn query contract", () => {
       return { receipt: { plan: { request }, recovery }, source: { profileId: "local" } };
     };
     const said = runReceiptGuidance(report("cloud_sign_in"));
-    expect(said).toContain("Codex Cloud refused the start: Codex needs a ChatGPT sign-in");
+    expect(said).toContain("Codex Cloud couldn't start this task: Codex needs a ChatGPT sign-in");
     expect(said).toContain("sign in on the backend's computer with ");
     expect(said).toContain("Only a person does this step.");
     expect(said).toContain("Their code goes to OpenAI, and they use up that account's usage.");

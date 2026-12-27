@@ -36,7 +36,7 @@ export function cloudStep(code, executionProfile, backend) {
   const { name, company } = CLOUDS[providerId];
   const account = executionProfile?.kind === "credential_reference" ? executionProfile.reference_id : undefined;
   return [
-    `${name} refused the start: ${step(account, backend)}`,
+    `${name} couldn't start this task: ${step(account, backend)}`,
     `Only a person does this step. An agent asks its person once and leaves the step to them. After it, this and later ` +
       `tasks can run in ${name} instead of on this computer. Their code goes to ${company}, and they use up that account's usage.`,
   ].join("\n");
