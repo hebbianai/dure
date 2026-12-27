@@ -664,6 +664,11 @@ pub struct HubCatalog {
     /// ignores the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
+    /// The same on the servers this computer has as backends, each naming its
+    /// own (#4448). Apart from the computer's: an older phone, which doesn't
+    /// know of servers, ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub server_folder_questions: Vec<crate::folder_question::HubFolderQuestion>,
     /// Whether this hub takes [`crate::hello::HubRequest::FolderAnswerV1`]:
     /// the desktop app that writes the trust is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1646,6 +1651,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             folder_questions: Vec::new(),
+            server_folder_questions: Vec::new(),
             folder_answer: false,
             personal: None,
             agent_spawn: None,

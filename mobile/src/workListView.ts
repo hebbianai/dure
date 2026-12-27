@@ -20,7 +20,6 @@ import iconX from "./assets/icon-x.svg";
 import type { ChatRequestAnswer } from "./agentChatPending";
 import type { ApprovalAnswer } from "./chat";
 import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
-import type { NeedsYouCard } from "./homeProjection";
 import { stateWords, workingWords } from "./workingTurn";
 import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
@@ -40,6 +39,7 @@ import {
 	workItemName,
 	workItemAway,
 	workItemOpens,
+	workItemStop,
 	workItemWords,
 	workItemWorks,
 	type WorkList,
@@ -180,9 +180,9 @@ type Said =
 
 /** The row's state already says which error it is: the usage limit that
  * stopped the agent, and when that resets (`rowStateWords`, #2170). */
-function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
+function limitSaid(item: WorkItem, now: number): boolean {
 	const resets = item.view?.agent?.limitResetsAtMs;
-	return card.status.kind === "error" && resets !== undefined && resets > now;
+	return item.view?.need?.reason === "error" && resets !== undefined && resets > now;
 }
 
 /** What the row says: that its conversation's agent works now, in its
@@ -193,10 +193,15 @@ function limitSaid(item: WorkItem, card: NeedsYouCard, now: number): boolean {
  * its computer says the agent does. A computer that says none of them gets
  * the row without words. In place of the newest words, as the desktop's row
  * says it (#3407): that its agent isn't running, exited unexpectedly or
- * can't be reached, where that changes what the person should expect. */
+ * can't be reached, where that changes what the person should expect; and
+ * that its turn failed (#4550). Where the row's state words say why it stopped
+ * or that it goes on by itself, they stand alone. */
 function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said | undefined {
 	if (item.failedStart) return { text: startWords(item.failedStart), namesState: true };
 	if (away?.inPlace) return { text: awayWords(away), namesState: true };
+	const stop = workItemStop(item, now);
+	if (stop === "stopped" && !limitSaid(item, now)) return { text: t("agents.chat.lifecycle.turn_failed"), namesState: true };
+	if (stop) return undefined;
 	if (item.view && workItemWorks(item)) {
 		if (item.view.workingSinceMs !== undefined || item.view.progressUnconfirmed)
 			return { working: workingWords(item.view), namesState: true };
@@ -206,7 +211,7 @@ function said(item: WorkItem, away: RowAgentAway | undefined, now: number): Said
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
-	if (item.card) return limitSaid(item, item.card, now) ? undefined : drawParts(waitParts(item.card));
+	if (item.card) return limitSaid(item, now) ? undefined : drawParts(waitParts(item.card));
 	if (item.view && workRowState(item.view) === "exited")
 		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
@@ -278,6 +283,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
+	if (workItemStop(item, model.now)) item$.classList.add("work-row--stopped");
 	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	// It stands under its lead, the row before it.

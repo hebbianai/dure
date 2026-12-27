@@ -23,11 +23,13 @@ import { formatBytes } from "@/lib/usage/systemResources";
 import type { CopyText } from "./chatCodeBlock";
 import { type AskImage, createImageCache, MAX_CHAT_IMAGE_BYTES } from "./chatImages";
 import { markdownBlocks } from "./chatMessageRow";
+import type { ComposerItem } from "./composerPictures";
 import type { ConversationImage } from "./conversationEntryWire";
 import { element } from "./dom";
 import { openingChip, type OpeningState } from "./fileChip";
 import { t } from "./i18n";
 import { type PersonalOutcome, type PersonalQuery, readPersonal, type ReceivedFile } from "./personalCommands";
+import { pictureType } from "./promptPictures";
 
 /** The bytes one question asks for (`MAX_FILE_PART_BYTES`): each question is
  * a connection of its own. */
@@ -62,6 +64,14 @@ const FAILED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["unknown_attachment", "talk.file.gone"],
 	["no_app", "talk.file.noApp"],
 	["computer.remote_unsupported", "talk.file.server"],
+]);
+
+/** Why a message's file could not be read to go with a new one, as locale
+ * keys. Nothing went out without it. */
+const UNREAD_TEXT: ReadonlyMap<string | undefined, readonly string[]> = new Map([
+	[undefined, ["talk.refused.unreachable"]],
+	["not_found", ["talk.file.gone", "talk.refused.unsent"]],
+	["unknown_attachment", ["talk.file.gone", "talk.refused.unsent"]],
 ]);
 
 /** Whether a message shows the file as a picture: of a kind the phone draws,
@@ -301,6 +311,29 @@ export function createTalkFiles(options: TalkFilesOptions) {
 		unshown(image: ConversationImage): HTMLElement | undefined {
 			const picture = pictures.get(image.file ?? "");
 			return picture && chipOf(picture.at, picture.file);
+		},
+		/** The message's files, read whole to go with a new one, a file being the
+		 * one message's it went with. `clientId` names that message, and by it
+		 * each file as the desktop names it (`sendPostFiles`). Or why one can't
+		 * go, as locale keys. */
+		async copies(
+			{ seq, attachments = [] }: TeamMessage,
+			clientId: string,
+		): Promise<{ readonly items: readonly ComposerItem[] } | { readonly problem: readonly string[] }> {
+			const items: ComposerItem[] = [];
+			for (const [index, file] of attachments.entries()) {
+				const bytes = await read(carriedIn(seq), file, { wanted: () => true }).catch(() => undefined);
+				if (!bytes || "refused" in bytes)
+					return { problem: UNREAD_TEXT.get(bytes?.refused.reason) ?? ["talk.refused.unsent"] };
+				const named = { id: `${clientId}-f${index}`, name: file.name };
+				const mediaType = isPicture(file) ? pictureType(bytes) : undefined;
+				items.push(
+					mediaType
+						? { ...named, picture: { id: named.id, mediaType, dataB64: bytesToBase64(bytes) } }
+						: { ...named, file: new Blob([bytes], { type: file.mediaType }) },
+				);
+			}
+			return { items };
 		},
 		/** The conversation is left: nothing more is read, and nothing opens. */
 		dispose() {

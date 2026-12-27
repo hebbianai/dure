@@ -9,7 +9,7 @@ import {
 	useRef,
 	useSyncExternalStore,
 } from "react";
-import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
+import { ChatCloudStepOwner, TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { ChatCloudQuestionContext } from "@/components/agents/chat/ChatCloudBranch";
 import {
 	type ChatTurnFailureRecovery,
@@ -44,6 +44,7 @@ import {
 	type ProviderHistoryPages,
 	providerHistoryAnchors,
 } from "@/lib/agents/chat/providerHistoryPages";
+import { useCloudStepOwner } from "@/lib/agents/chat/cloudStep";
 import {
 	canResendFailedTurn,
 	unconfirmedToSendAgain,
@@ -169,6 +170,7 @@ export function AgentChatTranscript({
 		session,
 		composerClosed || session.liveText.read().length > 0,
 	);
+	const cloudStepOwner = useCloudStepOwner(session.draftIdentity);
 	const isLocalBackend = session.draftIdentity.backendProfileId === "local";
 	const updatingData = usePreviousBackendStore(
 		({ shown }) => isLocalBackend && shown.updatingData,
@@ -275,6 +277,7 @@ export function AgentChatTranscript({
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
+						<ChatCloudStepOwner.Provider value={conversationRef ? null : cloudStepOwner}>
 						<ChatCloudQuestionContext.Provider value={cloudQuestion}>
 							<LiveTranscript
 								visible={visible}
@@ -295,6 +298,7 @@ export function AgentChatTranscript({
 								renderPending={renderPending}
 							/>
 						</ChatCloudQuestionContext.Provider>
+						</ChatCloudStepOwner.Provider>
 					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
 				<KeptClear className="flex flex-col">{children}</KeptClear>
