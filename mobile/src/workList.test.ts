@@ -1078,7 +1078,8 @@ describe("Finished on the phone", () => {
 			return project(
 				[
 					agent("lead", "exited", { patch: gone }),
-					agent("worker", "exited", { manager: "lead", patch: { ...gone, agent_chat: true, presentation: told } }),
+					// A chat row is always openable: only its state says that it ended.
+					agent("worker", "exited", { manager: "lead", patch: { agent_chat: true, presentation: told } }),
 					agent("other", "exited", { patch: gone }),
 				],
 				[talk("lead", 5, "Done"), talk("worker", 6, "On it"), talk("other", 7, "Done")],

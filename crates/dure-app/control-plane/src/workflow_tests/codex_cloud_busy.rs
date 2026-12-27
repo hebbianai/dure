@@ -341,7 +341,7 @@ async fn a_lost_turn_reads_as_working_until_its_answer_arrives() {
 /// nothing of it.
 #[tokio::test]
 async fn the_phones_feed_says_a_lost_turn_is_unconfirmed_until_its_answer_arrives() {
-    use crate::agent_conversation_activity::{ActivityFeed, ActivityLifecycle};
+    use crate::agent_conversation_activity::{ActivityEvent, ActivityFeed, ActivityLifecycle};
     async fn read(chat: &Cloud) -> (ActivityLifecycle, bool) {
         let (_, mut agents) = ActivityFeed::open_with_cloud_turns(
             &chat.state.store,
@@ -378,6 +378,35 @@ async fn the_phones_feed_says_a_lost_turn_is_unconfirmed_until_its_answer_arrive
     .await
     .unwrap();
     assert_eq!(read(&ended).await, (ActivityLifecycle::Exited, true));
+
+    // A start that can't be read now is no word that the agent runs here: it
+    // is left out as if unobserved, and read again.
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(ended.state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let run = async |sql: &'static str| {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    };
+    run("ALTER TABLE agent_spawn_events RENAME TO agent_spawn_events_away").await;
+    let (mut feed, agents) = ActivityFeed::open_with_cloud_turns(
+        &ended.state.store,
+        Arc::clone(&ended.state.agent_conversation_runtimes),
+        ended.state.agent_conversations.notifications(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    assert!(agents.is_empty() && !feed.snapshot_complete());
+    run("ALTER TABLE agent_spawn_events_away RENAME TO agent_spawn_events").await;
+    let ActivityEvent::Changes { changes, removed } = feed.next(&ended.state.store).await.unwrap()
+    else {
+        panic!("one agent was read again");
+    };
+    assert!(removed.is_empty());
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].cloud_turn_unconfirmed);
 }
 
 #[tokio::test]

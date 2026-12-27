@@ -474,13 +474,14 @@ async fn activity(
     cloud_turns: bool,
 ) -> Result<AgentActivityV1, String> {
     let unavailable = |_| "agent_activity_unavailable".to_string();
-    // The one reading a conversation in a cloud needs more rows for. An Agent
-    // whose start can't be read is told of as before, without it.
+    // The one reading a conversation in a cloud needs more rows for. A start
+    // that can't be read now is no word that it runs here: as with any other
+    // read, what was told before stands, and it is read again soon.
     let in_cloud = cloud_turns
         && store
             .agent_runs_in_cloud(&binding.agent_id)
             .await
-            .unwrap_or(false);
+            .map_err(unavailable)?;
     let mut unconfirmed = false;
     let mut attention_since_ms = None;
     let (working, attention, attention_id, wait) = if lifecycle == ActivityLifecycle::Running {
