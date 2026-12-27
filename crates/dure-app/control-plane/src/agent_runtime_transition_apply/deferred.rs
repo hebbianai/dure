@@ -169,7 +169,9 @@ pub(crate) async fn hibernate_locked(
     body: HibernateBodyV1,
     cause: AgentStartCauseV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
-    change_locked(state, attempt_id, body, cause, false).await
+    // Keep the shared transition future off the caller's stack. The idle
+    // and explicit hibernation paths can both be nested in a larger turn.
+    Box::pin(change_locked(state, attempt_id, body, cause, false)).await
 }
 
 /// Only a persisted handover can choose a fresh successor. Nothing in an
