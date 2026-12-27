@@ -47,6 +47,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "kept-values": {
+    page: "scripts/qa/kept-values.fixture.html",
+    viewport: { width: 760, height: 760 },
+    scenes: ["list", "list-ko", "left", "left-ko", "forgotten", "forgotten-ko"],
+    about: "Settings › Kept passwords and keys: two values, one that couldn't be removed, and after Forget",
+  },
   "markdown-svg": {
     ...markdownSvg,
     viewport: { width: 960, height: 840 },
@@ -286,8 +292,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined"],
-    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, and where it can't be given",
+    scenes: ["give", "short", "held", "used", "gone", "elsewhere", "unnamed", "declined", "kept", "kept-ko", "kept-two", "kept-two-ko", "kept-type", "kept-type-ko", "kept-locked", "kept-locked-ko", "kept-ahead", "kept-ahead-ko"],
+    about: "The card of a password, key or code an agent's command asks for: given once, held, used, declined, where it can't be given, and with values kept for the project",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

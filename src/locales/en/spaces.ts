@@ -67,6 +67,7 @@ export const spacesEnglishTranslations: Record<string, string> = {
 	"spaces.locations.removeFailed": "Failed to remove project",
 	"spaces.locations.add": "Add project",
 	"spaces.locations.removeKeepsDisk": "Project folders and worktrees will not be deleted from disk.",
+	"spaces.locations.removeForgetsKept": "Its kept passwords and keys are forgotten too.",
 	"spaces.locations.removeKillFailed": "Some sessions could not be terminated, so the project was kept.\n{error}",
 	"spaces.locations.noMatches": "No matching projects",
 	"spaces.empty.addFolder": "Add a folder",

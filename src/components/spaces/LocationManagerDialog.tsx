@@ -30,6 +30,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SearchField } from "@/components/ui/search-field";
+import { keptOfProject } from "@/lib/team/keptOfProject";
 import { listProviderConversations } from "@/lib/agents/providerConversationDiscovery";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { useLocalProjectSearch } from "@/components/spaces/useLocalProjectSearch";
@@ -145,10 +146,17 @@ export function LocationManagerDialog({
 	const [confirmingRemoval, setConfirmingRemoval] =
 		useState<ProjectRemovalPlan | null>(null);
 	const [removalBusy, setRemovalBusy] = useState(false);
+	const [forgetsKept, setForgetsKept] = useState(false);
+	useEffect(() => {
+		let current = true;
+		setForgetsKept(false);
+		void keptOfProject(confirmingRemoval?.project).then((count) => { if (current) setForgetsKept(count > 0); });
+		return () => { current = false; };
+	}, [confirmingRemoval]);
 	const removalQuestion = (plan: ProjectRemovalPlan) => {
 		const base = [t("spaces.locations.removeConfirm", {
 			name: plan.project?.name ?? plan.projectId,
-		}), t("spaces.locations.removeKeepsDisk")].join(" ");
+		}), t("spaces.locations.removeKeepsDisk"), ...(forgetsKept ? [t("spaces.locations.removeForgetsKept")] : [])].join(" ");
 		return plan.agents.length > 0
 			? `${base} ${t("spaces.locations.removeAgentsWarning", {
 					n: plan.agents.length,
@@ -296,6 +304,7 @@ export function LocationManagerDialog({
 									<InlineConfirmRow
 										className="-mx-2 flex-1"
 										question={removalQuestion(confirmingRemoval)}
+										wholeQuestion={forgetsKept}
 										confirmLabel={t("spaces.locations.remove")}
 										busy={removalBusy}
 										onConfirm={() => void executeRemoval(confirmingRemoval)}

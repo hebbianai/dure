@@ -142,6 +142,17 @@ describe("LocationManagerDialog", () => {
 		));
 	});
 
+	it("says that what is kept for a project goes with it", async () => {
+		mocks.invoke.mockImplementation(async (command: string) => (command === "kept_values" ? { count: 1 } : undefined));
+		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);
+		const location = within(document.querySelector<HTMLElement>('[data-location-id="project-local"]')!);
+		fireEvent.click(location.getByRole("button", { name: t("spaces.locations.remove") }));
+		expect(await location.findByText(new RegExp(t("spaces.locations.removeForgetsKept")))).toBeTruthy();
+		expect(mocks.invoke).toHaveBeenCalledWith("kept_values", {
+			request: { do: "countProject", folder: "/work/hebbian", others: [] },
+		});
+	});
+
 	it("never offers a local launch for a folder on a missing server", () => {
 		useStore.setState({sshHosts: []});
 		render(<LocationManagerDialog open onOpenChange={vi.fn()} />);

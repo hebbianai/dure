@@ -103,7 +103,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("settings.general.appUpdates.installedVersion"), t("settings.general.appUpdates.betaTitle"), t("agents.update.auto.title")],
       }),
       page("privacy", Lock, t("settings.nav.privacy"), {
-        privacy: [t("settings.privacy.title"), ...labels("privacy")], ...(mac ? { macos: labels("macosPerms") } : {}),
+        privacy: [t("settings.privacy.title"), t("settings.privacy.kept.title"), ...labels("privacy")], ...(mac ? { macos: labels("macosPerms") } : {}),
       }),
     ] },
   ];
