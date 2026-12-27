@@ -26,8 +26,8 @@ use tokio::time::{Instant, timeout_at};
 use crate::agent_conversation_outcome::{ConversationActivity, ConversationAttention, read_tail};
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::Attempt;
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
-use crate::agent_spawn_apply::AskHost;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from, read_unwaited};
+use crate::agent_spawn_apply::Ask;
 use crate::first_prompt::FirstPrompt;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, AgentRuntimeState};
 use crate::interaction_wake::work;
@@ -602,12 +602,14 @@ fn held_by_host(delivery: &Delivery, start: &AgentSpawnJournalReceiptV1) -> bool
         && !agent_spawn_apply::terminal_prompt_taken(start, None)
 }
 
-/// What became of such a prompt for a reader that asks no Host: the list
-/// always, and a page whose Host can't be asked. What this backend heard the
-/// start's Host say for good stands. Once that Host is gone, as its agent was
-/// stopped or runs in another terminal, nobody knows more than the agent's
-/// own conversation shows. While the start's own terminal runs, only its
-/// Host can tell the rest, and a watch of it that was lost proves nothing.
+/// What became of such a prompt for a reader that asks no Host and reads no
+/// conversation: the list always, and a page whose Host can't be asked. What
+/// this backend heard the start's Host say for good stands. Nobody will know
+/// more once that Host is gone, as its agent was stopped or a Host pass read
+/// it gone. While it may run, only it can tell the rest, and a watch of it
+/// that was lost proves nothing. Of an agent that runs elsewhere by now, its
+/// Host and its conversation tell, which a page asks: the reply route settles
+/// a prompt that the conversation shows.
 async fn first_prompt_heard(
     state: &ServiceState,
     start: &AgentSpawnJournalReceiptV1,
@@ -619,19 +621,22 @@ async fn first_prompt_heard(
     if heard == FirstPrompt::Written {
         return heard;
     }
-    // Another reader can hold the agent's lock: what its records say stands.
-    let Ok((observed, _)) = read_unwaited(state, &start.plan.agent_id).await else {
+    // Another reader can hold the agent's lock: its records are read without.
+    let Ok(observed) = read_from(&state.store, &start.plan.agent_id).await else {
         return FirstPrompt::NotSaid;
     };
     match observed_child(observed, false) {
-        ChildRuntime::Terminal(selection, authority)
-            if authority.terminal_epoch != session.terminal_epoch =>
-        {
-            agent_spawn_apply::first_prompt_on(state, start, &selection, &authority, None).await
-        }
-        ChildRuntime::Terminal(..) if matches!(heard, FirstPrompt::LetGo(_)) => heard,
         ChildRuntime::Stopped { .. } => {
-            agent_spawn_apply::first_prompt_of_stopped(state, start, AskHost::No).await
+            agent_spawn_apply::first_prompt_of_stopped(state, start, Ask::Nobody).await
+        }
+        ChildRuntime::Terminal(_, authority)
+            if authority.terminal_epoch == session.terminal_epoch =>
+        {
+            match heard {
+                FirstPrompt::LetGo(_) => heard,
+                _ if state.host_absences.archives(&authority) => FirstPrompt::Unknown,
+                _ => FirstPrompt::NotSaid,
+            }
         }
         _ => FirstPrompt::NotSaid,
     }
@@ -779,7 +784,7 @@ pub(crate) async fn waiting<'a>(
                 && let Some((delivery, receipt)) = &note
             {
                 let known =
-                    agent_spawn_apply::first_prompt_of_stopped(state, receipt, AskHost::Yes).await;
+                    agent_spawn_apply::first_prompt_of_stopped(state, receipt, Ask::Host).await;
                 if let Some(reason) = never_got(known) {
                     waits.push((*delivery, reason));
                 }

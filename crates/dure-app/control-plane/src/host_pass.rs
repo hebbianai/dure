@@ -893,6 +893,11 @@ fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
         state.host_absences.clear(&target.authority);
     }
     for target in &probed.gone {
+        // The Work list says of a first message this Host held that nobody
+        // knows more: open lists read again.
+        if !state.host_absences.archives(&target.authority) {
+            state.phone_hub.personal_progress.invalidate();
+        }
         state.host_absences.record(&target.authority);
     }
 }
