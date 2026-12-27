@@ -1,6 +1,6 @@
 import { currentLang, type Lang, t } from "@/lib/i18n";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { rawDurationIn } from "@/lib/ui/compactDuration";
+import { rawDurationIn, rawDurationPartsIn } from "@/lib/ui/compactDuration";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
 	type AccountUsageCheck,
@@ -69,6 +69,10 @@ export function usageDurationLabel(value: string | null): string | null {
 	return value ? rawDurationIn(currentLang(), value) : null;
 }
 
+export function usageDurationParts(value: string | null): string[] {
+	return value ? rawDurationPartsIn(currentLang(), value) : [];
+}
+
 export function usageResetLabel(value: string | null): string | null {
 	return value ? t("usage.reset.standalone", { reset: value }) : null;
 }
@@ -85,23 +89,25 @@ export function withInlineReset(line: string, reset: string | null): string {
  * the period and the provider's name for it. `resetLabel` is the raw
  * duration (`1d 2h`) for the caller's own sentence. */
 export interface SeparateLimitView {
+	window: NamedLimitMeter["window"];
 	id: string;
 	label: string;
 	pct: number;
 	resetLabel: string | null;
 }
 
+export function usageWindowLabel(window: NamedLimitMeter["window"]): string | null {
+	if (window === "weekly") return t("usage.window.weekly");
+	if (window === "5h") return t("usage.window.fiveHour");
+	return null;
+}
+
 /** A separate limit under its period, when the provider names one. */
 function separateLimitLabel(
-	window: "5h" | "weekly" | null,
+	window: NamedLimitMeter["window"],
 	name: string,
 ): string {
-	const period =
-		window === "weekly"
-			? t("usage.window.weekly")
-			: window === "5h"
-				? t("usage.window.fiveHour")
-				: null;
+	const period = usageWindowLabel(window);
 	return period ? `${period} · ${name}` : name;
 }
 
@@ -112,6 +118,7 @@ export function separateLimitView(
 	const reading = separateLimitReading(meter);
 	return {
 		id: reading.limitId,
+		window: reading.window,
 		label: separateLimitLabel(
 			reading.window,
 			reading.limitName ?? fallbackName,
@@ -127,6 +134,8 @@ export interface AccountLimitLine {
 	id: string;
 	label: string;
 	pct: number | null;
+	/** Times and number-unit pairs that can wrap only as a whole. */
+	whole: readonly string[];
 }
 
 /** Separate limits as one-line phrases for an account row: what each limit
@@ -138,13 +147,17 @@ function separateLimitPhrases(
 ): AccountLimitLine[] {
 	return meters.map((meter) => {
 		const view = separateLimitView(meter, fallbackName);
-		const reset = usageDurationLabel(view.resetLabel);
+		const parts = usageDurationParts(view.resetLabel);
+		const reset = parts.join(" ");
 		return {
 			id: view.id,
 			label: reset
 				? `${view.label} · ${t("usage.reset.inlineShort", { reset })}`
 				: view.label,
 			pct: view.pct,
+			whole: view.window === "5h"
+				? [t("usage.window.fiveHour"), ...parts]
+				: parts,
 		};
 	});
 }
@@ -184,6 +197,7 @@ function resetLine(
 	return {
 		id: reset.id,
 		label: `${label} · ${t("usage.reset.passed", { time })}`,
+		whole: reset.window === "5h" ? [reset.general ? label : t("usage.window.fiveHour"), time] : [time],
 		pct: null,
 	};
 }
@@ -213,6 +227,7 @@ function resetLines(
 			line: {
 				id: together.map((reset) => reset.id).join(" "),
 				label: t(key, { time }),
+				whole: [time],
 				pct: null,
 			},
 			general,
@@ -246,18 +261,13 @@ export function uncheckedUsageNote(
 	unchecked: UncheckedUsage,
 	nowSec: number,
 	language: Lang,
-): { label: string; hint: string } {
+): { label: string; hint: string; time?: string } {
+	const time = unchecked.since == null
+		? undefined
+		: momentLabelIn(language, unchecked.since * 1000, nowSec * 1000);
 	return {
-		label:
-			unchecked.since == null
-				? t("usage.account.notCheckedYet")
-				: t("usage.account.notCheckedSince", {
-						time: momentLabelIn(
-							language,
-							unchecked.since * 1000,
-							nowSec * 1000,
-						),
-					}),
+		time,
+		label: time ? t("usage.account.notCheckedSince", { time }) : t("usage.account.notCheckedYet"),
 		hint: t("usage.account.notCheckedHint"),
 	};
 }
