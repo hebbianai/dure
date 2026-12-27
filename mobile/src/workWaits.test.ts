@@ -590,9 +590,9 @@ describe("what waits on the Work list", () => {
 			const key = homeRows(data).rows[0]!.row.key;
 			const answerChat = vi.fn();
 			const open = vi.fn();
-			const render = (diffs: string[], request_id = "review") => {
+			const render = (diffs: (string | undefined)[], request_id = "review") => {
 				const pending = {
-					request_id, kind: "permission" as const, whole_with_files: true,
+					request_id, kind: "permission" as const, whole_with_files: !diffs.includes(undefined),
 					files: diffs.map((diff, i) => ({ path: String(i), change: "update", diff })),
 				};
 				const input = { ...data, chatPending: { [key]: [pending] } };
@@ -635,6 +635,46 @@ describe("what waits on the Work list", () => {
 			button(allow).click();
 			expect(answerChat).toHaveBeenCalledExactlyOnceWith(expect.anything(), "review", {
 				kind: "permission", allow: true, shown: { scope: "once", files: true, diffs: true },
+			});
+		});
+
+		it("guards the new lines on the first reveal while another file stays folded", () => {
+			const { render, open, answerChat } = approvalCard();
+			render([long, long], "partial-reveal");
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			const reveal = () => button(t("agentChat.files.showAll", { count: 13 })).click();
+			reveal();
+			expect(offered(show)).toBe(true);
+			expect(offered(allow)).toBe(false);
+			const line = document.querySelectorAll<HTMLElement>(".diff__text")[12];
+			const tap = new Event("pointerdown", { bubbles: true, cancelable: true });
+			line.dispatchEvent(tap);
+			line.click();
+			expect(open).not.toHaveBeenCalled();
+			expect(tap.defaultPrevented).toBe(true);
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			line.click();
+			expect(open).toHaveBeenCalledOnce();
+			reveal();
+			expect(button(allow).disabled).toBe(true);
+			button(allow).click();
+			expect(answerChat).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(allow).click();
+			expect(answerChat).toHaveBeenCalledOnce();
+		});
+
+		it("guards a reveal even when another change is missing and only Deny is offered", () => {
+			const { render, open, answerChat } = approvalCard();
+			render([long, undefined], "withheld");
+			vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+			button(t("agentChat.files.showAll", { count: 13 })).click();
+			document.querySelectorAll<HTMLElement>(".diff__text")[12].click();
+			expect(open).not.toHaveBeenCalled();
+			expect(offered(allow)).toBe(false);
+			button(deny).click();
+			expect(answerChat).toHaveBeenCalledExactlyOnceWith(expect.anything(), "withheld", {
+				kind: "permission", allow: false,
 			});
 		});
 

@@ -31,7 +31,7 @@ import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import type { NeedsYouCard } from "./homeProjection";
 import { loadWorkFolds, saveWorkFold } from "./workFolds";
-import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems } from "./workList";
+import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems, workRequest } from "./workList";
 import {
   type CurrentConversation,
   renderScopes,
@@ -241,9 +241,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions, now
     folders: { cards: projected.folders, answers: model.folderAnswers ?? {} },
   };
   placeWaits(
-    workItems(list).flatMap((item) =>
-      item.card && waitShown(item.card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [item.card] : [],
-    ),
+    workItems(list).flatMap((item) => {
+      // A request waiting on a lead still has a card in Talk.
+      const card = workRequest(item);
+      return card && waitShown(card, rowsModel.approvalAnswers, rowsModel.chatAnswers) ? [card] : [];
+    }),
     computerAsks,
   );
   const asks = renderComputerAsks(computerAsks, actions);

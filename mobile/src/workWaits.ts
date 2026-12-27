@@ -385,7 +385,9 @@ function renderChatPermissionRow(
 	wireCardOpen(item, openCard);
 	item.append(head);
 
-	const { groups, changes } = diffs.forRequest(key, pending);
+	const { groups, changes, revision } = diffs.forRequest(key, pending);
+	// Talk keeps identical markup. Even a change below the fold needs fresh handlers.
+	if (groups.length) item.dataset.diffRevision = String(revision);
 	item.append(element("p", "needs-you__ask", permissionTitle(rules, groups.length > 0)), ...groups);
 	if (rules.summary) {
 		item.append(withMessageLang(element("pre", "needs-you__summary", rules.summary), rules.summary));

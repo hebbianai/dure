@@ -166,11 +166,10 @@ export function addPermissionAnswers(
 		return button;
 	};
 	actions.append(choice(false, "agentChat.permission.deny"));
-	const label = rules.allowLabel;
-	if (!label || !canAllowPermission(rules, refused)) return;
-	if (rules.withDiffs) {
-		// A second tap hits either the disabled Allow or, when the answers
-		// moved down, the card itself. Keep focus and do not open the chat.
+	const label = canAllowPermission(rules, refused) ? rules.allowLabel : undefined;
+	if (rules.pending.files?.some((file) => file.diff)) {
+		// A second tap can hit a revealed line even while another file
+		// stays folded. Keep focus and do not open the chat.
 		const guard = (event: Event) => {
 			if (!presses.holding(allowKey)) return;
 			if (event.target instanceof Element && event.target.closest("button:enabled")) return;
@@ -181,16 +180,18 @@ export function addPermissionAnswers(
 		card.addEventListener("click", guard, true);
 	}
 	if (changes.allOpen(rules.pending)) {
-		actions.append(choice(true, label));
+		if (label) actions.append(choice(true, label));
 		return;
 	}
-	const show = element("button", `${plain} agent-chat__show-changes`, t("agentChat.files.showChanges"));
-	show.type = "button";
-	show.addEventListener("click", changes.showAll);
-	actions.append(show);
-	changes.whenOpen(() => {
+	const show = label && element("button", `${plain} agent-chat__show-changes`, t("agentChat.files.showChanges"));
+	if (show) {
+		show.type = "button";
+		show.addEventListener("click", changes.showAll);
+		actions.append(show);
+	}
+	changes.whenRevealed(() => {
 		presses.hold(allowKey);
-		show.replaceWith(choice(true, label));
+		if (show && label && changes.allOpen(rules.pending)) show.replaceWith(choice(true, label));
 	});
 }
 

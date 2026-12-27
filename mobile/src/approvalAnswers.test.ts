@@ -381,15 +381,23 @@ describe("a chat-owned agent's own card", () => {
 		await passesTheSheet('[data-needs-you="chat"]');
 	});
 
-	it("passes the same sheet from its card above a conversation's box", async () => {
-		asks(permission("request-1"));
+	async function inTalk(
+		waitsForLead: boolean,
+		check: (card: string, redraw: () => Promise<void>) => Promise<void>,
+	) {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, approvalBiometric: true });
 		const listed = await native.hubOpen();
 		const as = (displayState: string) =>
 			native.hubOpen.mockResolvedValue({
 				...listed,
 				personal: true,
-				sessions: [{ ...chat, presentation: { displayState, kind: "agent", agentId: "agent-chat", provider: "claude", projectName: "Dure" } }],
+				sessions: [{
+					...chat,
+					presentation: {
+						displayState, waitsForLead, activityAt: Date.now(),
+						kind: "agent", agentId: "agent-chat", provider: "claude", projectName: "Dure",
+					},
+				}],
 			});
 		as("working");
 		const items = [{
@@ -413,15 +421,83 @@ describe("a chat-owned agent's own card", () => {
 			root.querySelector<HTMLButtonElement>('.work-row__open[data-session-id="chat"]')!.click();
 			await settle();
 			expect(root.querySelector(".talk__asks")).not.toBeNull();
-			as("blocked");
-			await vi.advanceTimersByTimeAsync(60_000);
-			await settle();
-			await passesTheSheet(".talk__asks .work-approval");
+			// A new activity time makes the census publish another listing even
+			// when the request itself has stayed the same.
+			const redraw = async () => {
+				const home = root.querySelector(".home__body");
+				expect(home).not.toBeNull();
+				as("blocked");
+				await vi.advanceTimersByTimeAsync(60_000);
+				await settle();
+				expect(root.querySelector(".home__body")).not.toBe(home);
+			};
+			await redraw();
+			await check(".talk__asks .work-approval", redraw);
 		} finally {
 			dispose?.();
 			dispose = undefined;
 			for (const mock of [query, watch, beside]) mock.mockRestore();
 		}
+	}
+
+	it("passes the same sheet from its card above a conversation's box", async () => {
+		asks(permission("request-1"));
+		await inTalk(false, passesTheSheet);
+	});
+
+	const edit = (last = "+one"): AgentChatPending => ({
+		request_id: "edit", kind: "permission", whole_with_files: true,
+		files: [{ path: "a", change: "update", diff: `${"+one\n".repeat(12)}${last}\n` }],
+	});
+
+	const diffRows = (card: string) => root.querySelectorAll(`${card} .diff__row`);
+
+	it("replaces Talk's handlers when only a folded line changed under the same request ID", async () => {
+		asks(edit("+old"));
+		await inTalk(true, async (card, redraw) => {
+			asks(edit("+new"));
+			await redraw();
+			await press(t("agentChat.files.showChanges"), card);
+			expect(diffRows(card)).toHaveLength(13);
+			expect(diffRows(card)[12].textContent).toContain("new");
+		});
+	});
+
+	const allowEdit = async (card: string) => {
+		expect(diffRows(card)).toHaveLength(13);
+		await press(t("agentChat.permission.allow"), card);
+		expect(answers()).toEqual([["edit", {
+			kind: "permission", allow: true, shown: { scope: "once", files: true, diffs: true },
+		}]]);
+		expect(root.querySelector(card)).toBeNull();
+	};
+
+	it.each(["before", "after"])("opens a lead's file request in Talk %s Home redraws and allows it", async (when) => {
+		asks(edit());
+		await inTalk(true, async (card, redraw) => {
+			expect(diffRows(card)).toHaveLength(12);
+			expect(root.querySelector('.home__body [data-needs-you="chat"]')).toBeNull();
+			if (when === "after") await redraw();
+			await press(t("agentChat.files.showChanges"), card);
+			expect(diffRows(card)).toHaveLength(13);
+			if (when === "before") await redraw();
+			await allowEdit(card);
+		});
+	});
+
+	it("keeps a lead's change open in Talk after cancelling the approval sheet", async () => {
+		asks(edit());
+		await inTalk(true, async (card) => {
+			expect(diffRows(card)).toHaveLength(12);
+			expect(root.querySelector('.home__body [data-needs-you="chat"]')).toBeNull();
+			await press(t("agentChat.files.showAll", { count: 13 }), card);
+			expect(diffRows(card)).toHaveLength(13);
+			biometric.authenticate.mockRejectedValueOnce("userCancel");
+			await press(t("agentChat.permission.allow"), card);
+			expect(biometric.authenticate).toHaveBeenCalledOnce();
+			expect(answers()).toEqual([]);
+			await allowEdit(card);
+		});
 	});
 
 	it("offers Allow on neither card once the computer refused it on one (#3560)", async () => {

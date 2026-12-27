@@ -111,7 +111,7 @@ function changeRow(row: DiffRow): HTMLElement {
 function cardChanges(paths: Set<string>, current: (request?: Permission) => boolean) {
   type Reveal = () => HTMLElement;
   const folded = new Set<Reveal>();
-  let onComplete: (() => void) | undefined;
+  let onReveal: (() => void) | undefined;
 
   const open = (changes: Iterable<Reveal>) => {
     if (!current()) return;
@@ -122,7 +122,7 @@ function cardChanges(paths: Set<string>, current: (request?: Permission) => bool
       first ??= line;
     }
     if (!first) return;
-    if (!folded.size) onComplete?.();
+    onReveal?.();
     first.focus({ preventScroll: true });
   };
 
@@ -134,8 +134,8 @@ function cardChanges(paths: Set<string>, current: (request?: Permission) => bool
     },
     showAll: () => open(folded),
     allOpen: (request: Permission) => current(request) && folded.size === 0,
-    whenOpen(listener: () => void) {
-      onComplete = listener;
+    whenRevealed(listener: () => void) {
+      onReveal = listener;
     },
   };
 }
@@ -201,16 +201,19 @@ function group(heading: HTMLElement | undefined, rows: HTMLElement[]): HTMLEleme
 
 /** A changed file list invalidates the entire review, even under the same ID. */
 export function openedDiffs() {
-  const byRequest = new Map<string, { version: string; paths: Set<string> }>();
+  let revision = 0;
+  const byRequest = new Map<string, { version: string; paths: Set<string>; revision: number }>();
   return {
     forRequest(key: string, pending: Permission) {
       const version = JSON.stringify(pending);
       const previous = byRequest.get(key);
-      const state = previous?.version === version ? previous : { version, paths: new Set<string>() };
+      const state = previous?.version === version
+        ? previous
+        : { version, paths: new Set<string>(), revision: ++revision };
       byRequest.set(key, state);
       const current = (request = pending) =>
         request === pending && byRequest.get(key) === state && JSON.stringify(pending) === version;
-      return requestFiles(pending, cardChanges(state.paths, current));
+      return { ...requestFiles(pending, cardChanges(state.paths, current)), revision: state.revision };
     },
     keep(keys: readonly string[]) {
       const current = new Set(keys);
