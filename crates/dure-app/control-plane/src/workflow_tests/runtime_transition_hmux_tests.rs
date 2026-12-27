@@ -11,6 +11,7 @@ mod native_conversation_resume_tests;
 mod native_deferred_tests;
 mod native_ended_agent_tests;
 mod native_publication_tests;
+mod native_question_answers_tests;
 mod native_run_rehost_tests;
 mod native_shared_conversation_tests;
 mod native_stop_conversation_tests;

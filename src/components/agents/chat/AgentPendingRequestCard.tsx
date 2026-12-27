@@ -40,10 +40,56 @@ import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { cn } from "@/lib/utils";
 import { useUnsentText } from "@/lib/ui/unsentText";
 
+/** What the person chose and wrote for a card's questions, by their place. */
+interface PendingQuestionDraft {
+	readonly selections: Readonly<Record<number, ReadonlySet<number>>>;
+	readonly otherAnswers: Readonly<Record<number, string>>;
+	pick(question: number, option: number, multiSelect: boolean): void;
+	write(question: number, words: string, multiSelect: boolean): void;
+}
+
+/** The card's own draft: own words stand in place of the choices. */
+function useOwnQuestionDraft(): PendingQuestionDraft {
+	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
+	const [otherAnswers, setOtherAnswers] = useState<Record<number, string>>({});
+	return {
+		selections,
+		otherAnswers,
+		pick: (questionIndex, optionIndex, multiSelect) => {
+			setSelections((current) => {
+				const next = new Set(current[questionIndex]);
+				if (multiSelect && next.has(optionIndex)) next.delete(optionIndex);
+				else {
+					if (!multiSelect) next.clear();
+					next.add(optionIndex);
+				}
+				return { ...current, [questionIndex]: next };
+			});
+			setOtherAnswers((current) => {
+				if (!current[questionIndex]) return current;
+				const next = { ...current };
+				delete next[questionIndex];
+				return next;
+			});
+		},
+		write: (questionIndex, words) => {
+			setOtherAnswers((current) => ({ ...current, [questionIndex]: words }));
+			if (words) {
+				setSelections((current) => ({
+					...current,
+					[questionIndex]: new Set(),
+				}));
+			}
+		},
+	};
+}
+
 function PendingQuestionForm({
 	questions,
 	requestId,
 	busy,
+	settled,
+	draft,
 	held,
 	declinable,
 	onAnswer,
@@ -52,6 +98,10 @@ function PendingQuestionForm({
 	questions: ReturnType<typeof parsePendingQuestions>;
 	requestId: string;
 	busy: boolean;
+	/** The answers are given: they show, and nothing changes or sends them. */
+	settled: boolean;
+	/** Where the surface keeps the answers, when not in this card. */
+	draft?: PendingQuestionDraft;
 	/** Nothing is answered yet; the person can already choose and type. */
 	held: boolean;
 	/** The question can be declined from here. */
@@ -61,9 +111,12 @@ function PendingQuestionForm({
 	onOptionClick(click: MouseEvent): void;
 }) {
 	const formId = useId();
-	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
-	const [otherAnswers, setOtherAnswers] = useState<Record<number, string>>({});
-	useUnsentText(Object.values(otherAnswers).some((answer) => answer.trim() !== ""));
+	const own = useOwnQuestionDraft();
+	const { selections, otherAnswers, pick, write } = draft ?? own;
+	useUnsentText(
+		!settled &&
+			Object.values(otherAnswers).some((answer) => answer.trim() !== ""),
+	);
 	const decline = declinable && (
 		<Button
 			type="button"
@@ -97,34 +150,12 @@ function PendingQuestionForm({
 		selections,
 		otherAnswers,
 	);
-	const toggleOption = (
-		questionIndex: number,
-		optionIndex: number,
-		multiSelect: boolean,
-	) => {
-		setSelections((current) => {
-			const next = new Set(current[questionIndex]);
-			if (multiSelect && next.has(optionIndex)) next.delete(optionIndex);
-			else {
-				if (!multiSelect) next.clear();
-				next.add(optionIndex);
-			}
-			return { ...current, [questionIndex]: next };
-		});
-		setOtherAnswers((current) => {
-			if (!current[questionIndex]) return current;
-			const next = { ...current };
-			delete next[questionIndex];
-			return next;
-		});
-	};
-
 	return (
 		<form
 			className="mt-3 space-y-4"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (!answers || busy) return;
+				if (!answers || busy || settled) return;
 				onAnswer({ answers });
 			}}
 		>
@@ -153,21 +184,23 @@ function PendingQuestionForm({
 												isSelected
 													? "border-foreground/30 bg-glass-tint-selected"
 													: "border-glass-hairline hover:bg-glass-tint-hover",
-												busy && "cursor-not-allowed opacity-50",
+												(busy || (settled && !isSelected)) &&
+													"cursor-not-allowed opacity-50",
+												settled && "pointer-events-none",
 											)}
 										>
 											<input
 												type={question.multiSelect ? "checkbox" : "radio"}
 												name={`${requestId}:question:${questionIndex}`}
 												checked={isSelected}
-												disabled={busy}
+												disabled={busy || settled}
 												aria-labelledby={labelId}
 												aria-describedby={
 													option.description ? descriptionId : undefined
 												}
 												className="mt-0.5 size-3.5 shrink-0 accent-foreground"
 												onChange={() =>
-													toggleOption(
+													pick(
 														questionIndex,
 														optionIndex,
 														question.multiSelect,
@@ -197,7 +230,8 @@ function PendingQuestionForm({
 								})}
 							</div>
 						)}
-						{question.allowOther && (
+						{question.allowOther &&
+							!(settled && !otherAnswers[questionIndex]) && (
 							<label className="block space-y-1.5">
 								<span className="text-[11px] text-muted-foreground">
 									{question.options.length > 0
@@ -208,36 +242,33 @@ function PendingQuestionForm({
 									value={otherAnswers[questionIndex] ?? ""}
 									placeholder={t("agents.chat.answerPlaceholder")}
 									disabled={busy}
-									onChange={(event) => {
-										const value = event.target.value;
-										setOtherAnswers((current) => ({
-											...current,
-											[questionIndex]: value,
-										}));
-										if (value) {
-											setSelections((current) => ({
-												...current,
-												[questionIndex]: new Set(),
-											}));
-										}
-									}}
+									readOnly={settled}
+									onChange={(event) =>
+										write(
+											questionIndex,
+											event.target.value,
+											question.multiSelect,
+										)
+									}
 								/>
 							</label>
 						)}
 					</fieldset>
 				);
 			})}
-			<div className="flex flex-wrap justify-end gap-2">
-				{decline}
-				<Button
-					type="submit"
-					size="sm"
-					disabled={busy || !answers}
-					{...heldButton(held)}
-				>
-					{t("agents.chat.submitAnswer")}
-				</Button>
-			</div>
+			{!settled && (
+				<div className="flex flex-wrap justify-end gap-2">
+					{decline}
+					<Button
+						type="submit"
+						size="sm"
+						disabled={busy || !answers}
+						{...heldButton(held)}
+					>
+						{t("agents.chat.submitAnswer")}
+					</Button>
+				</div>
+			)}
 		</form>
 	);
 }
@@ -378,6 +409,12 @@ interface AgentPendingRequestCardProps {
 	/** A question can be declined from the card, as it can by default;
 	 * without, it is answered with what it asks alone. */
 	questionDeclinable?: boolean;
+	/** Where the surface keeps a question's answers until they are sent, such
+	 * as for the agent's next card; in the card itself by default. */
+	questionDraft?: PendingQuestionDraft;
+	/** A question's answers are given: the card shows them, and `notice` says
+	 * what became of them. */
+	questionSettled?: boolean;
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
 	/** One quiet line beside a permission request's answers, such as what the
@@ -414,6 +451,8 @@ function RequestCard({
 	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
 	answersElsewhere = false,
 	questionDeclinable = true,
+	questionDraft,
+	questionSettled = false,
 	notice,
 	aside,
 	alwaysRule,
@@ -570,6 +609,8 @@ function RequestCard({
 					questions={questions}
 					requestId={pending.request.requestId}
 					busy={busy}
+					settled={questionSettled}
+					draft={questionDraft}
 					held={held}
 					declinable={questionDeclinable}
 					onAnswer={onAnswer}

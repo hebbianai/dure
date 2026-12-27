@@ -211,6 +211,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["failed", "cut", "retrying", "remove", "menu", "ended", "narrow", "waits", "waits-narrow", "declined", "declined-menu"],
     about: "An agent whose start failed: its row in the Work list, and why over its conversation's box with Try again and Remove; one that waits about its folder, and one whose folder wasn't trusted",
   },
+  "work-questions": {
+    page: "scripts/qa/work-questions.fixture.html",
+    viewport: { width: 900, height: 960 },
+    scenes: ["one", "three", "sent", "not-taken", "answered"],
+    about: "The questions a terminal agent asks at once, on their card in Work: one, three with several choices and own words, sent, still open after 5 seconds, and answered elsewhere",
+  },
   "work-secret": {
     page: "scripts/qa/work-secret.fixture.html",
     viewport: { width: 900, height: 640 },

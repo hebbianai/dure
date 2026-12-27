@@ -4745,6 +4745,9 @@ async fn dispatch_authorized(
                 })?;
             boxed_operation(|| agent_dispatch_stop_apply::status(state, body)).await
         }
+        operation if agent_runtime_native_io::takes(operation) => {
+            boxed_operation(|| agent_runtime_api::dispatch(state, request)).await
+        }
         "agent_runtime.project_move.availability.v1"
         | "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
@@ -4757,10 +4760,6 @@ async fn dispatch_authorized(
         | agent_runtime_session_lookup::LIST_OPERATION
         | agent_runtime_conversation_lookup::OPERATION
         | agent_runtime_stake::OPERATION
-        | "agent_runtime.native.read"
-        | "agent_runtime.native.input"
-        | "agent_runtime.native.answer"
-        | "agent_runtime.native.answer_question"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.stop"
