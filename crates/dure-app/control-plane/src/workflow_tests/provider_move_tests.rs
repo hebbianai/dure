@@ -385,6 +385,88 @@ async fn a_move_to_another_providers_login_keeps_the_organization_rule() {
     }
 }
 
+/// A recovery group is a boundary for cross-provider moves too: when either
+/// the source login or the target login is named in a recovery group of its
+/// own provider, the move is refused with `"{C} isn't in a group with {A}."`
+/// even when both accounts are personal plans (#4643).
+#[tokio::test]
+async fn a_move_to_another_providers_login_respects_recovery_groups() {
+    use dure_app::{ProviderRecoveryGroupV1, ProviderRecoveryPolicyPutV1};
+
+    for (case, group_source) in [("source grouped", true), ("target grouped", false)] {
+        let fixture = fixture(personal("user-claude"), personal("user-codex")).await;
+        let state = &fixture.state;
+        if group_source {
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("claude").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-claude-default".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Client X".into(),
+                            accounts: vec!["default".into(), "claude-backup".into()],
+                        }],
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        } else {
+            let codex_ref = fixture
+                .codex_login
+                .reference_id()
+                .expect("codex reference")
+                .to_owned();
+            state
+                .store
+                .put_provider_recovery_policy(
+                    &ProviderRecoveryPolicyPutV1 {
+                        schema_version: 1,
+                        provider_id: ProviderIdV1::new("codex").unwrap(),
+                        expected_revision: 0,
+                        idempotency_key: "group-codex-target".into(),
+                        enabled: true,
+                        accounts: Vec::new(),
+                        continue_after_reset: false,
+                        groups: vec![ProviderRecoveryGroupV1 {
+                            name: "Codex isolated".into(),
+                            accounts: vec![codex_ref, "codex-backup".into()],
+                        }],
+                    },
+                    10,
+                )
+                .await
+                .unwrap();
+        }
+        let error = agent_runtime_transition_apply::apply(
+            state,
+            "move-refused-group",
+            go_on_with_codex(&fixture.codex_login),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.code, "agent_runtime_transition_request_invalid",
+            "{case}"
+        );
+        let target_name = fixture.codex_login.reference_id().unwrap();
+        assert_eq!(
+            error.message,
+            format!("{target_name} isn't in a group with default."),
+            "{case}"
+        );
+        assert_eq!(fixture.claude.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert!(fixture.codex.opens.lock().unwrap().is_empty(), "{case}");
+        assert_eq!(selected_provider(state).await, "claude", "{case}");
+    }
+}
+
 /// The agent stays the same agent: the same conversation, now on Codex in a
 /// conversation of its own, on the login named, in the mode it had, and
 /// told first what the person asked and what was done.

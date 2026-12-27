@@ -190,6 +190,9 @@ pub struct Recovery {
     /// When the same account continues the Agent after its usage limit
     /// resets, in Unix milliseconds, while recovery waits for that.
     pub continues_at_ms: HashMap<String, u64>,
+    /// Why recovery keeps a waiting Agent on its own account, beside
+    /// `continues_at_ms`, and the account name when not the provider default.
+    pub held: HashMap<String, (String, Option<String>)>,
     /// The terminal Sessions whose Agent rests (#3928). A chat agent's own
     /// listing says it.
     pub resting_sessions: HashMap<SessionKey, Rest>,
@@ -637,6 +640,15 @@ impl WatchedRows {
             presentation.held_prompts = None;
             presentation.activity_at = chat.activity_at_ms;
             presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+            if presentation.continues_at_ms.is_some()
+                && let Some((reason, account)) = recovery.held.get(&row.agent_id)
+            {
+                presentation.held_reason = Some(reason.clone());
+                presentation.held_account = account.clone();
+            } else {
+                presentation.held_reason = None;
+                presentation.held_account = None;
+            }
             presentation.waits_for_lead = recovery.waits_for_lead(&row.agent_id, &chat.reading);
             presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
         }
@@ -762,6 +774,15 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            if presentation.continues_at_ms.is_some()
+                && let Some((reason, account)) = recovery.held.get(&watched.agent_id)
+            {
+                presentation.held_reason = Some(reason.clone());
+                presentation.held_account = account.clone();
+            } else {
+                presentation.held_reason = None;
+                presentation.held_account = None;
+            }
             presentation.waits_for_lead =
                 recovery.waits_for_lead(&watched.agent_id, &watched.reading);
             // Only of the agent the row names, which the phone marks by.

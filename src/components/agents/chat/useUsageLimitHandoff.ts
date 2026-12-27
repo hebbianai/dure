@@ -25,6 +25,7 @@ import type { Provider } from "@/types";
 const HELD_HANDOFF_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	pinned: "agents.recovery.heldPinned",
 	unlisted: "agents.recovery.heldUnlisted",
+	outside_group: "agents.recovery.heldOutsideGroup",
 	other_organization: "agents.recovery.heldOtherOrganization",
 };
 
@@ -75,6 +76,7 @@ export function useUsageLimitHandoff({
 	failure,
 	performAccountSwitch,
 	held,
+	heldDetailText,
 	moveTo,
 }: {
 	readonly agentId: string;
@@ -85,7 +87,11 @@ export function useUsageLimitHandoff({
 	readonly held?: {
 		readonly reason: RecoveryHold;
 		readonly account: string;
+		readonly detail?: string;
 	};
+	/** Group boundary detail when recovery stopped without a `held` reason
+	 * (for example, every mate in its group is signed out or full). */
+	readonly heldDetailText?: string;
 	/** The toolbar switcher's own disabled predicate; while true the pane
 	 * neither offers nor performs an account move. */
 	readonly accountMovesLocked: boolean;
@@ -254,18 +260,29 @@ export function useUsageLimitHandoff({
 			};
 		}
 		if (recovery.stopped || recovery.turnState === "failed") {
+			const groupDetail = held?.detail ?? heldDetailText;
+			const stopped =
+				recovery.stopped?.kind === "exhausted" ||
+				recovery.stopped?.kind === "failed";
+			const error =
+				stopped && held
+					? groupDetail && held.reason === "outside_group"
+						? groupDetail
+						: groupDetail
+							? `${t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })} ${groupDetail}`
+							: t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })
+					: stopped && groupDetail
+						? `${groupDetail} ${t("agents.recovery.chooseAccountToContinue")}`
+						: t(
+								recovery.stopped?.kind === "exhausted"
+									? "agents.recovery.exhausted"
+									: "agents.recovery.failed",
+							);
 			return {
 				view: {
 					kind: "failed",
 					decision,
-					error:
-						recovery.stopped?.kind === "exhausted" && held
-							? t(HELD_HANDOFF_TEXT[held.reason], { account: held.account })
-							: t(
-									recovery.stopped?.kind === "exhausted"
-										? "agents.recovery.exhausted"
-										: "agents.recovery.failed",
-								),
+					error,
 				},
 				requestHandoff,
 				providerMove: offer,

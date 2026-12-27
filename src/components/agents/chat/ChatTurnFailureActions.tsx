@@ -196,6 +196,7 @@ export function useChatModelPicker(): ChatModelPicker {
 const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
 	pinned: "agents.chat.recovery.heldPinned",
 	unlisted: "agents.chat.recovery.heldUnlisted",
+	outside_group: "agents.chat.recovery.heldOutsideGroup",
 	other_organization: "agents.chat.recovery.heldOtherOrganization",
 };
 
@@ -332,7 +333,9 @@ export function ChatTurnFailureActions({
 	const notes = [
 		held &&
 			recovery?.continuesAtMs !== undefined &&
-			t(HELD_CHAT_TEXT[held.reason], { account: held.account }),
+			(held.detail
+				? `${t(HELD_CHAT_TEXT[held.reason], { account: held.account })} ${held.detail}`
+				: t(HELD_CHAT_TEXT[held.reason], { account: held.account })),
 		recovery?.continuesAtMs !== undefined &&
 			t("agents.chat.recovery.continuesAt", {
 				time: clockTimeLabel(recovery.continuesAtMs, currentLang()),

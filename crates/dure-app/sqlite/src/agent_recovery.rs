@@ -377,12 +377,23 @@ impl RecoveryPools {
         connection: &mut SqliteConnection,
         selection: &AgentRuntimeSelectionV1,
     ) -> Result<RegisteredLogin, DomainStoreErrorV1> {
-        let accounts = match self.registered.entry(selection.provider_id.clone()) {
+        Ok(self
+            .registered_on(connection, &selection.provider_id)
+            .await?
+            .login(&selection.execution_profile))
+    }
+
+    async fn registered_on(
+        &mut self,
+        connection: &mut SqliteConnection,
+        provider_id: &ProviderIdV1,
+    ) -> Result<&RegisteredAccounts, DomainStoreErrorV1> {
+        Ok(match self.registered.entry(provider_id.clone()) {
             Entry::Occupied(read) => read.into_mut(),
-            Entry::Vacant(unread) => unread
-                .insert(RegisteredAccounts::read_on(connection, &selection.provider_id).await?),
-        };
-        Ok(accounts.login(&selection.execution_profile))
+            Entry::Vacant(unread) => {
+                unread.insert(RegisteredAccounts::read_on(connection, provider_id).await?)
+            }
+        })
     }
 
     async fn open_accounts_on(
@@ -1182,6 +1193,10 @@ async fn signed_out_switches_on(
         if !scope.has_conversation {
             continue;
         }
+        let registered = pools
+            .registered_on(connection, &scope.policy.provider_id)
+            .await?
+            .profiles(&scope.policy.provider_id);
         let (targets, _) = first_targets_on(
             connection,
             &mut pools,
@@ -1190,6 +1205,7 @@ async fn signed_out_switches_on(
             scope.pin.as_ref(),
         )
         .await?;
+        let targets = targets.retain_group_allowed(&scope.policy, &registered, &scope.login);
         if !targets.is_empty() {
             let agent_id = scope.selection.agent_id;
             switches.insert(
@@ -1337,18 +1353,53 @@ impl AgentRecoveryStore for SqliteDomainStore {
             let Some(attempt) = read_on(&mut connection, attempt_id).await? else {
                 return Ok(None);
             };
-            // A stopped attempt keeps the reason it stopped for.
-            if attempt.stopped().is_some() || attempt.held() != Some(AgentRecoveryHoldV1::Unlisted)
-            {
-                return Ok(attempt.held());
+            let held = attempt.held();
+            // A stopped attempt keeps the reason it stopped for, except that
+            // group boundary holds are derived from the policy's groups with
+            // no extra stored field.
+            if held == Some(AgentRecoveryHoldV1::Unlisted) && attempt.stopped().is_none() {
+                return kept_on(
+                    &mut connection,
+                    attempt.agent_id(),
+                    attempt.provider_id(),
+                    attempt.source_execution_profile(),
+                )
+                .await;
             }
-            kept_on(
-                &mut connection,
-                attempt.agent_id(),
-                attempt.provider_id(),
-                attempt.source_execution_profile(),
-            )
-            .await
+            if matches!(held, Some(AgentRecoveryHoldV1::OtherOrganization) | None)
+                && attempt.target().is_none()
+            {
+                let policy =
+                    crate::provider_recovery::read_on(&mut connection, attempt.provider_id())
+                        .await?;
+                if let Some(policy) =
+                    policy.filter(|policy| policy.enabled && !policy.groups.is_empty())
+                {
+                    let accounts =
+                        RegisteredAccounts::read_on(&mut connection, attempt.provider_id()).await?;
+                    let registered = accounts.profiles(attempt.provider_id());
+                    let login = accounts.login(attempt.source_execution_profile());
+                    let refused_by_group = attempt.other_organization_targets().iter().any(|t| {
+                        !policy.group_allows(&registered, login.profile(), &t.execution_profile())
+                    });
+                    if refused_by_group {
+                        return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+                    }
+                    // Every other account in the Agent's own group is off the
+                    // recovery list, even when no outside account was listed.
+                    if held.is_none() && policy.in_group(login.profile(), &registered) {
+                        let mates = policy.group_mates(login.profile(), &registered);
+                        if !mates.is_empty()
+                            && mates
+                                .iter()
+                                .all(|mate| !policy.is_account_listed(mate, &registered))
+                        {
+                            return Ok(Some(AgentRecoveryHoldV1::OutsideGroup));
+                        }
+                    }
+                }
+            }
+            Ok(held)
         })
     }
 

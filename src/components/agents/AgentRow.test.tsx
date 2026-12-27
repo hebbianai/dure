@@ -331,6 +331,13 @@ describe("AgentRow", () => {
 		expect(
 			agentRecoveryText({
 				continuesAtMs: atMs,
+				heldReason: "outside_group",
+				heldAccount: "Work",
+			}),
+		).toBe(t("agents.row.heldOutsideGroup", { account: "Work", time }));
+		expect(
+			agentRecoveryText({
+				continuesAtMs: atMs,
 				heldReason: "unlisted",
 				heldAccount: "Work",
 			}),

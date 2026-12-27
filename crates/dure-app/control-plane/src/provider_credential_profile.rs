@@ -2022,7 +2022,8 @@ where
             let login = self
                 .observe_login(provider_id, &registered, &target, observed_at_ms)
                 .await;
-            if !policy.may_move(
+            if !policy.may_move_with(
+                &registered,
                 ProviderRecoveryLoginV1 {
                     login: source,
                     organization: source_login.organization.as_ref(),

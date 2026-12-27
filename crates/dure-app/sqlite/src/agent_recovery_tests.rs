@@ -4204,6 +4204,225 @@ async fn logins_refused_for_their_organization_hold_the_agent_on_its_account() {
         held.held(),
         Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
     );
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OtherOrganization)
+    );
+}
+
+/// Recovery groups are a closed boundary: when a group refuses a target, or
+/// when every mate in the source's group is off the recovery list,
+/// `agent_recovery_held` reports `OutsideGroup` with no extra stored field,
+/// and `agent_signed_out_switches` never promises a move across the group
+/// boundary (#4643).
+#[tokio::test]
+async fn recovery_group_holds_report_outside_group_and_skip_signed_out_switches() {
+    let root = TempDir::new().unwrap();
+    let store = initialized(&root.path().join("outside-group.sqlite")).await;
+    let profiles = policy().accounts;
+    // Put profiles[0] (source) in a group with profiles[2], leaving
+    // profiles[1] outside the group.
+    let current = store
+        .provider_recovery_policy(&provider())
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                schema_version: 1,
+                provider_id: provider(),
+                expected_revision: current.revision,
+                idempotency_key: "group-source-and-mate".into(),
+                enabled: true,
+                accounts: vec![profiles[0].clone(), profiles[1].clone()],
+                continue_after_reset: false,
+                groups: vec![dure_app::ProviderRecoveryGroupV1 {
+                    name: "Org X".into(),
+                    accounts: vec![
+                        profiles[0].profile.reference_id.clone(),
+                        profiles[2].profile.reference_id.clone(),
+                    ],
+                }],
+            },
+            250,
+        )
+        .await
+        .unwrap();
+    // Prepare on profiles[0]; the only other listed account is profiles[1],
+    // which is outside the group.
+    let record = prepare(&store).await;
+    let held = store
+        .reselect_agent_recovery_target(
+            &record.attempt_id,
+            &AgentRecoverySetAsideV1 {
+                unusable: Vec::new(),
+                other_organization: vec![profiles[1].profile.clone()],
+            },
+            &[],
+            None,
+            300,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.target(), None);
+    assert_eq!(
+        store.agent_recovery_held(&record.attempt_id).await.unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OutsideGroup)
+    );
+    // Even with no outside account on the list, an agent in a group whose
+    // mates are all off the recovery list reports `OutsideGroup` and is not
+    // promised a signed-out switch.
+    let native_store_path = root.path().join("outside-group-native.sqlite");
+    let native_store = provision(&native_store_path).await;
+    let mut native_selection = selection(AgentInteractionProfileV1::NativeCli);
+    native_selection.execution_profile = profiles[0].execution_profile();
+    native_store
+        .initialize_agent_runtime_selection(&native_selection)
+        .await
+        .unwrap();
+    native_store
+        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
+            schema_version: 1,
+            agent_id: interaction_binding().agent_id,
+            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+            terminal_epoch: "epoch-1".into(),
+            binding: dure_app::AgentCheckpointSessionBindingV1 {
+                session_id: "session-1".into(),
+                provider_id: provider(),
+                provider_conversation_id: Some("conversation-1".into()),
+            },
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    let grouped_policy = ProviderRecoveryPolicyPutV1 {
+        schema_version: 1,
+        provider_id: provider(),
+        expected_revision: 0,
+        idempotency_key: "native-group-boundary".into(),
+        enabled: true,
+        accounts: vec![profiles[0].clone(), profiles[1].clone()],
+        continue_after_reset: false,
+        groups: vec![dure_app::ProviderRecoveryGroupV1 {
+            name: "Org X".into(),
+            accounts: vec![
+                profiles[0].profile.reference_id.clone(),
+                profiles[2].profile.reference_id.clone(),
+            ],
+        }],
+    };
+    native_store
+        .put_provider_recovery_policy(&grouped_policy, 100)
+        .await
+        .unwrap();
+    // Source is profiles[0] (in group with unlisted profiles[2]); listed
+    // profiles[1] is outside the group -> no signed-out switch promised.
+    assert!(
+        native_store
+            .agent_signed_out_switches(200)
+            .await
+            .unwrap()
+            .is_empty(),
+        "must not promise a signed-out switch across a group boundary"
+    );
+    // Symmetrically, an ungrouped source on profiles[1] must not be promised
+    // a signed-out switch into grouped profiles[0].
+    let reverse_path = root.path().join("outside-group-reverse.sqlite");
+    let reverse_store = provision(&reverse_path).await;
+    let mut reverse_selection = selection(AgentInteractionProfileV1::NativeCli);
+    reverse_selection.execution_profile = profiles[1].execution_profile();
+    reverse_store
+        .initialize_agent_runtime_selection(&reverse_selection)
+        .await
+        .unwrap();
+    reverse_store
+        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
+            schema_version: 1,
+            agent_id: interaction_binding().agent_id,
+            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+            terminal_epoch: "epoch-1".into(),
+            binding: dure_app::AgentCheckpointSessionBindingV1 {
+                session_id: "session-1".into(),
+                provider_id: provider(),
+                provider_conversation_id: Some("conversation-1".into()),
+            },
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    reverse_store
+        .put_provider_recovery_policy(&grouped_policy, 100)
+        .await
+        .unwrap();
+    assert!(
+        reverse_store
+            .agent_signed_out_switches(200)
+            .await
+            .unwrap()
+            .is_empty(),
+        "must not promise a signed-out switch into another account's group"
+    );
+    // When only profiles[0] is on the list and its group mate profiles[2] is
+    // off the list, a stopped native attempt reports `OutsideGroup`.
+    let only_a_path = root.path().join("outside-group-only-a.sqlite");
+    let only_a = provision(&only_a_path).await;
+    only_a
+        .initialize_agent_runtime_selection(&native_selection)
+        .await
+        .unwrap();
+    only_a
+        .upsert_agent_checkpoint_binding_authority(&dure_app::AgentCheckpointBindingAuthorityV1 {
+            schema_version: 1,
+            agent_id: interaction_binding().agent_id,
+            workspace_id: dure_app::WorkspaceIdV1::new("workspace-1").unwrap(),
+            terminal_epoch: "epoch-1".into(),
+            binding: dure_app::AgentCheckpointSessionBindingV1 {
+                session_id: "session-1".into(),
+                provider_id: provider(),
+                provider_conversation_id: Some("conversation-1".into()),
+            },
+            updated_at_ms: 100,
+        })
+        .await
+        .unwrap();
+    only_a
+        .put_provider_recovery_policy(
+            &ProviderRecoveryPolicyPutV1 {
+                accounts: vec![profiles[0].clone()],
+                ..grouped_policy
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    let native_failure = dure_app::AgentNativeTurnFailureV1 {
+        terminal_epoch: "epoch-1".into(),
+        attention_id: "signed-out-1".into(),
+        reason: dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
+        observed_at_ms: 200,
+        turn_completed_count: None,
+        limit_resets_at_ms: None,
+        source_credential_generation: None,
+    };
+    let attempt = only_a
+        .prepare_agent_recovery(
+            &interaction_binding().agent_id,
+            200,
+            Some((&native_failure).into()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.target(), None);
+    assert_eq!(
+        only_a
+            .agent_recovery_held(attempt.attempt_id())
+            .await
+            .unwrap(),
+        Some(dure_app::AgentRecoveryHoldV1::OutsideGroup)
+    );
 }
 
 /// A pinned Agent's attempt never selects a target. A pin survives reopening

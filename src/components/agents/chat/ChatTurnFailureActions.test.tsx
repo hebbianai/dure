@@ -250,6 +250,30 @@ describe("a failed turn's actions", () => {
 		);
 	});
 
+	it("names recovery group boundary and group accounts when held outside a group", () => {
+		const continuesAtMs = new Date(2026, 10, 26, 3, 10).getTime();
+		const detail =
+			"Account C isn't in a group with Account A. Accounts in its group: Account B (not on the recovery list).";
+		render(
+			<AgentChatSurface
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{
+					...recoveryHandlers(false),
+					continuesAtMs,
+					held: {
+						reason: "outside_group",
+						account: "Account A",
+						detail,
+					},
+				}}
+			/>,
+		);
+		const actions = document.querySelector("[data-turn-failure-actions]");
+		expect(actions?.textContent).toContain(
+			`${t("agents.chat.recovery.heldOutsideGroup", { account: "Account A" })} ${detail}`,
+		);
+	});
+
 	it("name each move on the turn it answered, with both organizations", () => {
 		const rows = failedTurns(
 			{ reason: "usage_limit" },

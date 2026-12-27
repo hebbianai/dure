@@ -84,14 +84,16 @@ describe("mobile message resolution", () => {
 		[
 			"en",
 			"Waiting until {time} on Work (no other account in its organization)",
+			"Waiting until {time} on Work (no other account in its recovery group)",
 			"Waiting until {time} on Default account",
 		],
 		[
 			"ko",
 			"{time}까지 Work 계정에서 대기 (같은 조직 계정 없음)",
+			"{time}까지 Work 계정에서 대기 (같은 복구 그룹 계정 없음)",
 			"{time}까지 기본 계정에서 대기",
 		],
-	] as const)("says why a waiting agent stays on its account in %s", (language, organization, pinned) => {
+	] as const)("says why a waiting agent stays on its account in %s", (language, organization, outsideGroup, pinned) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		const atMs = new Date(2026, 10, 27, 8, 40).getTime();
 		const time = clockTimeLabel(atMs, language, atMs - 60_000);
@@ -101,6 +103,12 @@ describe("mobile message resolution", () => {
 				atMs - 60_000,
 			),
 		).toBe(organization.replace("{time}", time));
+		expect(
+			recoveryText(
+				{ continuesAtMs: atMs, heldReason: "outside_group", heldAccount: "Work" },
+				atMs - 60_000,
+			),
+		).toBe(outsideGroup.replace("{time}", time));
 		// The provider's own login has no name of its own.
 		expect(recoveryText({ continuesAtMs: atMs, heldReason: "pinned" }, atMs - 60_000)).toBe(
 			pinned.replace("{time}", time),

@@ -28,14 +28,17 @@ export function useWorkFailedTurnSwitch(
 	readonly confirmation?: ReactNode;
 	readonly dialog: ReactNode;
 } {
-	const { switcher, transitioning, confirmation, dialog } = useWorkAccountSwitch(
-		agent,
-		failure?.createdAtMs,
-	);
+	const { switcher, recoveryGroupAllows, transitioning, confirmation, dialog } =
+		useWorkAccountSwitch(agent, failure?.createdAtMs);
 	const accounts = switcher?.accounts ?? [];
+	const currentId = switcher?.currentAccount?.id;
+	const automaticPool = accounts.filter(
+		(account) =>
+			account.id === currentId || recoveryGroupAllows(currentId, account.id),
+	);
 	const limitedModel = useFailureModelLimit({
 		provider: agent.provider,
-		currentCredentialId: switcher?.currentAccount?.id,
+		currentCredentialId: currentId,
 		model,
 		pool: accounts,
 		failure,
@@ -43,9 +46,9 @@ export function useWorkFailedTurnSwitch(
 	const { decision, episode } = useUsageLimitDecision({
 		agentId: agent.id,
 		provider: agent.provider,
-		currentCredentialId: switcher?.currentAccount?.id,
+		currentCredentialId: currentId,
 		model: model ?? limitedModel,
-		pool: accounts,
+		pool: automaticPool,
 		failure,
 	});
 	const answer = episode?.result;

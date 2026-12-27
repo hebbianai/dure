@@ -69,6 +69,7 @@ const HELD_TEXT: Readonly<
 > = {
 	pinned: "home.row.heldPinned",
 	unlisted: "home.row.heldUnlisted",
+	outside_group: "home.row.heldOutsideGroup",
 	other_organization: "home.row.heldOtherOrganization",
 };
 

@@ -426,7 +426,26 @@ it("reads why recovery holds an agent and every move it made", async () => {
 		)
 		// A backend that predates both says nothing either way.
 		.mockResolvedValueOnce(envelope({ recovery: null }))
-		.mockResolvedValueOnce(envelope({ recovery: null, held: "maybe" }));
+		.mockResolvedValueOnce(envelope({ recovery: null, held: "maybe" }))
+		.mockResolvedValueOnce(
+			envelope({
+				recovery: null,
+				held: "outside_group",
+				heldDetail: {
+					account: "Account A",
+					refused: [
+						{
+							account: "Account C",
+							reason: "Account C isn't in a group with Account A.",
+						},
+					],
+					groupAccounts: [
+						{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+					],
+				},
+				moves: [],
+			}),
+		);
 	const client = createAccountRecoveryClient("team", invoke);
 	await expect(client.read("agent-1")).resolves.toEqual({
 		held: "other_organization",
@@ -451,6 +470,22 @@ it("reads why recovery holds an agent and every move it made", async () => {
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
 	// A reason a newer backend adds reads as a plain wait and keeps the moves.
 	await expect(client.read("agent-1")).resolves.toEqual({ held: null, moves: [] });
+	await expect(client.read("agent-1")).resolves.toEqual({
+		held: "outside_group",
+		heldDetail: {
+			account: "Account A",
+			refused: [
+				{
+					account: "Account C",
+					reason: "Account C isn't in a group with Account A.",
+				},
+			],
+			groupAccounts: [
+				{ accountId: "acc-b", account: "Account B", needs: "not_listed" },
+			],
+		},
+		moves: [],
+	});
 });
 
 it("reads an agent on an account not on the recovery list as kept there", async () => {

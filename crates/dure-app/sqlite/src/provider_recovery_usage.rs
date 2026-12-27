@@ -346,6 +346,26 @@ impl UsableAccounts<'_> {
         self.0.is_empty()
     }
 
+    /// Keeps only accounts `policy`'s recovery groups allow `source` to move
+    /// to. Accounts in no group are unrestricted.
+    pub(crate) fn retain_group_allowed(
+        mut self,
+        policy: &ProviderRecoveryPolicyV1,
+        registered: &[ProviderCredentialProfileV1],
+        source: &RegisteredLogin,
+    ) -> Self {
+        if !policy.groups.is_empty() {
+            self.0.retain(|entry| {
+                policy.group_allows(
+                    registered,
+                    source.profile(),
+                    &entry.account.execution_profile(),
+                )
+            });
+        }
+        self
+    }
+
     /// Adds what a look at the pool found for the Agent's model, however old:
     /// a window's use only grows until its reset. It never makes an account's
     /// use known that the store doesn't know.
@@ -573,6 +593,55 @@ impl OpenAccounts {
     }
 }
 
+fn recent_used_percent(row: &sqlx::sqlite::SqliteRow, observed_at_ms: i64) -> Option<f64> {
+    let polled: Option<i64> = row.get("observed_at_ms");
+    let reported: Option<i64> = row.get("reported_at_ms");
+    let used: Option<f64> = row.get("used_percent");
+    let (at, used) = match (polled, reported) {
+        (_, Some(at)) if used.is_none() || polled.is_none_or(|polled| at >= polled) => {
+            (Some(at), Some(100.0))
+        }
+        _ => (polled, used),
+    };
+    // Match the usage UI's 30-minute observation window. Unknown and
+    // stale accounts stay eligible after freshly observed candidates.
+    at.filter(|at| recent(*at, observed_at_ms)).and(used)
+}
+
+/// The provider's logins whose recent stored usage or reported limit is
+/// exhausted (`>= 100%`) at `observed_at_ms`, matching `open_accounts_on`.
+pub(crate) async fn exhausted_on(
+    connection: &mut SqliteConnection,
+    provider_id: &ProviderIdV1,
+    observed_at_ms: i64,
+) -> Result<Vec<ProviderCredentialProfileV1>, DomainStoreErrorV1> {
+    let rows = sqlx::query(AssertSqlSafe(format!(
+        "SELECT reference_id, credential_generation, used_percent, observed_at_ms, \
+         reported_at_ms, {SIGNED_OUT} AS signed_out \
+         FROM ({LOGINS}) WHERE provider_id = ?1 \
+         GROUP BY credential_generation ORDER BY reference_id"
+    )))
+    .bind(provider_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_provider_recovery_exhausted", error))?;
+    let mut exhausted = Vec::new();
+    for row in rows {
+        if row.get::<bool, _>("signed_out") {
+            continue;
+        }
+        if recent_used_percent(&row, observed_at_ms).is_some_and(|used| used >= 100.0) {
+            exhausted.push(ProviderCredentialProfileV1 {
+                schema_version: 1,
+                provider_id: provider_id.clone(),
+                reference_id: row.get("reference_id"),
+                credential_generation: row.get("credential_generation"),
+            });
+        }
+    }
+    Ok(exhausted)
+}
+
 pub(crate) async fn open_accounts_on(
     connection: &mut SqliteConnection,
     accounts: &[ProviderRecoveryAccountV1],
@@ -595,20 +664,7 @@ pub(crate) async fn open_accounts_on(
         {
             continue;
         }
-        let usage = row.and_then(|row| {
-            let polled: Option<i64> = row.get("observed_at_ms");
-            let reported: Option<i64> = row.get("reported_at_ms");
-            let used: Option<f64> = row.get("used_percent");
-            let (at, used) = match (polled, reported) {
-                (_, Some(at)) if used.is_none() || polled.is_none_or(|polled| at >= polled) => {
-                    (Some(at), Some(100.0))
-                }
-                _ => (polled, used),
-            };
-            // Match the usage UI's 30-minute observation window. Unknown and
-            // stale accounts stay eligible after freshly observed candidates.
-            at.filter(|at| recent(*at, observed_at_ms)).and(used)
-        });
+        let usage = row.and_then(|row| recent_used_percent(&row, observed_at_ms));
         if usage.is_some_and(|used| used >= 100.0) {
             continue;
         }

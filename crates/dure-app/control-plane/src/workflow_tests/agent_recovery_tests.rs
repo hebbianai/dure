@@ -411,6 +411,16 @@ async fn fail_chat(
     reset_at_ms: Option<i64>,
     failed_at_ms: i64,
 ) {
+    fail_chat_with_detail(state, binding, reset_at_ms, failed_at_ms, "usage_limit").await;
+}
+
+async fn fail_chat_with_detail(
+    state: &ServiceState,
+    binding: AgentInteractionBindingV1,
+    reset_at_ms: Option<i64>,
+    failed_at_ms: i64,
+    detail: &str,
+) {
     let service = AgentConversationService::new(Arc::clone(&state.store));
     let input = AgentStartTurnIntentV1 {
         schema_version: 1,
@@ -451,7 +461,7 @@ async fn fail_chat(
             provider_message_id: None,
             body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
                 state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
-                detail: Some("usage_limit".into()),
+                detail: Some(detail.into()),
             },
             created_at_ms: failed_at_ms,
         },
@@ -3852,6 +3862,425 @@ async fn recovery_moves_an_agent_only_within_its_organizations_boundary() {
             );
         }
     }
+}
+
+/// Table test over groups × organizations × plan kinds, for BOTH usage limit
+/// and signed out (#4643): an account named in any recovery group shares
+/// agents only with accounts it stands in a group with, before same-org and
+/// two-personal-plans rules. A refused group move reports `held:
+/// "outside_group"` and `"{C} isn't in a group with {A}."`.
+#[tokio::test]
+async fn recovery_group_boundary_table_for_limit_and_signed_out() {
+    #[derive(Clone, Copy)]
+    enum GroupSetup {
+        Ungrouped,
+        BothInSameGroup,
+        SourceGroupedWithoutTarget,
+        TargetGroupedWithoutSource,
+        SeparateGroups,
+    }
+
+    let org_cases: [(&str, Option<(&str, &str)>, Option<(&str, &str)>, bool); 5] = [
+        (
+            "two personal plans",
+            Some(("org-personal-a", "claude_max")),
+            Some(("org-personal-b", "claude_max")),
+            true,
+        ),
+        (
+            "same company org",
+            Some(("org-team-a", "claude_team")),
+            Some(("org-team-a", "claude_team")),
+            true,
+        ),
+        (
+            "two company orgs",
+            Some(("org-team-a", "claude_team")),
+            Some(("org-team-b", "claude_enterprise")),
+            false,
+        ),
+        (
+            "personal to company",
+            Some(("org-personal-a", "claude_max")),
+            Some(("org-team-a", "claude_team")),
+            false,
+        ),
+        (
+            "unknown plan to personal",
+            Some(("org-console", "api_console")),
+            Some(("org-personal-b", "claude_pro")),
+            false,
+        ),
+    ];
+
+    let group_cases = [
+        ("ungrouped", GroupSetup::Ungrouped),
+        ("same group", GroupSetup::BothInSameGroup),
+        (
+            "source grouped without target",
+            GroupSetup::SourceGroupedWithoutTarget,
+        ),
+        (
+            "target grouped without source",
+            GroupSetup::TargetGroupedWithoutSource,
+        ),
+        ("separate groups", GroupSetup::SeparateGroups),
+    ];
+
+    for failure_detail in ["usage_limit", "authentication_failed"] {
+        for (group_name, group_setup) in group_cases {
+            for (org_name, source_login, target_login, ungrouped_moves) in org_cases {
+                let label = format!("failure={failure_detail} group={group_name} org={org_name}");
+                let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
+                    "claude",
+                    None,
+                    &["other"],
+                    &[],
+                    |state, home| {
+                        logins_signed_in(state, home);
+                        for (directory, login) in
+                            [(None, source_login), (Some("claude-other"), target_login)]
+                        {
+                            if let Some((organization, plan)) = login {
+                                write_provider_login(home, "claude", directory, organization, plan);
+                            }
+                        }
+                        false
+                    },
+                    None,
+                )
+                .await;
+                if failure_detail != "usage_limit" {
+                    // Replace the default usage_limit failure with a fresh
+                    // authentication_failed turn on a new item so signed-out
+                    // recovery runs the same table.
+                    let binding = state
+                        .store
+                        .agent_interaction_for_agent(&agent_id)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let service = AgentConversationService::new(Arc::clone(&state.store));
+                    let failed_at = now_ms().unwrap() + 10;
+                    let turn_id = dure_app::AgentTurnIdV1::new("signed-out-turn").unwrap();
+                    let client_id =
+                        dure_app::AgentClientMessageIdV1::new("signed-out-input").unwrap();
+                    state
+                        .store
+                        .record_agent_turn_intent(
+                            &AgentStartTurnIntentV1 {
+                                schema_version: 1,
+                                interaction_session_id: binding.interaction_session_id.clone(),
+                                runtime: binding.runtime.clone(),
+                                turn_id: turn_id.clone(),
+                                client_message_id: client_id.clone(),
+                                input: "Continue work".into(),
+                                requested_at_ms: failed_at,
+                            },
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    service
+                        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+                            schema_version: 1,
+                            interaction_session_id: binding.interaction_session_id,
+                            event: dure_app::AgentProviderEventIdentityV1 {
+                                runtime: binding.runtime,
+                                sequence: 2,
+                                event_id: "signed-out-event".into(),
+                            },
+                            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
+                                item: dure_app::AgentTimelineItemDraftV1 {
+                                    item_id: dure_app::AgentTimelineItemIdV1::new(
+                                        "signed-out-failure",
+                                    )
+                                    .unwrap(),
+                                    turn_id: Some(turn_id),
+                                    client_message_id: Some(client_id),
+                                    provider_message_id: None,
+                                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                                        state: dure_app::AgentTimelineLifecycleStateV1::TurnFailed,
+                                        detail: Some(failure_detail.into()),
+                                    },
+                                    created_at_ms: failed_at,
+                                },
+                            }],
+                            observed_at_ms: failed_at,
+                        })
+                        .await
+                        .unwrap();
+                }
+                let groups = match group_setup {
+                    GroupSetup::Ungrouped => Vec::new(),
+                    GroupSetup::BothInSameGroup => vec![dure_app::ProviderRecoveryGroupV1 {
+                        name: "Shared".into(),
+                        accounts: vec!["default".into(), "other".into()],
+                    }],
+                    GroupSetup::SourceGroupedWithoutTarget => {
+                        vec![dure_app::ProviderRecoveryGroupV1 {
+                            name: "Org X".into(),
+                            accounts: vec!["default".into(), "backup".into()],
+                        }]
+                    }
+                    GroupSetup::TargetGroupedWithoutSource => {
+                        vec![dure_app::ProviderRecoveryGroupV1 {
+                            name: "Org Y".into(),
+                            accounts: vec!["other".into(), "backup".into()],
+                        }]
+                    }
+                    GroupSetup::SeparateGroups => vec![
+                        dure_app::ProviderRecoveryGroupV1 {
+                            name: "Org X".into(),
+                            accounts: vec!["default".into(), "backup-x".into()],
+                        },
+                        dure_app::ProviderRecoveryGroupV1 {
+                            name: "Org Y".into(),
+                            accounts: vec!["other".into(), "backup-y".into()],
+                        },
+                    ],
+                };
+                if !groups.is_empty() {
+                    let policy = state
+                        .store
+                        .provider_recovery_policy(&ProviderIdV1::new("claude").unwrap())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    state
+                        .store
+                        .put_provider_recovery_policy(
+                            &ProviderRecoveryPolicyPutV1 {
+                                schema_version: 1,
+                                provider_id: policy.provider_id,
+                                expected_revision: policy.revision,
+                                idempotency_key: "set-groups".into(),
+                                enabled: true,
+                                accounts: policy.accounts,
+                                continue_after_reset: false,
+                                groups,
+                            },
+                            policy.updated_at_ms,
+                        )
+                        .await
+                        .unwrap();
+                }
+
+                let expected_moves = match group_setup {
+                    GroupSetup::Ungrouped => ungrouped_moves,
+                    GroupSetup::BothInSameGroup => true,
+                    GroupSetup::SourceGroupedWithoutTarget
+                    | GroupSetup::TargetGroupedWithoutSource
+                    | GroupSetup::SeparateGroups => false,
+                };
+                let expected_held = match group_setup {
+                    GroupSetup::Ungrouped if !ungrouped_moves => Some("other_organization"),
+                    GroupSetup::SourceGroupedWithoutTarget
+                    | GroupSetup::TargetGroupedWithoutSource
+                    | GroupSetup::SeparateGroups => Some("outside_group"),
+                    _ => None,
+                };
+
+                let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+                let read = request_over_test_connection(
+                    Arc::clone(&state),
+                    "agent_recovery.read",
+                    "account_recovery.v1",
+                    json!({ "schemaVersion": 1, "agentId": agent_id }),
+                )
+                .await;
+
+                if expected_moves {
+                    assert_eq!(
+                        advanced,
+                        Ok(crate::agent_recovery::AgentRecoveryHoldV1::Owned),
+                        "{label}: {read}"
+                    );
+                    assert_eq!(
+                        selected_reference(&state, &agent_id).await,
+                        "other",
+                        "{label}"
+                    );
+                    assert!(read["result"].get("held").is_none(), "{label}: {read}");
+                } else {
+                    assert_eq!(
+                        advanced,
+                        Err("agent_recovery_accounts_exhausted"),
+                        "{label}: {read}"
+                    );
+                    assert_eq!(
+                        selected_reference(&state, &agent_id).await,
+                        "default",
+                        "{label}"
+                    );
+                    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0, "{label}");
+                    assert_eq!(
+                        read["result"]["held"].as_str(),
+                        expected_held,
+                        "{label}: {read}"
+                    );
+                    if expected_held == Some("outside_group") {
+                        assert_eq!(
+                            read["result"]["heldDetail"]["refused"][0]["reason"],
+                            "Shared account other isn't in a group with default.",
+                            "{label}: {read}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Reproduces #4643 end to end: A (personal Max) is grouped with B (off the
+/// recovery list) and D (signed out), while C (personal Max, unrelated org) is
+/// on the recovery list. `provider_recovery.put` warns about B; recovery never
+/// moves A to C, reports `held: "outside_group"` with C's one-sentence refusal
+/// and what B and D each need; and `agent_spawn_preview::candidate` respects
+/// the group boundary in both directions.
+#[tokio::test]
+async fn recovery_group_stopped_reports_what_each_group_account_needs_and_put_warns() {
+    let (_root, state, runtime, agent_id) = recovery_pool_fixture_on(
+        "claude",
+        None,
+        &["acc-c", "acc-d", "acc-e"],
+        &[],
+        |state, home| {
+            write_provider_login(home, "claude", None, "org-personal-a", "claude_max");
+            write_provider_login(
+                home,
+                "claude",
+                Some("claude-acc-c"),
+                "org-personal-c",
+                "claude_max",
+            );
+            write_provider_login(
+                home,
+                "claude",
+                Some("claude-acc-d"),
+                "org-personal-d",
+                "claude_max",
+            );
+            write_provider_login(
+                home,
+                "claude",
+                Some("claude-acc-e"),
+                "org-personal-e",
+                "claude_max",
+            );
+            let _ = state;
+            false
+        },
+        None,
+    )
+    .await;
+    // Mark acc-d as signed out (missing login file) and acc-e as full via
+    // stored usage telemetry (`provider_recovery_usage`).
+    let policy = state
+        .store
+        .provider_recovery_policy(&ProviderIdV1::new("claude").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let acc_e = policy
+        .accounts
+        .iter()
+        .find(|a| a.profile.reference_id == "acc-e")
+        .unwrap()
+        .clone();
+    state
+        .store
+        .observe_provider_recovery_usage(&dure_app::ProviderRecoveryUsageV1 {
+            profile: acc_e.profile.clone(),
+            used_percent: Some(100.0),
+            observed_at_ms: now_ms().unwrap(),
+        })
+        .await
+        .unwrap();
+    let accounts_dir = state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .join("accounts");
+    fs::remove_file(accounts_dir.join("claude-acc-d/.claude.json")).unwrap();
+    // Save policy via provider_recovery.put with group naming unlisted acc-b
+    // alongside default, acc-d and acc-e -> must return a warning naming acc-b.
+    let put = request_over_test_connection(
+        Arc::clone(&state),
+        "provider_recovery.put",
+        "account_recovery.boundary.v1",
+        json!({
+            "schemaVersion": 1,
+            "providerId": "claude",
+            "expectedRevision": policy.revision,
+            "idempotencyKey": "group-with-unlisted-b",
+            "enabled": true,
+            "accounts": policy.accounts,
+            "groups": [{
+                "name": "Org X",
+                "accounts": ["default", "acc-b", "acc-d", "acc-e"]
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(put["ok"], true, "{put}");
+    let warnings = put["result"]["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{put}");
+    assert!(
+        warnings[0].as_str().unwrap().contains("acc-b")
+            && warnings[0].as_str().unwrap().contains("Org X"),
+        "{put}"
+    );
+
+    // Advance recovery: acc-c is outside the group; acc-d is signed out;
+    // acc-e is full; acc-b is off the recovery list -> must stop without
+    // moving to acc-c.
+    let advanced = crate::agent_recovery::advance(&state, &agent_id).await;
+    assert!(advanced.is_err(), "{advanced:?}");
+    assert_eq!(selected_reference(&state, &agent_id).await, "default");
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+
+    let read = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.read",
+        "account_recovery.v1",
+        json!({ "schemaVersion": 1, "agentId": agent_id }),
+    )
+    .await;
+    assert_eq!(read["result"]["held"], "outside_group", "{read}");
+    assert_eq!(
+        read["result"]["heldDetail"]["refused"],
+        json!([{
+            "account": "Shared account acc-c",
+            "reason": "Shared account acc-c isn't in a group with default."
+        }]),
+        "{read}"
+    );
+    assert_eq!(
+        read["result"]["heldDetail"]["groupAccounts"],
+        json!([
+            { "accountId": "acc-b", "account": "acc-b", "needs": "not_listed" },
+            { "accountId": "acc-d", "account": "Shared account acc-d", "needs": "signed_out" },
+            { "accountId": "acc-e", "account": "Shared account acc-e", "needs": "full" }
+        ]),
+        "{read}"
+    );
+
+    // Automatic account choice (`agent_spawn_preview::candidate`) obeys the
+    // group boundary in both directions: default never gets acc-c.
+    let now = now_ms().unwrap();
+    let from_default = crate::agent_spawn_preview::candidate(
+        &state,
+        &ProviderIdV1::new("claude").unwrap(),
+        &AgentExecutionProfileV1::ProviderDefault,
+        None,
+        None,
+        now,
+        None,
+    )
+    .await;
+    assert_eq!(from_default, None);
 }
 
 /// A pinned agent stays on its account at its limit: it waits for the

@@ -12,7 +12,10 @@
 
 use super::chats::BackendChats;
 use super::lead_wait::wait_for_leads;
-use dure_app::{AgentRecoveryStore as _, AgentSignedOutSwitchV1};
+use dure_app::{
+    AgentExecutionProfileV1, AgentRecoveryHoldV1, AgentRecoveryStore as _,
+    AgentRuntimeTransitionStore as _, AgentSignedOutSwitchV1,
+};
 use dure_app_sqlite::SqliteDomainStore;
 use dure_phone_hub::host::AgentRecovery;
 use dure_phone_hub::row_state::SignOutMove;
@@ -53,23 +56,52 @@ pub(super) async fn recovery(store: &SqliteDomainStore, now_ms: u64) -> Recovery
         .into_iter()
         .map(|switch| (switch.agent_id.as_str().to_owned(), sign_out_move(switch)))
         .collect();
-    let continues_at_ms = store
-        .agent_recovery_waits()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|wait| {
-            Some((
-                wait.agent_id.as_str().to_owned(),
-                u64::try_from(wait.resume_at_ms).ok()?,
-            ))
-        })
-        .collect();
+    let waits = store.agent_recovery_waits().await.unwrap_or_default();
+    let mut continues_at_ms = HashMap::new();
+    let mut held = HashMap::new();
+    for wait in waits {
+        let Ok(resume_at_ms) = u64::try_from(wait.resume_at_ms) else {
+            continue;
+        };
+        let agent_key = wait.agent_id.as_str().to_owned();
+        continues_at_ms.insert(agent_key.clone(), resume_at_ms);
+        if let Ok(Some(reason)) = store.agent_recovery_held(&wait.attempt_id).await {
+            let reason_word = match reason {
+                AgentRecoveryHoldV1::Pinned => "pinned",
+                AgentRecoveryHoldV1::Unlisted => "unlisted",
+                AgentRecoveryHoldV1::OutsideGroup => "outside_group",
+                AgentRecoveryHoldV1::OtherOrganization => "other_organization",
+            };
+            let account = held_account_name(store, &wait.agent_id).await;
+            held.insert(agent_key, (reason_word.to_owned(), account));
+        }
+    }
     Recovery {
         sign_out_moves,
         continues_at_ms,
+        held,
         ..Recovery::default()
     }
+}
+
+async fn held_account_name(
+    store: &SqliteDomainStore,
+    agent_id: &dure_app::AgentIdV1,
+) -> Option<String> {
+    let selection = store.agent_runtime_selection(agent_id).await.ok()??;
+    let login = &selection.execution_profile;
+    let raw = crate::agent_recovery::account_name_on_store(store, &selection.provider_id, login)
+        .await
+        .ok()
+        .flatten()
+        .or_else(|| match login {
+            AgentExecutionProfileV1::ProviderDefault => None,
+            AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
+                Some(reference_id.clone())
+            }
+        })?;
+    let sanitized = crate::agent_recovery::shown_name(&raw);
+    (!sanitized.is_empty()).then_some(sanitized)
 }
 
 /// The terminal Sessions whose Agent rests. Empty when the store cannot be

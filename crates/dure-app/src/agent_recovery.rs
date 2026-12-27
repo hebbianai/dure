@@ -446,9 +446,64 @@ pub enum AgentRecoveryHoldV1 {
     /// The Agent runs on a registered account its provider's recovery list
     /// leaves out, and no person turned recovery on for it.
     Unlisted,
+    /// A recovery group bounds the Agent's account or every other allowed
+    /// account, so recovery cannot move across the group boundary.
+    OutsideGroup,
     /// Every other account recovery could use belongs to another
     /// organization than the Agent's account, or to one not known.
     OtherOrganization,
+}
+
+/// What another account in an Agent's recovery group needs before automatic
+/// recovery can move the Agent to it. Read on demand; never stored.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRecoveryGroupAccountNeedV1 {
+    /// The account is not on the provider's recovery list.
+    NotListed,
+    /// The account is signed out.
+    SignedOut,
+    /// The account's usage window for the Agent is full.
+    Full,
+    /// The account signs in as the same provider login as the Agent's current
+    /// account.
+    SameLogin,
+    /// No blocker observed now (for example, it recovered after the attempt
+    /// stopped).
+    Available,
+}
+
+/// One target account automatic recovery refused to move to because of a
+/// recovery group, with its one-sentence explanation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryRefusedTargetV1 {
+    pub account: String,
+    pub reason: String,
+}
+
+/// One other account in an Agent's recovery group, and what it needs before
+/// recovery can use it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryGroupAccountStatusV1 {
+    pub account_id: String,
+    pub account: String,
+    pub needs: AgentRecoveryGroupAccountNeedV1,
+}
+
+/// Read-only explanation of why a recovery group stopped or held an attempt:
+/// which targets the group refused, and which accounts in the Agent's own
+/// group it could use and what each needs. Computed from existing records;
+/// never stored.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentRecoveryHeldDetailV1 {
+    pub account: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<AgentRecoveryRefusedTargetV1>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_accounts: Vec<AgentRecoveryGroupAccountStatusV1>,
 }
 
 impl AgentRecoveryHoldV1 {
