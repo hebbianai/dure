@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { currentLang, setLang } from "@/lib/i18n";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
-import { agentNow, unansweredSinceMs, workedFor } from "./agentNow";
+import { agentFixture } from "@/test/agentFixtures";
+import { agentNow, reportedError, unansweredSinceMs, workedFor } from "./agentNow";
 
 const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 	lifecycle: "running" as const,
@@ -115,6 +117,57 @@ describe("agentNow", () => {
 		for (const display of ["error", "signedOut"] as const) {
 			expect(agentNow(display)).toEqual({ kind: "waits", display });
 		}
+	});
+
+	it("says of a failed turn since when, and the limit that stopped it, and of no other wait (#4550)", () => {
+		expect(agentNow("error", { error: { sinceMs: 5 } })).toEqual({ kind: "waits", display: "error", stop: { sinceMs: 5 } });
+		expect(agentNow("error", { error: {}, recovery: { limitResetsAtMs: 9 } })).toEqual({
+			kind: "waits",
+			display: "error",
+			stop: { limitResetsAtMs: 9 },
+		});
+		expect(agentNow("blocked", { error: { sinceMs: 5 }, recovery: { limitResetsAtMs: 9 } })).toEqual({ kind: "waits", display: "blocked" });
+	});
+
+	it("says when its backend continues it, only while it waits for that (#4550)", () => {
+		const recovery = { continuesAtMs: 9 };
+		expect(agentNow("waiting", { recovery, error: {} })).toEqual({ kind: "continues", atMs: 9 });
+		// A person continued it and it finished before the wait was read again.
+		expect(agentNow("waiting", { recovery })).toBeUndefined();
+		// It works again, ended, or can't be reached: the wait says nothing of it.
+		expect(agentNow("working", { recovery })).toEqual({ kind: "responding", display: "working" });
+		expect(agentNow("exited", { recovery })).toEqual({ kind: "away", display: "exited" });
+		expect(agentNow("unknown", { recovery })).toEqual({ kind: "away", display: "unknown" });
+	});
+
+	it("reads the error from the agent's own Host, or from a Chat's backend alone (#4550)", () => {
+		const error = { attention: "error", attentionSinceUnixMs: 5 } as HmuxAgentRuntimeState;
+		const terminal = agentFixture({ id: "a", sessionId: "s" });
+		const chat = agentFixture({
+			id: "a",
+			sessionId: "s",
+			interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId: "here", interactionSessionId: "i" },
+		});
+		const said = (activity: object) =>
+			({ agentId: "a", interactionSessionId: "i", attention: "error", ...activity }) as DureAgentActivityV1;
+		const state = (sessions: Record<string, HmuxAgentRuntimeState>, tiers = {}) => ({
+			sessionAgentRuntimeState: sessions,
+			structuredAgentRuntimeTiers: tiers,
+		});
+		expect(reportedError(terminal, state({ s: error }))).toEqual({ sinceMs: 5 });
+		expect(reportedError(terminal, state({ s: { ...error, attention: "none" } }))).toBeUndefined();
+		// The terminal it was before says nothing of a Chat, nor does another backend's agent of the same id.
+		expect(reportedError(chat, state({ s: error }))).toBeUndefined();
+		expect(reportedError(chat, state({}, { there: { a: said({}) } }))).toBeUndefined();
+		expect(reportedError(chat, state({}, { here: { a: said({}) } }))).toEqual({});
+		expect(reportedError(chat, state({}, { here: { a: said({ interactionSessionId: "before" }) } }))).toBeUndefined();
+		expect(reportedError(chat, state({}, { here: { a: said({ wait: { kind: "resume" } }) } }))).toEqual({ promptWaits: true });
+	});
+
+	it("says that it connects to switch account", () => {
+		const recovery = { switchingAccount: true } as const;
+		expect(agentNow("connecting", { recovery })).toEqual({ kind: "responding", display: "connecting", switchingAccount: true });
+		expect(agentNow("working", { recovery })).not.toHaveProperty("switchingAccount");
 	});
 
 	it("tells an ended session from one it can't reach, and says nothing at rest", () => {

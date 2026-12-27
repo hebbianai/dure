@@ -67,7 +67,7 @@ pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,
 };
-pub use open_under::open_owned_file_under;
+pub use open_under::{open_owned_file_judged, open_owned_file_under};
 pub use owned_read::read_owned_file;
 #[cfg(unix)]
 pub use owner_only::owner_only;

@@ -2,7 +2,7 @@
 // that it started.
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { inspectAgentRuntime } from "./run-agent-selection.mjs";
-import { gateGuidance } from "./run-startup-gate.mjs";
+import { gateGuidance, holdsPrompt } from "./run-startup-gate.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sessionAgentState } from "./session-runtime-projection.mjs";
 
@@ -69,7 +69,7 @@ export async function watchStart({ agentId, providerId, backend, requestBackend,
 export async function withReceiptStartWait(report, watch, watchOne = watchStart) {
   const { receipt } = report;
   const unsaid = receipt?.state === "succeeded" ? !receipt.completed?.some(({ stage }) => stage === "prompt_delivery")
-    : receipt?.recovery?.error_code === "agent_spawn_prompt_held";
+    : holdsPrompt(receipt);
   const startWait = unsaid
     ? await watchOne({ agentId: receipt.plan.agentId, providerId: receipt.plan.request.providerId, ...watch }) : null;
   return startWait ? { ...report, startWait } : report;

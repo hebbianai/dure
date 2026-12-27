@@ -166,7 +166,7 @@ impl Keys {
 }
 
 impl SshInvites for &Keys {
-    async fn start(&self, _: &str, _: &str) -> Result<String, String> {
+    async fn start(&self, _: &str, _: &str, _: Vec<String>) -> Result<String, String> {
         unimplemented!("a removal starts no invite")
     }
     async fn pairings(&self, _: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {

@@ -469,7 +469,9 @@ If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
-start it again. Exit 2 is reserved for a backend failure before any receipt
+start it again. Exit 4 means the start was made but waits, mostly for a person at
+a first-run question: don't start another agent for the task, and read
+`summary.error` and `startWait`. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. `presentation.error.message` gives the `dure runs open` command
 that opens its pane.
 
@@ -508,6 +510,12 @@ until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
 error. `dure run` checks this before the Run starts and says why on stderr, and
 in `hostWarnings` with `--json`. Tell the user: fixing the host needs them.
 `auto_edit` alone doesn't help there, since it uses the same sandbox.
+
+A Claude terminal agent you start works without Code Mode while its account hasn't
+agreed to it, even where Dure's setting turns it on: nobody is there to answer Claude's
+question. `dure run` says so the same way. To agree once for the account, the user
+starts a Claude terminal agent on it in the app and answers Yes there; never answer it
+for them.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -744,9 +752,11 @@ before a switch, so let it finish before you apply. With `--confirm-restart`,
 `--when-idle` waits for you: the Agent's backend keeps the switch and makes it as
 soon as the session is idle, up to `--timeout SECONDS` (default a day), and the
 command waits for that. If a terminal session exits meanwhile, the Agent starts
-again on the new account, unless it was stopped or removed in Dure. The app shows the switch as waiting. Stderr names what it
-waits on, and again when that differs ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back, so nothing
-switches later; only a command killed outright leaves it waiting until its timeout.
+again on the new account, unless it was stopped or removed in Dure. The app shows
+the switch as waiting. Stderr names what it waits on, and again when that differs
+ten minutes later. Ctrl-C, a closed terminal or the timeout takes the switch back,
+so nothing switches later; only a command killed outright leaves it waiting until
+its timeout.
 It waits only for work the session reports, and it is refused inside the Agent it
 would switch. A preview says what already waits for the Agent; naming the account
 it runs on takes a waiting switch back.
@@ -1949,6 +1959,10 @@ When their message says that your final response returns by itself, the
 response can ask too: end it with one fenced code block marked `dure`, with a
 line `question: TEXT` and 2 to 6 lines `- CHOICE` (`many: yes` lets them pick
 more than one), or 1 to 4 lines `field: NAME = VALUE`. It becomes the same card.
+A line `file: PATH` sends a file with the answer, up to 10. Dure reads it as the
+answer comes in, only from your working folder or a temporary folder nobody else
+can write to, and not through a link or a name that starts with a dot. The answer says which file
+was not sent and why; send any other file with `dure notify --file`.
 A block with anything else in it, or with text after it, stays in your answer as
 you wrote it. A question that asks leave, or one with `--otherwise`, goes with
 `dure notify`.

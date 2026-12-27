@@ -7,11 +7,13 @@ import path from "node:path";
 import { Writable } from "node:stream";
 import test from "node:test";
 
+import { binary, provisionFixture, windows } from "../../tests/fixtures/claude-host-test.mjs";
+import { setPrivateMode, spawn } from "./program-launch.mjs";
 import {
 	claudeRuntimeArtifactDescriptor,
 	claudeRuntimeTarget,
 } from "./claude-runtime-artifact.mjs";
-import { claudeRuntimeRoom, ensureClaudeRuntimeArtifact } from "./claude-runtime-provision.mjs";
+import { claudeRuntimeRoom, tarProgram } from "./claude-runtime-provision.mjs";
 
 const TARGET = claudeRuntimeTarget();
 
@@ -29,7 +31,7 @@ async function withFixture(body) {
 function packed(root, entries) {
 	const archive = path.join(root, "runtime.tgz");
 	const result = spawnSync(
-		"/usr/bin/tar",
+		tarProgram(),
 		["-czf", archive, "-C", path.join(root, "source"), ...entries],
 		{ encoding: "utf8", shell: false },
 	);
@@ -40,25 +42,25 @@ function packed(root, entries) {
 
 function fixture() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-provision-test-"));
-	fs.chmodSync(root, 0o700);
+	setPrivateMode(root, 0o700);
 	const runtimeRoot = path.join(root, "managed");
 	fs.mkdirSync(runtimeRoot, { mode: 0o700 });
 	const sourceRoot = path.join(root, "source");
 	const packageRoot = path.join(sourceRoot, "package");
 	fs.mkdirSync(packageRoot, { mode: 0o700, recursive: true });
-	const executable = path.join(packageRoot, "claude");
+	const executable = path.join(packageRoot, binary);
 	fs.writeFileSync(
 		executable,
 		'#!/usr/bin/env node\nif (process.argv[2] === "--version") process.stdout.write("2.1.234 (Claude Code)\\n");\n',
 		{ flag: "wx", mode: 0o700 },
 	);
 	return {
-		archive: packed(root, ["package/claude"]),
+		archive: packed(root, [`package/${binary}`]),
 		configuration: {
 			claudeCodeVersion: "2.1.234",
 			runtimeRoot,
 			runtimeSource: {
-				binary: "claude",
+				binary,
 				executableSha256: `sha256:${createHash("sha256")
 					.update(fs.readFileSync(executable))
 					.digest("hex")}`,
@@ -72,11 +74,66 @@ function fixture() {
 	};
 }
 
+test("Windows unpacking uses only the system tar under an absolute SystemRoot", () => {
+	assert.equal(tarProgram("win32", "D:\\Windows"), "D:\\Windows\\System32\\tar.exe");
+	assert.equal(tarProgram("linux"), "/usr/bin/tar");
+	for (const root of [null, "", "Windows", "C:Windows", "\\Windows", "C:\\..\\other", "\\\\remote\\share"]) {
+		assert.throws(() => tarProgram("win32", root),
+			(error) => error.reason === "tar_unavailable" && error.detail.includes("tar.exe"));
+	}
+});
+
+test("a missing Windows tar.exe reports the system location and leaves no download", () =>
+	withFixture(async ({ archive, configuration, root }) => {
+		// Use a real missing executable. Outside Windows map the drive to
+		// the empty fixture folder so the local OS can attempt the spawn.
+		const systemRoot = windows ? root : "C:\\Windows";
+		await assert.rejects(provisionFixture(configuration, {
+			fetchRequest: async () => new Response(archive),
+			platform: "win32",
+			systemRoot,
+			spawnTar(program, args, options) {
+				assert.equal(program, path.win32.join(systemRoot, "System32", "tar.exe"));
+				return spawn(windows ? program : path.join(root, "System32", "tar.exe"), args, options);
+			},
+		}), (error) => error.reason === "tar_unavailable" && error.cause?.code === "ENOENT" &&
+			error.detail.includes("%SystemRoot%\\System32") && error.detail.includes("tar.exe"));
+		assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+	}));
+
+test("busy verification, staging and download folders cannot mask an install result", (t) =>
+	withFixture(async ({ archive, configuration, root }) => {
+		const attempts = [];
+		const remove = fs.rmSync;
+		t.mock.method(fs, "rmSync", (target, options) => {
+			if (target === root) return remove(target, options);
+			attempts.push({ name: path.basename(target), options });
+			throw Object.assign(new Error("busy"), { code: "EBUSY" });
+		});
+		const dependencies = { fetchRequest: async () => new Response(archive) };
+		const rename = fs.renameSync;
+		const blocked = t.mock.method(fs, "renameSync", (from, to) => {
+			if (!from.endsWith(".stage")) return rename(from, to);
+			throw Object.assign(new Error("publish failed"), { code: "EIO" });
+		});
+		await assert.rejects(provisionFixture(configuration, dependencies),
+			(error) => error.reason === "install_failed" && error.cause?.code === "EIO");
+		blocked.mock.restore();
+		const artifact = await provisionFixture(configuration, dependencies);
+		assert.ok(fs.existsSync(artifact.executablePath));
+		assert.ok(attempts.some(({ name }) => name.startsWith(".verify-")));
+		assert.ok(attempts.some(({ name }) => name.endsWith(".stage")));
+		assert.ok(attempts.some(({ name }) => name.startsWith(".provision-")));
+		for (const { options } of attempts) {
+			assert.ok(options.maxRetries > 0 && options.retryDelay > 0);
+		}
+	}));
+
 test("a missing SDK-pinned Claude runtime is materialized once and then reused", async () => {
 	const { archive, configuration, root } = fixture();
 	let fetches = 0;
 	try {
-		const artifact = await ensureClaudeRuntimeArtifact(configuration, {
+		const artifact = await provisionFixture(configuration, {
 			async fetchRequest(url) {
 				fetches += 1;
 				assert.equal(
@@ -92,7 +149,7 @@ test("a missing SDK-pinned Claude runtime is materialized once and then reused",
 			configuration.runtimeSource.executableSha256,
 		);
 
-		const reused = await ensureClaudeRuntimeArtifact(configuration, {
+		const reused = await provisionFixture(configuration, {
 			fetchRequest() {
 				throw new Error("an installed tuple must not download again");
 			},
@@ -110,7 +167,7 @@ test("a missing SDK-pinned Claude runtime is materialized once and then reused",
 test("the program is moved into place, and nothing else stays", (t) =>
 	withFixture(async ({ archive, configuration }) => {
 		t.mock.method(fs, "copyFileSync", () => assert.fail("a second copy takes its own room"));
-		const artifact = await ensureClaudeRuntimeArtifact(configuration, {
+		const artifact = await provisionFixture(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
 		});
 
@@ -121,11 +178,12 @@ test("the program is moved into place, and nothing else stays", (t) =>
 				"sdk-0.3.234",
 				"sdk-0.3.234/cli-2.1.234",
 				`sdk-0.3.234/cli-2.1.234/${TARGET}`,
-				`sdk-0.3.234/cli-2.1.234/${TARGET}/claude`,
+				`sdk-0.3.234/cli-2.1.234/${TARGET}/${binary}`,
 				`sdk-0.3.234/cli-2.1.234/${TARGET}/manifest.json`,
-			],
+			].map((name) => path.normalize(name)),
 		);
-		assert.equal(fs.statSync(executablePath).mode & 0o777, 0o500);
+		if (windows) fs.accessSync(executablePath, fs.constants.W_OK);
+		else assert.equal(fs.statSync(executablePath).mode & 0o777, 0o500);
 	}));
 
 const MB = 1024 * 1024;
@@ -133,7 +191,7 @@ const MB = 1024 * 1024;
 test("a home without room for the program is said so before anything is requested", () =>
 	withFixture(async ({ configuration }) => {
 		await assert.rejects(
-			ensureClaudeRuntimeArtifact(configuration, {
+			provisionFixture(configuration, {
 				fetchRequest: () => assert.fail("nothing may be downloaded"),
 				readRoom: () => ({ freeBytes: 120 * MB, neededBytes: 308 * MB }),
 			}),
@@ -163,7 +221,7 @@ for (const [what, freeMB, words] of [
 			const writes = fullDisk(t);
 			const rooms = [];
 			await assert.rejects(
-				ensureClaudeRuntimeArtifact(configuration, {
+				provisionFixture(configuration, {
 					fetchRequest: async () => new Response(archive, { status: 200 }),
 					readRoom() {
 						rooms.push(fs.readdirSync(configuration.runtimeRoot).length);
@@ -185,11 +243,11 @@ test("a full disk ends the download at once, also when the network stalls", { ti
 		fullDisk(t);
 		withJunk(root);
 		// The program is all there, and the network stalls in what follows it.
-		const archive = packed(root, ["package/claude", "package/junk"]).subarray(0, 512 * 1024);
+		const archive = packed(root, [`package/${binary}`, "package/junk"]).subarray(0, 512 * 1024);
 		let signal;
 		let sent = false;
 		await assert.rejects(
-			ensureClaudeRuntimeArtifact(configuration, {
+			provisionFixture(configuration, {
 				async fetchRequest(_url, init) {
 					signal = init.signal;
 					return streamed((controller) => {
@@ -223,14 +281,14 @@ test("a line that stays silent ends the download, and a slow one doesn't", { tim
 		const hangs = async () => pieces(() => new Promise(() => {}));
 		for (const fetchRequest of [unanswered, hangs]) {
 			await assert.rejects(
-				ensureClaudeRuntimeArtifact(configuration, { fetchRequest, stalledMs: 400 }),
+				provisionFixture(configuration, { fetchRequest, stalledMs: 400 }),
 				(error) => error.reason === "download_failed",
 			);
 			assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
 		}
 
 		// Twice as long as the limit for silence, but something keeps arriving.
-		await ensureClaudeRuntimeArtifact(configuration, {
+		await provisionFixture(configuration, {
 			fetchRequest: async () => pieces((controller) => controller.close()),
 			stalledMs: 400,
 		});
@@ -244,7 +302,7 @@ test("a disk that fills up while the program is installed says so too", (t) =>
 			throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
 		});
 		await assert.rejects(
-			ensureClaudeRuntimeArtifact(configuration, {
+			provisionFixture(configuration, {
 				fetchRequest: async () => new Response(archive, { status: 200 }),
 			}),
 			(error) => error.reason === "no_room" && error.detail.includes("in this host's home"),
@@ -255,7 +313,7 @@ test("a program that doesn't run here is said so", () =>
 	withFixture(async ({ archive, configuration }) => {
 		configuration.claudeCodeVersion = "2.1.235";
 		await assert.rejects(
-			ensureClaudeRuntimeArtifact(configuration, {
+			provisionFixture(configuration, {
 				fetchRequest: async () => new Response(archive, { status: 200 }),
 			}),
 			(error) =>
@@ -266,12 +324,12 @@ test("a program that doesn't run here is said so", () =>
 
 test("a program of the right size with other contents is refused", () =>
 	withFixture(async ({ configuration, root }) => {
-		const program = path.join(root, "source", "package", "claude");
+		const program = path.join(root, "source", "package", binary);
 		const source = fs.readFileSync(program, "utf8");
 		fs.writeFileSync(program, source.replace("--version", "--Version"));
 		await assert.rejects(
-			ensureClaudeRuntimeArtifact(configuration, {
-				fetchRequest: async () => new Response(packed(root, ["package/claude"]), { status: 200 }),
+			provisionFixture(configuration, {
+				fetchRequest: async () => new Response(packed(root, [`package/${binary}`]), { status: 200 }),
 			}),
 			(error) =>
 				error.reason === "source_digest_mismatch" &&
@@ -301,16 +359,22 @@ test("what a killed download left goes, and nothing else does", () =>
 			`.provision-${gone}-toolong7`,
 			"something-else",
 		];
+		const hex = "0123456789abcdef";
+		const versions = path.join(runtimeRoot, "sdk-0.3.234", "cli-2.1.234");
+		fs.mkdirSync(versions, { mode: 0o700, recursive: true });
+		folder(versions, `.${TARGET}.${gone}.${hex}.stage`);
+		folder(versions, `.${TARGET}.${process.pid}.${hex}.stage`);
+		folder(runtimeRoot, `.verify-${gone}-${hex}`);
 		folder(runtimeRoot, `.provision-${gone}-killed`);
 		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 59 });
 		for (const name of stays) folder(runtimeRoot, name);
 		folder(root, "elsewhere");
 		const link = path.join(runtimeRoot, `.provision-${gone}-linked`);
-		fs.symlinkSync(path.join(root, "elsewhere"), link);
+		fs.symlinkSync(path.join(root, "elsewhere"), link, windows ? "junction" : "dir");
 		const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
 		fs.lutimesSync(link, dayAgo, dayAgo);
 
-		await ensureClaudeRuntimeArtifact(configuration, {
+		await provisionFixture(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
 		});
 
@@ -318,6 +382,7 @@ test("what a killed download left goes, and nothing else does", () =>
 			fs.readdirSync(runtimeRoot).sort(),
 			[...stays, `.provision-${gone}-young1`, `.provision-${gone}-linked`, "sdk-0.3.234"].sort(),
 		);
+		assert.deepEqual(fs.readdirSync(versions).sort(), [`.${TARGET}.${process.pid}.${hex}.stage`, TARGET].sort());
 		assert.deepEqual(fs.readdirSync(path.join(root, "elsewhere")), ["claude-source"]);
 	}));
 
@@ -333,7 +398,7 @@ test("a leftover that can't be removed doesn't stop the download", (t) =>
 			return remove(target, options);
 		});
 
-		await ensureClaudeRuntimeArtifact(configuration, {
+		await provisionFixture(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
 		});
 
@@ -342,7 +407,7 @@ test("a leftover that can't be removed doesn't stop the download", (t) =>
 
 test("a file system that doesn't say how much is free is tried", () =>
 	withFixture(async ({ archive, configuration }) => {
-		await ensureClaudeRuntimeArtifact(configuration, {
+		await provisionFixture(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
 			readRoom: () => ({ freeBytes: null, neededBytes: 308 * MB }),
 		});
@@ -396,13 +461,13 @@ for (const [what, reason, respond] of [
 		new Response(archive.subarray(0, archive.length / 2), { status: 200 })],
 	["an archive far larger than the program", "archive_too_large", (_archive, root) => {
 		withJunk(root);
-		return new Response(packed(root, ["package/junk", "package/claude"]), { status: 200 });
+		return new Response(packed(root, ["package/junk", `package/${binary}`]), { status: 200 });
 	}],
 ]) {
 	test(`${what} ends as ${reason} and leaves nothing behind`, () =>
 		withFixture(async ({ archive, configuration, root }) => {
 			await assert.rejects(
-				ensureClaudeRuntimeArtifact(configuration, {
+				provisionFixture(configuration, {
 					fetchRequest: async () => respond(archive, root),
 				}),
 				(error) =>
@@ -421,7 +486,7 @@ for (const [what, executableSize] of [
 		withFixture(async ({ archive, configuration }) => {
 			configuration.runtimeSource.executableSize += executableSize;
 			await assert.rejects(
-				ensureClaudeRuntimeArtifact(configuration, {
+				provisionFixture(configuration, {
 					fetchRequest: async () => new Response(archive, { status: 200 }),
 				}),
 				(error) => error.reason === "source_size_mismatch",
