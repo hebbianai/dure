@@ -53,6 +53,7 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
+import { appThatStartedItIsGone, noteAppStart } from "./local-backend-app-start.mjs";
 import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
@@ -833,6 +834,7 @@ async function recoverRecordedService(descriptor, root, options) {
       startFailure: startFailure(started, descriptor, readDescriptor(root)),
     });
   }
+  noteAppStart(root, started, readDescriptor(root), environment);
   return restarted;
 }
 
@@ -1072,8 +1074,23 @@ async function ensureService(options) {
         hmuxIdentity,
       )
     ) {
-      return profileForDescriptor(existingDescriptor);
+      const profile = profileForDescriptor(existingDescriptor);
+      if (!appThatStartedItIsGone(root, existingDescriptor, options.environment)) return profile;
+      // It serves well, so it stays when no other can take its place.
+      try {
+        return await replaceService();
+      } catch (error) {
+        if (isDeepStrictEqual(readDescriptor(root), existingDescriptor) && (await pingObservation(existingDescriptor))) {
+          return profile;
+        }
+        throw error;
+      }
     }
+    return replaceService();
+  }
+
+  // Starts this installation beside the running service and puts it in its place.
+  async function replaceService() {
     const replacementIntent = guardedReplacementIntent({
       root,
       existingDescriptor,
@@ -1103,6 +1120,7 @@ async function ensureService(options) {
     if (!staged) fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
+    noteAppStart(root, started, activated, options.environment);
     const profile = profileForDescriptor(activated);
     options.onSwitch?.(profile);
     await untilTakenOver(activated);
@@ -1123,7 +1141,10 @@ async function ensureService(options) {
     controlPlaneIdentity,
     hmuxIdentity,
   );
-  if (descriptor) return profileForDescriptor(descriptor);
+  if (descriptor) {
+    noteAppStart(root, started, descriptor, options.environment);
+    return profileForDescriptor(descriptor);
+  }
   fail("recovering", { startFailure: startFailure(started, existingDescriptor, readDescriptor(root)) });
 }
 
