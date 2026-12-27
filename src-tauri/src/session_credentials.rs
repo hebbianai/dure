@@ -179,6 +179,8 @@ fn open_owned_file(path: &Path) -> Result<File, String> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error("open", error)),
     }
+    // Whatever is wrong with it is told by opening it.
+    let _ = Entry::kept_at(path);
     let file = open_without_following(path, OpenOptions::new().read(true).write(true))
         .map_err(|error| io_error("open", error))?;
     let entry = Entry::of(&file).map_err(|error| io_error("inspect", error))?;
