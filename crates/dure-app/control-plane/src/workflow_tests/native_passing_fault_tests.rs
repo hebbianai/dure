@@ -75,6 +75,11 @@ async fn cut_off() -> Claude {
 impl Claude {
     /// The wait of the Agent's open attempts is over.
     async fn wait_is_over(&self) {
+        self.wait_was_over(1).await;
+    }
+
+    /// The wait of the Agent's open attempts was over `ago_ms` ago.
+    async fn wait_was_over(&self, ago_ms: i64) {
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(self.state().store.database_path()),
         )
@@ -85,7 +90,7 @@ impl Claude {
              SET record_json = json_set(record_json, '$.resumeAtMs', ?1) \
              WHERE json_extract(record_json, '$.continuation.state') = 'not_started'",
         )
-        .bind(now_ms().unwrap() - 1)
+        .bind(now_ms().unwrap() - ago_ms)
         .execute(&pool)
         .await
         .unwrap();
@@ -206,6 +211,9 @@ async fn after_a_change_of_network_every_agent_goes_on_once_the_provider_answers
     }
     assert!(claude.prompts.requests().is_empty());
     assert!(claude.is_no_news(MINUTE_MS).await);
+    // A provider out of reach for long is news, though the agents still wait.
+    claude.wait_was_over(61 * MINUTE_MS).await;
+    assert!(!claude.is_no_news(MINUTE_MS).await);
 
     tokio::spawn(answer_each(new_network().await));
     for agent_id in &agents {

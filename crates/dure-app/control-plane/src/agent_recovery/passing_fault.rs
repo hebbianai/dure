@@ -20,6 +20,7 @@ use dure_provider_profile::transcript::{ApiError, writes_api_errors};
 use super::{LimitDecisionV1, NativeObservationV1, unread};
 use crate::ServiceState;
 use crate::account_usage::BackendHttp;
+use crate::agent_runtime_transition_apply::source_background_work::last_turn_finished_at;
 use crate::agent_runtime_transition_apply::{self, native_source_conversation};
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
@@ -36,6 +37,10 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long recovery gets to take up a new fault: a Host pass, and the time
 /// Claude gets to write its record.
 const DECIDES_WITHIN_MS: i64 = 45_000;
+/// How long after a try was due its error stays no news. One that still
+/// waits for the provider then goes on waiting, but whoever started the
+/// agent may have a way to go on without it.
+const REPAIRS_WITHIN_MS: i64 = 60 * 60 * 1_000;
 
 /// The provider error `attention_id` the Host shows, when Claude's records
 /// say that it passes.
@@ -48,9 +53,10 @@ pub(super) async fn observe(
     observed_at_ms: i64,
 ) -> NativeObservationV1 {
     let (agent_id, epoch) = (&source.agent_id, &inspection.terminal_epoch);
-    let recorded = match native_source_conversation(authority, inspection) {
+    let conversation = native_source_conversation(authority, inspection);
+    let recorded = match &conversation {
         Some(conversation) => {
-            agent_runtime_transition_apply::api_error(state, source, &conversation).await
+            agent_runtime_transition_apply::api_error(state, source, conversation).await
         }
         None => None,
     };
@@ -58,6 +64,10 @@ pub(super) async fn observe(
         Some(error) if passes(&error, observed_at_ms) => {
             // The attempt owns the episode now.
             state.native_limits.forget(agent_id);
+            let last_turn_finished_at_ms = match &conversation {
+                Some(conversation) => last_turn_finished_at(state, source, conversation).await,
+                None => None,
+            };
             return NativeObservationV1::Failure {
                 failure: AgentNativeTurnFailureV1 {
                     terminal_epoch: epoch.clone(),
@@ -68,7 +78,7 @@ pub(super) async fn observe(
                     limit_resets_at_ms: None,
                     source_credential_generation: None,
                 },
-                last_turn_finished_at_ms: None,
+                last_turn_finished_at_ms,
                 passes: true,
                 group: None,
             };
@@ -123,7 +133,12 @@ pub(crate) async fn is_repaired(
                 && Some(record.native_failure.attention_id.as_str()) == host.attention_id())
     });
     Ok(match attempt {
-        Some(attempt) => attempt.stopped().is_none(),
+        Some(attempt) => {
+            attempt.stopped().is_none()
+                && attempt
+                    .resume_at_ms()
+                    .is_some_and(|at| now_ms.saturating_sub(at) < REPAIRS_WITHIN_MS)
+        }
         None => now_ms.saturating_sub(since_ms) < DECIDES_WITHIN_MS,
     })
 }

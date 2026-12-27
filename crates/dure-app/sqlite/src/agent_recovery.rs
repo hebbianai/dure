@@ -150,11 +150,13 @@ fn jitter(digest: &[u8], span_ms: i64) -> i64 {
 
 /// How many tries in a row went on in this terminal after a passing fault
 /// and were cut off again, the last one by `failure`. A turn that completed,
-/// or a try that ran for long, ends the row.
+/// by the Host's count or the conversation's records, or a try that ran for
+/// long, ends the row.
 async fn fault_tries_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     failure: &AgentNativeTurnFailureV1,
+    last_turn_finished_at_ms: Option<i64>,
 ) -> Result<usize, DomainStoreErrorV1> {
     let newest_first = sqlx::query_scalar::<_, String>(
         "SELECT record_json FROM agent_recoveries WHERE agent_id = ?1 \
@@ -182,9 +184,10 @@ async fn fault_tries_on(
         if !repairs
             || !went_on
             || record.native_failure.turn_completed_count != failure.turn_completed_count
-            || record
-                .resume_at_ms
-                .is_none_or(|at| cut_at_ms - at > FAULT_RUN_GAP_MS)
+            || record.resume_at_ms.is_none_or(|at| {
+                cut_at_ms - at > FAULT_RUN_GAP_MS
+                    || last_turn_finished_at_ms.is_some_and(|finished| finished > at)
+            })
         {
             break;
         }
@@ -197,7 +200,8 @@ async fn fault_tries_on(
 /// Whether a recovery already waited for a reset in this terminal and no
 /// turn completed since: the continued turn, or one sent after it, failed
 /// again. The Host's count or the conversation's records can say that one
-/// did. An unknown count on either side counts as no turn completed.
+/// did. An unknown count on either side counts as no turn completed. A wait
+/// after a passing fault was for no reset.
 async fn native_waited_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
@@ -208,6 +212,7 @@ async fn native_waited_on(
         "SELECT EXISTS(SELECT 1 FROM agent_recoveries WHERE agent_id = ?1 \
         AND json_extract(record_json, '$.nativeFailure.terminalEpoch') = ?2 \
         AND json_type(record_json, '$.resumeAtMs') = 'integer' \
+        AND json_extract(record_json, '$.nativeFailure.reason') != 'provider_error' \
         AND json_extract(record_json, '$.continuation.state') != 'not_started' \
         AND (?3 IS NULL OR json_type(record_json, '$.nativeFailure.turnCompletedCount') IS NOT 'integer' \
         OR json_extract(record_json, '$.nativeFailure.turnCompletedCount') = ?3) \
@@ -613,6 +618,7 @@ async fn prepare_native_on(
             agent_id,
             observed_at_ms,
             native,
+            last_turn_finished_at_ms,
             attempt_id,
             &digest,
         )
@@ -690,6 +696,7 @@ async fn prepare_passing_fault_on(
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
     native: &AgentNativeTurnFailureV1,
+    last_turn_finished_at_ms: Option<i64>,
     attempt_id: String,
     digest: &[u8],
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
@@ -711,7 +718,7 @@ async fn prepare_passing_fault_on(
         return Ok(None);
     }
     let resume_at_ms = FAULT_WAITS_MS
-        .get(fault_tries_on(connection, agent_id, native).await?)
+        .get(fault_tries_on(connection, agent_id, native, last_turn_finished_at_ms).await?)
         .map(|wait_ms| native.observed_at_ms + wait_ms + jitter(digest, FAULT_JITTER_SPAN_MS));
     let record = AgentRecoveryAttemptV1::Native(Box::new(AgentNativeRecoveryRecordV1 {
         schema_version: 1,

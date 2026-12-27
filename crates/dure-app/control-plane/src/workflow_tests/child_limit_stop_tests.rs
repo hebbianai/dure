@@ -190,6 +190,46 @@ async fn a_child_that_failed_for_another_reason_is_not_said_to_be_at_a_limit() {
     );
 }
 
+/// A Claude terminal's provider error may be one recovery goes on after, so
+/// its lead hears of it only once recovery had the time to take it up.
+#[tokio::test]
+async fn a_lead_hears_of_a_claude_terminals_error_once_recovery_left_it() {
+    let mut run = LimitedChild::new().await;
+    let authority = run
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&run.child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(
+        &run.state,
+        &authority,
+        "ready",
+        "waiting",
+        ("error", Some("attention-3")),
+        "0",
+    );
+    let shown = run
+        .state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", authority.binding.session_id));
+    let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
+    host["provider_id"] = json!("claude");
+    host["agentRuntimeState"]["turn_failure"] = json!("provider_error");
+    fs::write(&shown, host.to_string()).unwrap();
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    let (title, _) = run
+        .message(&format!("error:{}:0:attention-3", authority.terminal_epoch))
+        .await;
+    assert_eq!(title, "fix-12 stopped on an error");
+    assert_eq!(run.told(), 1);
+}
+
 /// With recovery on, what it does with the stop decides what the lead
 /// hears, so the lead is told once it has decided: here, that it continues
 /// the child by itself after the reset.
