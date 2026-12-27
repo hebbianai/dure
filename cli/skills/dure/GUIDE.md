@@ -566,12 +566,20 @@ PROFILE being the computer's name for it. The computer passes it on only while
 its person allows relays from this backend to that one; otherwise it reports
 the message not delivered, or unsupported.
 
-## When you have too much to do
+## One session, one job
 
-Any agent can have too much to do, not only one that leads others: you compact
-your conversation often, messages come faster than you finish them, or you run
-nearly every command yourself. Don't wait to be told; when you see it, decide
-yourself whether part of your work can go to another agent:
+As far as possible, a session does one job. When a new job comes that has
+nothing to do with yours, don't take it on: give it to another agent, or start
+one with `dure run`. A small question, or a step your own job needs, is not a
+new job. When your job is done, say so, so that you can be ended.
+
+### When you have too much to do
+
+An agent that already has too much should split it. Any agent can get there,
+not only one that leads others: you compact your conversation often, messages
+come faster than you finish them, or you run nearly every command yourself.
+Don't wait to be told; when you see it, decide yourself whether part of your
+work can go to another agent:
 
 - **Several kinds of work:** give one kind away, with the agents that report to
   you about it. Choose one whole kind, not a random half.
