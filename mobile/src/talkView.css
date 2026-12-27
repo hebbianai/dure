@@ -21,6 +21,41 @@
   justify-content: flex-start;
 }
 
+/* Why an agent never got a message, then Send again: beside it where it fits,
+   else under it, and what became of the last press under both. */
+.talk__missed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  padding-bottom: 6px;
+}
+
+/* A chip as low as the other actions under a message. Its target reaches past
+   it to 44px, over the room above and below. */
+.talk__again {
+  position: relative;
+}
+
+.talk__again::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.talk__again:disabled {
+  opacity: 0.5;
+}
+
+.talk__again-note {
+  flex: 1 0 100%;
+}
+
+.talk__again-note:empty {
+  display: none;
+}
+
 /* An agent that was removed takes no message: that, and how old its messages
    are while the computer can't be reached. */
 .talk__closed {
