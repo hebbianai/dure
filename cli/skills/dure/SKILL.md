@@ -25,6 +25,8 @@ The guide also covers `dispatch.deadline.set` / `dispatch.deadline.get`
 for durable coordinator attention.
 When a new agent takes over another's work, end the old one with
 `dure stop OLD --keep`: it stays for reading and starts again only when someone asks.
+When Dure tells you that you may have too much to do, the guide's "When you
+have too much to do" says how to hand part of your work to another agent.
 Other agents and the person's programs run as the same user as you, so a signal
 can reach them. Stop only processes you started, by the process or process group
 ID you recorded when you started them: never by name or pattern (`pkill`,
