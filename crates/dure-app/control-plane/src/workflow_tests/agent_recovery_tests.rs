@@ -1,4 +1,5 @@
 mod parent_account;
+mod quota_group;
 
 use super::*;
 use crate::agent_conversation::{
@@ -370,6 +371,27 @@ async fn recovery_pool_fixture_on(
         .await
         .unwrap();
     let fail = prepare_host(&mut state, accounts_root.parent().unwrap());
+    let runtime = run_chat(&mut state, provider_id, &binding, fail);
+    for account in credential_unavailable {
+        runtime.refuse(
+            account,
+            StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                "recovery_test_credential_unavailable",
+            ),
+        );
+    }
+    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
+    (root, Arc::new(state), runtime, agent_id)
+}
+
+/// Runs the Chat `binding` on a runtime that records what it is sent.
+fn run_chat(
+    state: &mut ServiceState,
+    provider_id: ProviderIdV1,
+    binding: &AgentInteractionBindingV1,
+    fail: bool,
+) -> Arc<RecoveryRuntime> {
     let service = Arc::new(AgentConversationService::new(Arc::clone(&state.store)));
     let registry = Arc::new(AgentConversationRuntimeRegistry::default());
     let runtime = Arc::new(RecoveryRuntime {
@@ -384,15 +406,6 @@ async fn recovery_pool_fixture_on(
         kept: StdMutex::default(),
         taken: StdMutex::default(),
     });
-    for account in credential_unavailable {
-        runtime.refuse(
-            account,
-            StructuredProviderRuntimeErrorV1::new(
-                StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
-                "recovery_test_credential_unavailable",
-            ),
-        );
-    }
     registry
         .register(binding.clone(), runtime.commands.clone())
         .unwrap();
@@ -401,8 +414,7 @@ async fn recovery_pool_fixture_on(
     state.structured_runtimes = Arc::new(runtimes);
     state.agent_conversation_runtimes = Arc::clone(&registry);
     state.agent_conversations = Arc::new(AgentConversationApi::new(service.clone(), registry));
-    fail_chat(&state, binding, reset_at_ms, failed_at_ms).await;
-    (root, Arc::new(state), runtime, agent_id)
+    runtime
 }
 
 async fn fail_chat(
@@ -1063,9 +1075,10 @@ async fn switch_to_first_account(
     agent_id: &AgentIdV1,
     key: &str,
 ) -> serde_json::Value {
+    let agent = state.store.agent(agent_id).await.unwrap().unwrap();
     let policy = state
         .store
-        .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+        .provider_recovery_policy(&agent.provider_id)
         .await
         .unwrap()
         .unwrap();

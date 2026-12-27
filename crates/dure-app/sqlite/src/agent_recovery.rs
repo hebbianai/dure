@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1, AgentIdV1,
-    AgentInteractionProfileV1, AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
+    AccountRecoveryCauseV1, AgentClientMessageIdV1, AgentContinueTurnRequestV1,
+    AgentFailureObservationV1, AgentIdV1, AgentInteractionProfileV1,
+    AgentNativeFailureObservationV1, AgentNativeRecoveryContinuationV1,
     AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1, AgentRecoveryAttemptV1,
     AgentRecoveryHoldV1, AgentRecoveryPinV1, AgentRecoveryRecordV1, AgentRecoverySetAsideV1,
     AgentRecoveryStopV1, AgentRecoveryStore, AgentRuntimeSelectionV1, AgentSignedOutSwitchV1,
@@ -287,7 +288,8 @@ async fn applied_on(
     Ok(false)
 }
 
-/// The reset the failed turn's provider reported, unless an earlier wait in
+/// The reset the failed turn's provider reported, or else `quota_reset`, the
+/// one a usage reading gave a Chat's turn, unless an earlier wait in
 /// the same terminal, or in the chain of recovery turns that sent it, already
 /// ended in another limit. Only a limit resets: a signed-out login stays
 /// signed out until a person signs it in.
@@ -295,13 +297,15 @@ async fn unwaited_reset_on(
     connection: &mut SqliteConnection,
     attempt: &AgentRecoveryAttemptV1,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<Option<i64>, DomainStoreErrorV1> {
     if attempt.cause() != Some(dure_app::AccountRecoveryCauseV1::Limit) {
         return Ok(None);
     }
     match attempt {
         AgentRecoveryAttemptV1::Conversation(record) => {
-            match reported_reset_on(connection, &record.source, &record.failure).await? {
+            let reported = reported_reset_on(connection, &record.source, &record.failure).await?;
+            match reported.or(quota_reset) {
                 Some(reset)
                     if !chain_waited_on(connection, &record.source, &record.failure).await? =>
                 {
@@ -339,13 +343,14 @@ async fn settle_without_target_on(
     policy: Option<&ProviderRecoveryPolicyV1>,
     failure_code: Option<&str>,
     last_turn_finished_at_ms: Option<i64>,
+    quota_reset: Option<i64>,
 ) -> Result<(), DomainStoreErrorV1> {
     let waits = policy
         .is_some_and(|policy| policy.permits(attempt.failure_created_at_ms(), None, true))
         && !applied_on(connection, attempt).await?;
     let resume = if waits {
         let digest = Sha256::digest(attempt.attempt_id().as_bytes());
-        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms)
+        unwaited_reset_on(connection, attempt, last_turn_finished_at_ms, quota_reset)
             .await?
             .and_then(|reset| resume_after(reset, attempt.failure_created_at_ms(), &digest))
     } else {
@@ -370,7 +375,7 @@ async fn prepare_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
-    native: Option<AgentNativeFailureObservationV1<'_>>,
+    observed: Option<AgentFailureObservationV1<'_>>,
 ) -> Result<Option<AgentRecoveryAttemptV1>, DomainStoreErrorV1> {
     // Resume the saved intent even if runtime replacement is incomplete. The
     // runtime journal, rather than a new failure observation, owns that effect.
@@ -386,14 +391,18 @@ async fn prepare_on(
     }
     // A native terminal's failure is the Host's, not a timeline row: any
     // conversation attempt the Agent kept from an earlier Chat is history.
-    match native {
-        Some(native) => prepare_native_on(connection, agent_id, observed_at_ms, native).await,
-        None => Ok(
-            prepare_conversation_on(connection, agent_id, observed_at_ms)
-                .await?
-                .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
-        ),
-    }
+    let quota_reset = match observed {
+        Some(AgentFailureObservationV1::Native(native)) => {
+            return prepare_native_on(connection, agent_id, observed_at_ms, native).await;
+        }
+        Some(AgentFailureObservationV1::QuotaReset(resets_at_ms)) => Some(resets_at_ms),
+        None => None,
+    };
+    Ok(
+        prepare_conversation_on(connection, agent_id, observed_at_ms, quota_reset)
+            .await?
+            .map(|record| AgentRecoveryAttemptV1::Conversation(Box::new(record))),
+    )
 }
 
 /// Each provider's active policy, its registered accounts and those its pool
@@ -682,6 +691,7 @@ async fn prepare_native_on(
             Some(&policy),
             None,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
@@ -790,6 +800,7 @@ async fn prepare_conversation_on(
     connection: &mut SqliteConnection,
     agent_id: &AgentIdV1,
     observed_at_ms: i64,
+    quota_reset: Option<i64>,
 ) -> Result<Option<AgentRecoveryRecordV1>, DomainStoreErrorV1> {
     let Some(source) = binding_for_agent_on(connection, agent_id).await? else {
         return Ok(None);
@@ -899,7 +910,15 @@ async fn prepare_conversation_on(
     };
     let mut record = AgentRecoveryAttemptV1::Conversation(Box::new(record));
     if record.target().is_none() {
-        settle_without_target_on(connection, &mut record, Some(&policy), None, None).await?;
+        settle_without_target_on(
+            connection,
+            &mut record,
+            Some(&policy),
+            None,
+            None,
+            quota_reset,
+        )
+        .await?;
     }
     save_on(connection, &record).await?;
     Ok(record.into_conversation())
@@ -1195,6 +1214,7 @@ async fn reselect_on(
             policy.as_ref(),
             failure_code,
             last_turn_finished_at_ms,
+            None,
         )
         .await?;
     }
@@ -1531,7 +1551,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
         &'a self,
         agent_id: &'a AgentIdV1,
         observed_at_ms: i64,
-        native: Option<AgentNativeFailureObservationV1<'a>>,
+        observed: Option<AgentFailureObservationV1<'a>>,
     ) -> DomainStoreFuture<'a, Option<AgentRecoveryAttemptV1>> {
         Box::pin(async move {
             let mut transaction = self
@@ -1539,7 +1559,7 @@ impl AgentRecoveryStore for SqliteDomainStore {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| map_sqlx("prepare_agent_recovery", error))?;
-            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, native).await?;
+            let result = prepare_on(&mut transaction, agent_id, observed_at_ms, observed).await?;
             transaction
                 .commit()
                 .await
