@@ -876,29 +876,7 @@ async fn authorize_wake_locked(
     // transaction so the Agent wakes at the checkout root and every retry of
     // this wake keeps that decision (#2062).
     let clear_start_folder = if current.is_dormant() {
-        Box::pin(async {
-            match state
-                .store
-                .agent_runtime_transition_start_folder(&current.intent.operation_id)
-                .await
-                .map_err(store_error)?
-            {
-                Some(folder) => match runtime_workspace(state, &current.intent.source).await {
-                    Ok((_, root)) => Ok(tokio::task::spawn_blocking(move || {
-                        dure_git_checkout::same_checkout_subfolder(
-                            &root,
-                            std::path::Path::new(&folder),
-                        )
-                        .is_none()
-                    })
-                    .await
-                    .unwrap_or(true)),
-                    Err(_) => Ok(true),
-                },
-                None => Ok(false),
-            }
-        })
-        .await?
+        Box::pin(should_clear_dormant_start_folder(state, current)).await?
     } else {
         false
     };
@@ -916,4 +894,26 @@ async fn authorize_wake_locked(
         )
         .await
         .map_err(|error| store_error(error).into())
+}
+
+async fn should_clear_dormant_start_folder(
+    state: &ServiceState,
+    current: &AgentRuntimeTransitionRecordV1,
+) -> Result<bool, crate::BackendDispatchError> {
+    let Some(folder) = state
+        .store
+        .agent_runtime_transition_start_folder(&current.intent.operation_id)
+        .await
+        .map_err(|error| crate::BackendDispatchError::from(store_error(error)))?
+    else {
+        return Ok(false);
+    };
+    let Ok((_, root)) = runtime_workspace(state, &current.intent.source).await else {
+        return Ok(true);
+    };
+    Ok(tokio::task::spawn_blocking(move || {
+        dure_git_checkout::same_checkout_subfolder(&root, std::path::Path::new(&folder)).is_none()
+    })
+    .await
+    .unwrap_or(true))
 }
