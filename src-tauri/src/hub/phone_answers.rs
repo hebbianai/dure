@@ -161,7 +161,9 @@ pub(crate) async fn put_key_on_host(app: &tauri::AppHandle, profile_id: &str) {
         let app_data = super::commands::hub_root(app).map_err(unprepared)?;
         let machine = machine(app, profile_id).await?;
         let pinned = pin_ids(app, (profile_id, &machine)).await;
-        put_key(&app_data, &machine, false).await.and(pinned)
+        put_key(&app_data, &machine, false, &|| Ok(()))
+            .await
+            .and(pinned)
     };
     if let Err(failure) = put.await {
         eprintln!(

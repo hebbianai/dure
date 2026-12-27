@@ -576,11 +576,12 @@ async fn answer_on_server<R: Runtime>(
         hand_over(&app, &lock(&GOING_ON));
         return Ok(FolderAnswerOutcome::Stale);
     };
-    let may = || still_may(&dure_home, &phone, &permission);
+    let told = told(&held, &answer, &phone);
+    let may = move || still_may(&dure_home, &phone, &permission);
     may()?;
     let start = (server.as_str(), asked.operation_id.as_str());
     if !answer.trust {
-        return end(&app, start, &|| may().is_ok()).await;
+        return end(&app, start, may).await;
     }
     let question = FolderQuestion {
         folder: asked.folder.clone(),
@@ -588,7 +589,6 @@ async fn answer_on_server<R: Runtime>(
         account: asked.account.clone(),
     };
     // Why it may not is what the phone's outcome goes by, as for this computer.
-    let told = told(&held, &answer, &phone);
     let may = || may().map_err(|why| HostHubFailure::new(&why, why.clone()));
     let given = give_from_phone(&app, &server, &asked.operation_id, question, may).await;
     let Err(failed) = given else {
@@ -618,18 +618,30 @@ async fn answer_on_server<R: Runtime>(
     }
 }
 
-/// Ends the start for as long as the phone may answer so (`wanted`).
+/// Ends the start for as long as the phone may answer so.
 async fn end<R: Runtime>(
     app: &AppHandle<R>,
     start: (&str, &str),
-    wanted: &Wanted,
+    may: impl Fn() -> Result<(), String> + Send + Sync + 'static,
 ) -> Result<FolderAnswerOutcome, String> {
-    let ended = settle(app, start, "end", Some(wanted)).await;
+    let ended = settle(app, start, "end", Some(&move || may().is_ok())).await;
     publish(app, start.0).await;
     match ended {
         Ok(_) => Ok(FolderAnswerOutcome::Ended),
         Err(code) if not_given(&code) == NotGiven::Lost => Ok(FolderAnswerOutcome::Unconfirmed),
         Err(code) => Err(code),
+    }
+}
+
+/// What came of an answer: one that took too long may still take effect.
+fn in_time(
+    answered: Result<FolderAnswerOutcome, BackendFailure>,
+) -> Result<FolderAnswerOutcome, String> {
+    match answered {
+        Err(late) if late.code == BackendFailure::deadline_exceeded().code => {
+            Ok(FolderAnswerOutcome::Unconfirmed)
+        }
+        answered => answered.map_err(|failure| failure.code),
     }
 }
 
@@ -650,13 +662,7 @@ impl<R: Runtime> AppFolderAnswers<R> {
                     .await
                     .map_err(failure)
             };
-            return match wait_for(ROUND_TRIP_DEADLINE, answered) {
-                // It may still take effect.
-                Err(late) if late.code == BackendFailure::deadline_exceeded().code => {
-                    Ok(FolderAnswerOutcome::Unconfirmed)
-                }
-                answered => answered.map_err(|failure| failure.code),
-            };
+            return in_time(wait_for(ROUND_TRIP_DEADLINE, answered));
         }
         let held = wait_for(ROUND_TRIP_DEADLINE, async move {
             read(&app, HERE).await.map_err(failure)
@@ -679,11 +685,10 @@ impl<R: Runtime> AppFolderAnswers<R> {
             }
             Answered::End(start) => {
                 let (phone, permission) = (phone.clone(), permission.clone());
-                wait_for(ROUND_TRIP_DEADLINE, async move {
-                    let wanted = || still_may(&dure_home, &phone, &permission).is_ok();
-                    end(&app, (HERE, &start), &wanted).await.map_err(failure)
-                })
-                .map_err(|failure| failure.code)
+                in_time(wait_for(ROUND_TRIP_DEADLINE, async move {
+                    let may = move || still_may(&dure_home, &phone, &permission);
+                    end(&app, (HERE, &start), may).await.map_err(failure)
+                }))
             }
         }
     }

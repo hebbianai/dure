@@ -335,6 +335,11 @@ fn what_a_server_did_not_confirm_is_not_called_refused() {
     ] {
         assert_eq!(not_given(code), means, "{code}");
     }
+    assert_eq!(
+        in_time(Err(BackendFailure::deadline_exceeded())),
+        Ok(FolderAnswerOutcome::Unconfirmed)
+    );
+    assert_eq!(in_time(Err(failure("x".into()))), Err("x".to_owned()));
     let waits = json!({
         "state": "retry_required",
         "recovery": { "error_code": "agent_spawn_waiting_for_folder_trust" },
