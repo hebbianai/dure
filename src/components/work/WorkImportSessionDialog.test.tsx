@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	launchLocal: vi.fn(),
 	launchRemote: vi.fn(),
 	message: vi.fn(),
+	census: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: mocks.message }));
@@ -25,6 +26,9 @@ vi.mock("@/lib/agents/providerConversationDiscovery", () => ({
 vi.mock("@/lib/sessions/launch/discoveredConversationLaunch", () => ({
 	launchDiscoveredLocalConversationPane: mocks.launchLocal,
 	launchDiscoveredRemoteConversationPane: mocks.launchRemote,
+}));
+vi.mock("@/lib/hmux/identity/hmuxControlPlaneCensusObservation", () => ({
+	requestHmuxControlPlaneCensus: mocks.census,
 }));
 
 import {
@@ -98,6 +102,9 @@ beforeEach(() => {
 		conversationId: "local-conv-1",
 	});
 	mocks.launchRemote.mockResolvedValue({ id: "agent-remote-1" });
+	mocks.census.mockRejectedValue(
+		new Error("hmux_discovery_census_worker_failed"),
+	);
 });
 
 afterEach(() => {
@@ -213,11 +220,14 @@ describe("WorkImportSessionDialog (#4620)", () => {
 			}),
 		);
 
-		expect(
-			await screen.findByRole("dialog", {
-				name: t("sessions.remoteResume.title"),
-			}),
-		).toBeTruthy();
+		const confirmDialog = await screen.findByRole("dialog", {
+			name: t("sessions.remoteResume.title"),
+		});
+		expect(confirmDialog.textContent).toContain("Build Mac");
+		expect(confirmDialog.textContent).toContain("agent@build.test");
+		expect(confirmDialog.textContent).toContain("/srv/product");
+		expect(confirmDialog.textContent).toContain("new pane");
+		expect(mocks.message).not.toHaveBeenCalled();
 
 		// Canceling the SSH confirmation keeps the importer dialog open.
 		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
@@ -229,6 +239,9 @@ describe("WorkImportSessionDialog (#4620)", () => {
 			).toBeNull(),
 		);
 		expect(onOpenChange).not.toHaveBeenCalledWith(false);
+		expect(mocks.launchRemote).not.toHaveBeenCalled();
+		expect(useStore.getState().projects).toEqual([]);
+		expect(useStore.getState().agents).toEqual([]);
 
 		// Confirming launches the remote session and closes the importer dialog.
 		fireEvent.click(
@@ -309,5 +322,161 @@ describe("WorkImportSessionDialog (#4620)", () => {
 		expect(useStore.getState().uiPrefs.sessionsViewOptions.paneFilter).toBe(
 			"all",
 		);
+	});
+
+	it("keeps a failed remote SSH session launch retryable in the confirmation dialog", async () => {
+		mocks.listProviderConversations.mockResolvedValue([
+			{
+				provider: "codex",
+				id: "remote-conv-retry",
+				title: "Retry remote rollout",
+				mtime: Date.now() / 1000,
+				cwd: "/srv/product/.worktrees/rollout",
+				repositoryRoot: "/srv/product",
+				resumeCapability: "exact",
+				executionLocation: "ssh",
+				hostId: "build-mac",
+				workingDirectoryAvailable: true,
+			},
+		]);
+		mocks.launchRemote.mockRejectedValueOnce(
+			new Error("remote_transport_failed"),
+		);
+		const onOpenChange = vi.fn();
+		render(<WorkImportSessionDialog open onOpenChange={onOpenChange} />);
+
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: /Details.*Retry remote rollout/i,
+			}),
+		);
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: /Review SSH setup.*Retry remote rollout/i,
+			}),
+		);
+		await screen.findByRole("dialog", {
+			name: t("sessions.remoteResume.title"),
+		});
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("sessions.remoteResume.confirmAction"),
+			}),
+		);
+
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain("remote_transport_failed");
+		expect(alert.textContent).toContain("No pane was opened");
+		expect(
+			screen
+				.getByRole("button", {
+					name: t("sessions.remoteResume.confirmAction"),
+				})
+				.hasAttribute("disabled"),
+		).toBe(false);
+		expect(onOpenChange).not.toHaveBeenCalledWith(false);
+	});
+
+	it("filters out sessions open in exact panes and supports bulk collapse/expand without census", async () => {
+		const now = Date.now() / 1000;
+		useStore.setState({
+			projects: [
+				{
+					id: "project-open",
+					name: "repo-a",
+					path: "/repo-a",
+					kind: "local" as const,
+					isRepo: true,
+				},
+			],
+			agents: [
+				{
+					id: "agent-open",
+					name: "open-agent",
+					provider: "claude" as const,
+					projectId: "project-open",
+					worktreePath: "/repo-a",
+					branch: "main",
+					sessionId: "runtime-open",
+					sessionKind: "pty" as const,
+					conversationId: "conversation-open",
+				},
+			],
+			agentActivity: { "agent-open": "exited" },
+			layouts: {
+				"desktop-active": {
+					panels: {
+						"agent:agent-open": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "agent-open" } },
+						},
+					},
+				},
+			},
+		});
+		mocks.listProviderConversations.mockResolvedValue([
+			{
+				provider: "claude",
+				id: "conversation-open",
+				title: "Alpha open pane",
+				mtime: now,
+				cwd: "/repo-a",
+				repositoryRoot: "/repo-a",
+				resumeCapability: "exact",
+				executionLocation: "local",
+				workingDirectoryAvailable: true,
+			},
+			{
+				provider: "codex",
+				id: "conversation-closed",
+				title: "Zulu closed pane",
+				mtime: now - 1,
+				cwd: "/repo-b",
+				repositoryRoot: "/repo-b",
+				resumeCapability: "exact",
+				executionLocation: "local",
+				workingDirectoryAvailable: true,
+			},
+		]);
+
+		render(<WorkImportSessionDialog open onOpenChange={vi.fn()} />);
+		await screen.findByRole("article", { name: /Alpha open pane/ });
+		expect(mocks.census).not.toHaveBeenCalled();
+
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: "Session view options" }),
+			{ button: 0, ctrlKey: false },
+		);
+		fireEvent.click(screen.getByRole("menuitem", { name: "Collapse all" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("article", { name: /Alpha open pane/ })).toBeNull(),
+		);
+
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: "Session view options" }),
+			{ button: 0, ctrlKey: false },
+		);
+		fireEvent.click(screen.getByRole("menuitem", { name: "Expand all" }));
+		expect(await screen.findByRole("article", { name: /Alpha open pane/ })).toBeTruthy();
+
+		fireEvent.pointerDown(
+			screen.getByRole("button", { name: "Session view options" }),
+			{ button: 0, ctrlKey: false },
+		);
+		fireEvent.pointerMove(screen.getByRole("menuitem", { name: "Filter" }), {
+			pointerType: "mouse",
+		});
+		fireEvent.click(
+			await screen.findByRole("menuitemradio", {
+				name: "Exclude sessions open in panes",
+			}),
+		);
+
+		expect(await screen.findByRole("article", { name: /Zulu closed pane/ })).toBeTruthy();
+		expect(screen.queryByRole("article", { name: /Alpha open pane/ })).toBeNull();
+		expect(useStore.getState().uiPrefs.sessionsViewOptions.paneFilter).toBe(
+			"exclude_open",
+		);
+		expect(mocks.census).not.toHaveBeenCalled();
 	});
 });

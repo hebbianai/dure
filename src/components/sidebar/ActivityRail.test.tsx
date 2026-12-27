@@ -37,6 +37,7 @@ import {
 	hmuxSessionMetadataFixture,
 	managedAgentFixture,
 } from "@/test/agentFixtures";
+import { hoverHint } from "@/test/tooltip";
 import {
 	closeUpdateCard,
 	resetUpdateNotices,
@@ -618,7 +619,7 @@ describe("ActivityRail", () => {
 		expect(button.innerHTML).not.toContain("M9 18c-4.51 2-5-2-7-2");
 	});
 
-	it("folds optional rail tabs in basic mode while keeping Sessions and Source control visible", () => {
+	it("folds optional rail tabs in basic mode while keeping Files and Source control visible", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
 		}));
@@ -632,7 +633,7 @@ describe("ActivityRail", () => {
 		// Work, the overview of every agent, is never folded.
 		expect(screen.getByRole("button", { name: t("work.title") })).toBeTruthy();
 		expect(
-			screen.getByRole("button", { name: t("common.session") }),
+			screen.getByRole("button", { name: t("common.file") }),
 		).toBeTruthy();
 		expect(
 			screen.getByRole("button", { name: t("common.plugin") }),
@@ -646,16 +647,16 @@ describe("ActivityRail", () => {
 		).toBe("true");
 	});
 
-	it("keeps a persisted Sessions selection active in basic mode", () => {
+	it("keeps a persisted Files selection active in basic mode", () => {
 		useStore.setState((state) => ({
 			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
 		}));
-		useWindowSidebarStore.setState({ open: true, tab: "recovery" });
+		useWindowSidebarStore.setState({ open: true, tab: "files" });
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 
 		expect(
 			screen
-				.getByRole("button", { name: t("common.session") })
+				.getByRole("button", { name: t("common.file") })
 				.getAttribute("aria-pressed"),
 		).toBe("true");
 		expect(
@@ -665,27 +666,18 @@ describe("ActivityRail", () => {
 		).toBe("false");
 	});
 
-	it.each(["basic", "production"])("opens and toggles SSH without existing hosts under %s policy", (policy) => {
-		if (policy === "production") vi.stubEnv("PROD", true);
-		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
-			sshHosts: [],
-			projects: [],
-		}));
-		useWindowSidebarStore.setState({ open: false, tab: "spaces" });
+	it("shows Settings and its dynamic platform shortcut in the Settings gear tooltip (#4646)", async () => {
+		setLang("en");
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
 
-		const ssh = screen.getByRole("button", { name: "SSH" });
-		act(() => ssh.click());
-		expect(useWindowSidebarStore.getState().tab).toBe("ssh");
-		expect(useWindowSidebarStore.getState().open).toBe(true);
-		expect(ssh.getAttribute("aria-pressed")).toBe("true");
-		expect(ssh.getAttribute("aria-expanded")).toBe("true");
-		act(() => ssh.click());
-		expect(useWindowSidebarStore.getState().tab).toBe("ssh");
-		expect(useWindowSidebarStore.getState().open).toBe(false);
-		expect(ssh.getAttribute("aria-pressed")).toBe("true");
-		expect(ssh.getAttribute("aria-expanded")).toBe("false");
+		const settingsButton = screen.getByRole("button", {
+			name: t("sidebar.rail.settings"),
+		});
+		expect(settingsButton.getAttribute("aria-label")).toBe("Settings");
+		expect(settingsButton.getAttribute("aria-label")).not.toContain("MCP");
+
+		const hint = await hoverHint(settingsButton);
+		expect(hint).toMatch(/^Settings \((⌘,|Ctrl\+,)\)$/);
 	});
 	describe("on a rail nobody arranged (#2847, #4620)", () => {
 		beforeEach(() => {
@@ -746,18 +738,16 @@ describe("ActivityRail", () => {
 			);
 			expect(await openMore()).toEqual([
 				t("common.space"),
-				t("common.session"),
 				t("common.file"),
-				"SSH",
 				t("common.sourceControl"),
 				t("automations.title"),
 				"GitHub",
 				t("common.plugin"),
 			]);
-			fireEvent.click(screen.getByRole("menuitem", { name: t("common.session") }));
-			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "recovery", open: true });
-			expect(useStore.getState().uiPrefs.railViews.recovery).toBeUndefined();
-			expect(screen.queryByRole("button", { name: t("common.session") })).toBeNull();
+			fireEvent.click(screen.getByRole("menuitem", { name: t("common.file") }));
+			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "files", open: true });
+			expect(useStore.getState().uiPrefs.railViews.files).toBeUndefined();
+			expect(screen.queryByRole("button", { name: t("common.file") })).toBeNull();
 
 			expect(await openMore()).toContain("GitHub");
 			fireEvent.click(screen.getByRole("menuitem", { name: "GitHub" }));
@@ -862,7 +852,7 @@ describe("ActivityRail", () => {
 		});
 
 		it("puts the chip on More while the open view is off the rail", () => {
-			useWindowSidebarStore.setState({ open: true, tab: "recovery" });
+			useWindowSidebarStore.setState({ open: true, tab: "files" });
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			const more = screen.getByRole("button", { name: t("sidebar.rail.more") });
 			const work = screen.getByRole("button", { name: t("work.title") });
