@@ -483,22 +483,14 @@ pub(super) async fn load_or_admit_with_activation(
         )?;
 
         let provider = target_provider.as_ref().unwrap_or(&source.provider_id);
-        let changes_login = target_provider.is_some()
-            || source.execution_profile.reference_id() != target_execution_profile.reference_id();
-        let starts_terminal = matches!(kind, TransitionKind::NativeTarget)
-            && (changes_login
-                || source_already_stopped
-                || activation.wakes_after_stop()
-                || source.interaction_profile != body.target_interaction_profile);
-        if starts_terminal
-            && state
-                .credential_profiles
-                .first_setup_open(provider, &target_execution_profile)
-                .await
+        let profile = &target_execution_profile;
+        let mode = body.target_interaction_profile;
+        let wake = source_already_stopped || activation.wakes_after_stop();
+        if state
+            .first_setup_blocks(&source, provider, profile, mode, wake)
+            .await
         {
-            return Err(state
-                .first_setup_refusal(&target_execution_profile, true)
-                .await);
+            return Err(state.first_setup_refusal(profile, true).await);
         }
 
         // Only into a terminal session, whose first prompt says what became

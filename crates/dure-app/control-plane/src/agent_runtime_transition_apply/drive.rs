@@ -79,13 +79,9 @@ pub(super) async fn drive_prepared(
     // check first setup. Recheck before replay can stop the source.
     let intent = &transition.intent;
     if prepared_profile.is_none()
-        && (transition.state == AgentRuntimeTransitionStateV1::Admitted
-            || transition.permits_target_effects())
-        && (!intent.keeps_source_login()
-            || intent.source.interaction_profile != intent.target_interaction_profile
-            || (transition.permits_target_effects() && transition.deferred_target.is_some()))
+        && transition.state == AgentRuntimeTransitionStateV1::Admitted
         && let Some(error) = state
-            .first_setup_on_resume(intent)
+            .first_setup_on_resume(intent, false)
             .await
             .map_err(store_error)?
     {
@@ -312,11 +308,16 @@ async fn start_target(
     prepared: Option<PreparedProviderCredentialLaunchV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     let intent = &transition.intent;
+    let source = &intent.source;
+    let provider = intent.target_provider_id();
+    let login = &intent.target_execution_profile;
+    let mode = intent.target_interaction_profile;
+    let waking = transition.deferred_target.is_some();
     let profile = match prepared {
         Some(profile) => profile,
         None if state
             .store
-            .agent_runs_in_cloud(&intent.source.agent_id)
+            .agent_runs_in_cloud(&source.agent_id)
             .await
             .map_err(|error| TargetStartFailure::retryable(store_error(error)))? =>
         {
@@ -325,12 +326,21 @@ async fn start_target(
                 .map_err(structured_target_failure)?;
             return record_structured_target(state, transition, binding, None).await;
         }
+        None if state
+            .first_setup_blocks(source, provider, login, mode, waking)
+            .await =>
+        {
+            return Err(TargetStartFailure::repair(
+                AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                crate::provider_credential_profile::FIRST_SETUP_OPEN,
+            ));
+        }
         None => prepare_target(state, intent)
             .await
             .map_err(|error| credential_failure(&error))?,
     };
     account_conversations::share(state, transition).await?;
-    match intent.target_interaction_profile {
+    match mode {
         AgentInteractionProfileV1::NativeCli => {
             native::start_target(state, transition, profile).await
         }

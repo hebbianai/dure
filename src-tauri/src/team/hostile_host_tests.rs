@@ -374,6 +374,7 @@ fn a_channel_the_host_calls_a_direct_conversation_is_not_listed_nor_written_in()
             client_id: fresh_client_id().unwrap(),
             ask: None,
             answers: None,
+            replaces: None,
             signed: None,
         };
         let wrote = zoe.send_change(&harbor.zoes(), command, None, None, now_ms());
@@ -878,6 +879,7 @@ fn a_direct_conversation_between_two_others_is_never_listed_counted_alerted_or_s
         client_id: fresh_client_id().unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     };
     let wrote = zoe.send_change(&kept, command, None, None, now_ms());

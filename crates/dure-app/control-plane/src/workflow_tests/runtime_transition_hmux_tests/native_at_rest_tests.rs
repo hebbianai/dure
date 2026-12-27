@@ -13,7 +13,7 @@ use dure_app::{
     AgentRuntimeAtRestChangeV1, AgentRuntimeAtRestRowV1, AgentRuntimeAtRestStore,
     AgentRuntimeLaunchSelectionV1,
 };
-use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
+use hmux_client::{AgentCompaction, AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
 pub(super) const SLEEPS: &str = "#!/bin/sh\nexec sleep 300\n";
 pub(super) const MODEL: &str = "gpt-6-astra";
@@ -222,6 +222,11 @@ async fn a_busy_agent_keeps_the_change_and_takes_it_once_at_rest() {
     assert_eq!(hmux.requests().len(), 1);
 
     rests(&hmux, &source);
+    // A manual /compact between turns still holds off --when-idle.
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Started);
+    assert_eq!(look(&state, &agent_id).await, Tried::Waits);
+    assert!(hmux.session(&source).same_generation(&original));
+    state_reporter::compaction(&hmux, &source, AgentCompaction::Ended);
     assert_eq!(look(&state, &agent_id).await, Tried::Applied);
     let current = projection(&state, &agent_id).await;
     assert_eq!(current["state"], "stable", "{current}");
@@ -922,6 +927,7 @@ async fn a_held_prompt_waits_for_the_change_its_agent_keeps() {
         &state,
         &dure_app_sqlite::NativeTerminalAgentV1 {
             agent_id: agent_id.clone(),
+            provider_id: selection(&state, &agent_id).await.provider_id,
             recovery_candidate: false,
             unfinished_attempt: false,
             reads_quota_groups: false,

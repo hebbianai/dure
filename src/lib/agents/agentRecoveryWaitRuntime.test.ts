@@ -255,7 +255,7 @@ describe("recovery waits", () => {
 				],
 			]),
 		);
-		expect(facts.limitsReached).toEqual({ agy: 70 });
+		expect(facts.limitsReached).toEqual({ agy: limit });
 		// Recovery never moves it, so there is nothing to turn on or off.
 		expect(facts.kept).toEqual({ a: false });
 	});
@@ -291,7 +291,7 @@ describe("recovery waits", () => {
 			waits: {},
 			signedOutSwitches: {},
 			unknown: {},
-			limitsReached: { a: 50 },
+			limitsReached: { a: limit("a", 50) },
 		});
 	});
 

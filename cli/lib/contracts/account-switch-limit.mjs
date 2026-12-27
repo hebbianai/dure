@@ -1,10 +1,16 @@
 import { validAccountLimit } from "./launch-account.mjs";
 
+/** As quota_family_word in provider_quota_group.rs. */
+export function quotaFamilyWord(model) {
+  const word = typeof model === "string" && model.match(/[a-zA-Z]+/u)?.[0].toLowerCase();
+  return word && word.length > 1 ? word : null;
+}
+
 /** Agy names the model's first family word in exactly one quota group.
  * Shared with Rust through testdata/provider-quota-group-v1.json. */
 export function quotaGroupForModel(model, groups) {
-  const word = typeof model === "string" && model.match(/[a-zA-Z]+/u)?.[0].toLowerCase();
-  if (!word || word.length < 2) return null;
+  const word = quotaFamilyWord(model);
+  if (!word) return null;
   const named = groups.filter((group) => group.toLowerCase().split(/[^a-z0-9]+/u).includes(word));
   return named.length === 1 ? named[0] : null;
 }

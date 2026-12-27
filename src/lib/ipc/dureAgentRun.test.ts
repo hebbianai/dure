@@ -396,6 +396,7 @@ describe("Dure Agent Run transport", () => {
 	it.each([
 		["Work login", "Work login"],
 		["/private/other@example.com", "Unnamed login"],
+		["this account", "Unnamed login"],
 		["acc-work", "Unnamed login"],
 	])("names a late first setup without suggesting another start (%s)", async (name, expected) => {
 		const original = currentLang();

@@ -31,7 +31,7 @@
 //! route that would require an interactive password fail without introducing a
 //! second preflight interpretation of the desktop credential state.
 
-use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
+use super::authorized_keys::{self, AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
 use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
 use crate::key_removal::Connections;
@@ -50,8 +50,46 @@ pub(crate) const DEFAULT_REMOTE_HMUX: &str = "\"$HOME/.local/bin/hmux\"";
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ApplyRequest {
     pub(crate) version: u32,
-    /// The exact `authorized_keys` line to append.
     pub(crate) entry: String,
+    /// Shared withdrawal in v2 restores an existing line, never a missing one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) replace_only: bool,
+    /// Exact restricted option fields for this key, including older custom commands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) recorded_options: Vec<String>,
+}
+
+impl ApplyRequest {
+    /// Validate before either local edit, including entries from a saved
+    /// pairing. A comment containing the option names is never sufficient.
+    fn validate(&self, remove: bool) -> Result<(), String> {
+        let line = &self.entry;
+        if (self.replace_only && (!remove || self.version != ACCESS_VERSION))
+            || line.contains(['\n', '\r'])
+            || !authorized_keys::is_restricted(line)
+            || self.recorded_options.iter().any(|options| {
+                options.contains(['\n', '\r']) || !authorized_keys::restricted_options(options)
+            })
+        {
+            return Err("refusing an authorized_keys line that is not a single restricted forced-command entry".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn pairing(entry: &str, recorded_options: Vec<String>) -> Self {
+        Self {
+            version: APPLY_PROTOCOL_VERSION,
+            entry: entry.to_owned(),
+            replace_only: false,
+            recorded_options,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Installation {
+    Managed,
+    Unmanaged,
 }
 
 /// What the remote (or local) applier reports back.
@@ -63,6 +101,8 @@ pub(crate) struct ApplyReceipt {
     pub(crate) authorized_keys_path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) connections: Option<Connections>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) unmanaged: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -75,22 +115,72 @@ struct WireApplyReceipt<'a> {
 }
 
 pub(crate) const APPLY_PROTOCOL_VERSION: u32 = 1;
+pub(super) const ACCESS_VERSION: u32 = 2;
+pub(crate) const ACCESS_CAPABILITY: &str = "pairing_access_v1";
+
+pub(super) enum RemoteError {
+    IdentityChanged(String),
+    Other(String),
+}
+
+impl From<String> for RemoteError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<RemoteError> for String {
+    fn from(error: RemoteError) -> Self {
+        match error {
+            RemoteError::IdentityChanged(message) | RemoteError::Other(message) => message,
+        }
+    }
+}
+
+impl RemoteError {
+    fn ssh(failure: &Failure, message: String) -> Self {
+        if failure.refused.is_some() {
+            Self::IdentityChanged(message)
+        } else {
+            Self::Other(message)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Mutation<'a> {
+    Add(Option<&'a str>),
+    Remove(Option<&'a str>),
+    ReleaseShared(Option<&'a str>, &'a ApplyRequest),
+}
 
 /// Applies an entry to this machine's `authorized_keys`.
 ///
 /// Shared by the laptop's own row and by every remote invocation, which is the
 /// whole point: the byte rules are implemented and tested exactly once.
-pub(crate) fn apply_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
+pub(crate) fn apply_locally(
+    home: &std::path::Path,
+    request: &ApplyRequest,
+) -> Result<ApplyReceipt, String> {
+    request.validate(false)?;
     let file = AuthorizedKeysFile::in_home(home);
-    let change = file
-        .append(entry)
+    let (change, connections) = file
+        .append(
+            &request.entry,
+            &request.recorded_options,
+            request.version == APPLY_PROTOCOL_VERSION,
+            || crate::key_removal::raise(home, Instant::now() + super::REMOVAL_WAIT),
+        )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
-        version: APPLY_PROTOCOL_VERSION,
+        version: request.version,
         installed: true,
-        already_present: change == AppliedChange::AlreadyPresent,
+        // A separate personal entry can coexist with a managed rewrite.
+        already_present: change != AppliedChange::Written && connections.is_none(),
         authorized_keys_path: file.path().display().to_string(),
-        connections: None,
+        // Released v1 readers only expect connection results on removal.
+        connections: connections.filter(|_| request.version == ACCESS_VERSION),
+        unmanaged: Some(change == AppliedChange::Unmanaged),
     })
 }
 
@@ -105,20 +195,29 @@ pub(crate) fn serialize_wire_receipt(
 }
 
 /// Removes an entry from this machine's `authorized_keys`.
-pub(crate) fn revoke_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
+pub(crate) fn revoke_locally(
+    home: &std::path::Path,
+    request: &ApplyRequest,
+) -> Result<ApplyReceipt, String> {
+    request.validate(true)?;
     let file = AuthorizedKeysFile::in_home(home);
     let deadline = Instant::now() + super::REMOVAL_WAIT;
     let (change, connections) = file
-        .remove(entry, deadline, || {
-            crate::key_removal::raise(home, deadline)
-        })
+        .remove(
+            &request.entry,
+            &request.recorded_options,
+            request.replace_only,
+            deadline,
+            || crate::key_removal::raise(home, deadline),
+        )
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
-        version: APPLY_PROTOCOL_VERSION,
-        installed: change == AppliedChange::Written,
-        already_present: change == AppliedChange::AlreadyPresent,
+        version: request.version,
+        installed: change == Some(AppliedChange::Written),
+        already_present: change == Some(AppliedChange::AlreadyPresent),
         authorized_keys_path: file.path().display().to_string(),
         connections: Some(connections),
+        unmanaged: Some(change == Some(AppliedChange::Unmanaged)),
     })
 }
 
@@ -146,10 +245,10 @@ pub(crate) trait AuthorizedKeyInstaller {
     fn install(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String>;
+    ) -> Result<Installation, String>;
 }
 
 /// The shipped installer: in-process for this laptop, `ssh` for everything else.
@@ -176,46 +275,36 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
     fn install(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<bool, String> {
-        if matches!(&host.target, HostTarget::ThisLaptop) {
+    ) -> Result<Installation, String> {
+        let receipt = if matches!(&host.target, HostTarget::ThisLaptop) {
             let pin = self.this_laptop_pin.as_deref().ok_or_else(|| {
                 "refusing to install this laptop without its observed SSH host-key pin".to_string()
             })?;
             before_mutation(pin)?;
-            return apply_locally(&self.home, entry).map(|receipt| receipt.installed);
-        }
-        let request = serde_json::to_string(&ApplyRequest {
-            version: APPLY_PROTOCOL_VERSION,
-            entry: entry.to_string(),
-        })
-        .map(|request| format!("{request}\n"))
-        .map_err(|error| format!("could not encode the install request: {error}"))?;
-        let remote_arguments = [self.remote_hmux.as_str(), "pair", "apply-authorized-key"];
-        // The phone is given the saved address, so the key goes there or
-        // nowhere. Revoking needs no such check: it asks for the recorded key.
-        let route = self
-            .ssh
-            .require_saved_destination(host, &remote_arguments, deadline)?;
-        let keys = keys_to_ask_for(&route.known_host)?;
-        let stdout = self
-            .ssh
-            .run_authenticated(
+            Some(apply_locally(&self.home, request)?)
+        } else {
+            self.remote(
                 host,
-                &remote_arguments,
-                &request,
+                Mutation::Add(None),
+                request,
                 deadline,
-                Candidates {
-                    route: &route,
-                    keys: &keys,
-                    asking: Asking::AsThePhone,
-                },
-                |pin| before_mutation(pin.as_str()),
+                before_mutation,
+            )?
+        };
+        let receipt = receipt.filter(|receipt| receipt.installed).ok_or_else(|| {
+            format!(
+                "{} did not confirm that the pairing key is installed",
+                host.name
             )
-            .map_err(|failure| install_refusal(&failure, &route.known_host))?;
-        parse_receipt(&stdout, host).map(|receipt| receipt.installed)
+        })?;
+        Ok(if receipt.unmanaged == Some(true) {
+            Installation::Unmanaged
+        } else {
+            Installation::Managed
+        })
     }
 }
 
@@ -223,52 +312,165 @@ impl SshExecInstaller {
     pub(crate) fn revoke(
         &self,
         host: &InventoryHost,
-        entry: &str,
+        request: &ApplyRequest,
         expected_host_key_fingerprint: Option<&str>,
+        replacement: Option<&ApplyRequest>,
     ) -> Result<ApplyReceipt, String> {
-        if matches!(&host.target, HostTarget::ThisLaptop) {
-            return revoke_locally(&self.home, entry);
+        let receipt = if matches!(&host.target, HostTarget::ThisLaptop) {
+            revoke_locally(&self.home, replacement.unwrap_or(request))?
+        } else {
+            let mutation = match replacement {
+                Some(restore) => Mutation::ReleaseShared(expected_host_key_fingerprint, restore),
+                None => Mutation::Remove(expected_host_key_fingerprint),
+            };
+            self.remote(host, mutation, request, None, &mut |_| Ok(()))?
+                .ok_or_else(|| "The server did not confirm the key change".to_string())?
+        };
+        if receipt.unmanaged == Some(true) {
+            return Err(super::devices::UNMANAGED.into());
         }
-        let request = serde_json::to_string(&ApplyRequest {
-            version: APPLY_PROTOCOL_VERSION,
-            entry: entry.to_string(),
-        })
-        .map_err(|error| format!("could not encode the revoke request: {error}"))?;
-        // A key is reported removed only by the server that proved it holds
-        // the key recorded for it.
-        let marker = entry.split_whitespace().last().unwrap_or(entry);
-        let (route, key) = self
-            .recorded_key(host, expected_host_key_fingerprint)
-            .map_err(|unchecked| unchecked.refusal(marker))?;
-        let remote_arguments = [self.remote_hmux.as_str(), "pair", "remove-authorized-key"];
+        Ok(receipt)
+    }
+
+    /// A switch requires both an explicit capability and a versioned
+    /// mutation. None means an unsupported switch.
+    /// Older servers keep separate lines, so they still need their original
+    /// exact-line revoke when a pairing is retired.
+    pub(super) fn remote(
+        &self,
+        host: &InventoryHost,
+        mutation: Mutation<'_>,
+        request: &ApplyRequest,
+        deadline: Option<Instant>,
+        before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
+    ) -> Result<Option<ApplyReceipt>, RemoteError> {
+        let marker = request
+            .entry
+            .split_whitespace()
+            .last()
+            .unwrap_or(&request.entry);
+        let (verb, route, keys, asking) = match mutation {
+            Mutation::Add(pin) => {
+                let verb = "apply-authorized-key";
+                let route = self.ssh.require_saved_destination(
+                    host,
+                    &[&self.remote_hmux, "pair", verb],
+                    deadline,
+                )?;
+                let mut keys = keys_to_ask_for(&route.known_host)?;
+                if let Some(expected) = pin {
+                    keys.retain(|key| key.fingerprint == expected);
+                    if keys.is_empty() {
+                        return Err(RemoteError::IdentityChanged(
+                            "The recorded host key is no longer trusted".into(),
+                        ));
+                    }
+                }
+                (verb, route, keys, Asking::AsThePhone)
+            }
+            Mutation::Remove(pin) | Mutation::ReleaseShared(pin, _) => {
+                let (route, key) = self.recorded_key(host, pin).map_err(|unchecked| {
+                    let message = unchecked.refusal(marker);
+                    match unchecked.remedy {
+                        Remedy::TrustTheRecordedKey => RemoteError::IdentityChanged(message),
+                        _ => RemoteError::Other(message),
+                    }
+                })?;
+                (
+                    "remove-authorized-key",
+                    route,
+                    vec![key],
+                    Asking::ForTheKeyTried,
+                )
+            }
+        };
+        let candidates = Candidates {
+            route: &route,
+            keys: &keys,
+            asking,
+        };
+        let request = if request.version == ACCESS_VERSION
+            || matches!(mutation, Mutation::ReleaseShared(..))
+        {
+            let capabilities = self
+                .ssh
+                .run_authenticated(
+                    host,
+                    &[&self.remote_hmux, "capabilities"],
+                    "",
+                    deadline,
+                    candidates,
+                    |_| Ok(()),
+                )
+                .map_err(|failure| RemoteError::ssh(&failure, failure.message.clone()))?;
+            let supports_access = capabilities.lines().any(|line| line == ACCESS_CAPABILITY);
+            match (mutation, supports_access) {
+                (Mutation::ReleaseShared(_, restore), true) => restore,
+                (Mutation::ReleaseShared(..), false) => request,
+                (_, false) => return Ok(None),
+                (_, true) => request,
+            }
+        } else {
+            request
+        };
+        let input = serde_json::to_string(request)
+            .map_err(|error| format!("could not encode the pairing request: {error}"))?;
         let stdout = self
             .ssh
             .run_authenticated(
                 host,
-                &remote_arguments,
-                &format!("{request}\n"),
-                None,
-                Candidates {
-                    route: &route,
-                    keys: std::slice::from_ref(&key),
-                    asking: Asking::ForTheKeyTried,
-                },
-                |_| Ok(()),
+                &[&self.remote_hmux, "pair", verb],
+                &format!("{input}\n"),
+                deadline,
+                candidates,
+                |pin| before_mutation(pin.as_str()),
             )
             .map_err(|failure| {
-                if failure.refused.is_none() {
-                    return failure.message;
-                }
-                // ssh's own last line already ends its sentence.
-                format!(
-                    "{}. Nothing was removed there. If that server no longer has the key \
-                     recorded for it ({}), remove the line ending `{marker}` from its \
-                     authorized_keys by hand",
-                    failure.message.trim_end_matches('.'),
-                    key.fingerprint
+                RemoteError::ssh(
+                    &failure,
+                    match mutation {
+                        Mutation::Add(_) => install_refusal(&failure, &route.known_host),
+                        _ if failure.refused.is_none() => failure.message.clone(),
+                        _ => format!(
+                            "{}. Nothing was removed there. If that server no longer has the key \
+                 recorded for it ({}), remove the line ending `{marker}` from its \
+                 authorized_keys by hand",
+                            failure.message.trim_end_matches('.'),
+                            keys[0].fingerprint
+                        ),
+                    },
                 )
             })?;
-        parse_receipt(&stdout, host)
+        let receipt = parse_receipt(&stdout, host, request.version)?;
+        if request.version == ACCESS_VERSION {
+            let confirmed = match mutation {
+                Mutation::Add(_) => {
+                    receipt.installed
+                        && (!receipt.already_present || receipt.connections.is_none())
+                        && receipt.unmanaged.is_some()
+                }
+                Mutation::ReleaseShared(..) => {
+                    // Both flags are false when no managed line remains to restore.
+                    receipt.unmanaged == Some(false)
+                        && !(receipt.installed && receipt.already_present)
+                        && receipt.connections.is_some()
+                }
+                Mutation::Remove(_) => {
+                    receipt.connections.is_some()
+                        && match receipt.unmanaged {
+                            Some(true) => true,
+                            Some(false) => receipt.installed != receipt.already_present,
+                            None => false,
+                        }
+                }
+            };
+            if !confirmed {
+                return Err(RemoteError::Other(
+                    "The server did not confirm the key change".into(),
+                ));
+            }
+        }
+        Ok(Some(receipt))
     }
 }
 
@@ -400,7 +602,7 @@ fn keys_to_ask_for(known_host: &KnownHost) -> Result<Vec<HostKey>, String> {
 /// The last non-empty line, not the whole stream: a login shell that prints a
 /// banner before the forced program runs is common, and treating that banner as
 /// a parse failure would report a *successful* install as a failed one.
-fn parse_receipt(stdout: &str, host: &InventoryHost) -> Result<ApplyReceipt, String> {
+fn parse_receipt(stdout: &str, host: &InventoryHost, version: u32) -> Result<ApplyReceipt, String> {
     let line = stdout
         .lines()
         .rev()
@@ -419,9 +621,9 @@ fn parse_receipt(stdout: &str, host: &InventoryHost) -> Result<ApplyReceipt, Str
             first_line(line)
         )
     })?;
-    if receipt.version != APPLY_PROTOCOL_VERSION {
+    if receipt.version != version {
         return Err(format!(
-            "{} runs an hmux that speaks pairing apply version {} rather than {APPLY_PROTOCOL_VERSION}",
+            "{} runs an hmux that speaks pairing apply version {} rather than {version}",
             host.host, receipt.version
         ));
     }
@@ -464,7 +666,7 @@ mod tests {
              {\"version\":1,\"installed\":true,\"already_present\":false,\
              \"authorized_keys_path\":\"/home/k/.ssh/authorized_keys\",\
              \"host_key_fingerprint\":null}\n";
-        let receipt = parse_receipt(stdout, &remote("auto")).unwrap();
+        let receipt = parse_receipt(stdout, &remote("auto"), APPLY_PROTOCOL_VERSION).unwrap();
         assert!(receipt.installed);
     }
 
@@ -476,6 +678,7 @@ mod tests {
             already_present: false,
             authorized_keys_path: "/home/k/.ssh/authorized_keys".into(),
             connections: None,
+            unmanaged: None,
         };
         let encoded = serialize_wire_receipt(&receipt, Some("SHA256:legacy")).unwrap();
         let wire: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -485,14 +688,14 @@ mod tests {
 
     #[test]
     fn a_server_with_no_hmux_says_so_instead_of_reporting_a_parse_error() {
-        let error = parse_receipt("", &remote("auto")).unwrap_err();
+        let error = parse_receipt("", &remote("auto"), APPLY_PROTOCOL_VERSION).unwrap_err();
         assert!(error.contains("provision-hmux-remote"), "{error}");
     }
 
     #[test]
     fn a_receipt_from_a_mismatched_protocol_version_is_refused() {
         let stdout = r#"{"version":9,"installed":true,"already_present":false,"authorized_keys_path":"x","host_key_fingerprint":null}"#;
-        let error = parse_receipt(stdout, &remote("auto")).unwrap_err();
+        let error = parse_receipt(stdout, &remote("auto"), APPLY_PROTOCOL_VERSION).unwrap_err();
         assert!(error.contains("version 9"), "{error}");
     }
 
@@ -526,7 +729,10 @@ mod tests {
         let installed = installer
             .install(
                 &host,
-                "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                &ApplyRequest::pairing(
+                    "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                    vec![],
+                ),
                 None,
                 &mut |pin| {
                     observed = Some(pin.to_owned());
@@ -535,7 +741,7 @@ mod tests {
             )
             .unwrap();
 
-        assert!(installed);
+        assert_eq!(installed, Installation::Managed);
         assert_eq!(observed.as_deref(), Some(approved.as_str()));
     }
 
@@ -558,7 +764,10 @@ mod tests {
         let error = installer
             .install(
                 &host,
-                "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                &ApplyRequest::pairing(
+                    "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1",
+                    vec![],
+                ),
                 None,
                 &mut |_| Ok(()),
             )
@@ -572,13 +781,14 @@ mod tests {
     fn applying_locally_is_idempotent_and_reports_which_it_was() {
         let home = tempfile::tempdir().unwrap();
         let entry = "command=\"x\",restrict ssh-ed25519 AAAA hmux-pairing:d1";
-        let first = apply_locally(home.path(), entry).unwrap();
+        let request = ApplyRequest::pairing(entry, vec![]);
+        let first = apply_locally(home.path(), &request).unwrap();
         assert!(!first.already_present);
-        let second = apply_locally(home.path(), entry).unwrap();
+        let second = apply_locally(home.path(), &request).unwrap();
         assert!(second.already_present);
-        assert!(revoke_locally(home.path(), entry).unwrap().installed);
+        assert!(revoke_locally(home.path(), &request).unwrap().installed);
         assert!(
-            !revoke_locally(home.path(), entry).unwrap().installed,
+            !revoke_locally(home.path(), &request).unwrap().installed,
             "a second revoke removed nothing and must say so"
         );
     }

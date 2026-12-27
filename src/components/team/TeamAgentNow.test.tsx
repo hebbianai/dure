@@ -126,6 +126,15 @@ afterEach(() => {
 });
 
 describe("TeamAgentNow", () => {
+	it("times compaction independently of the unanswered message", () => {
+		runsHere("working", { state: "working" });
+		useStore.setState({ sessionAgentRuntimeState: {
+			"session-helper": { ...runtime(undefined, false), compactingSinceUnixMs: Date.now() - 125_000 },
+		} });
+		shows();
+		expect(line()).toBe(`${t("common.compactingConversation")}·${compactDuration([[2, "minute"]])}`);
+	});
+
 	it("says the agent works, as its mark names it: how long the person's message waits, then its program's words", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
@@ -236,7 +245,17 @@ describe("TeamAgentNow", () => {
 		cleanup();
 		runsHere("error");
 		reportsError(now);
-		useAgentAttention.setState({ recoveryWaits: {}, recoveryLimits: { "agent-helper": at } });
+		useAgentAttention.setState({
+			recoveryWaits: {},
+			recoveryLimits: {
+				"agent-helper": {
+					agentId: "agent-helper",
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-1",
+					resetsAtMs: at,
+				},
+			},
+		});
 		shows();
 		expect(line()).toBe(t("agents.row.limitReached", { time: clockTimeLabel(at, currentLang(), now) }));
 		cleanup();

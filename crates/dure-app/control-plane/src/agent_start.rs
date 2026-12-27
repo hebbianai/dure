@@ -47,6 +47,11 @@ struct Start {
     name: Option<String>,
     #[serde(default)]
     prepare_only: bool,
+    /// The caller knows that nobody is at this start to answer its provider:
+    /// `dure run` in a script (`agent_spawn.unattended.v1`). Never recorded,
+    /// so a start that goes on once a person trusted its folder is theirs.
+    #[serde(default)]
+    unattended: bool,
     #[serde(flatten)]
     launch: Map<String, Value>,
 }
@@ -469,7 +474,11 @@ pub(crate) async fn start(
         apply,
         crate::folder_questions::UntrustedFolder::AskFromStart,
         dure_app::AgentStartCauseV1::Request,
-        Attendance::Recorded,
+        if incoming.unattended {
+            Attendance::Nobody
+        } else {
+            Attendance::Recorded
+        },
     )
     .await?;
     let mut result = applied;

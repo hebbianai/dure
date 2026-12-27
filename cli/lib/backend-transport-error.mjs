@@ -247,5 +247,5 @@ function firstSetupRefusal({ code, details }) {
   const reason = "Antigravity's first setup is still open for " + login + ".";
   return details?.unchanged
     ? "Nothing changed. " + reason + " Start an agent on it without a task and answer its questions in its terminal. Then try again."
-    : reason + " Start this one as a Chat.";
+    : reason + " Start this one as a Chat (--runtime chat).";
 }

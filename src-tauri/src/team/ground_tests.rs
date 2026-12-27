@@ -75,6 +75,7 @@ fn said(at: &Conversation, client: &str) -> Command {
         client_id: ClientId::new(client).unwrap(),
         ask: None,
         answers: None,
+        replaces: None,
         signed: None,
     }
 }

@@ -966,7 +966,7 @@ struct FixtureLauncher {
     calls: Arc<AtomicUsize>,
 }
 
-type GateReport = (String, Option<AgentSpawnStartupGateKindV1>);
+type GateReport = (String, AgentSpawnStartupGateKindV1);
 
 #[derive(Clone, Default)]
 struct RecordingLauncher {
@@ -1011,7 +1011,7 @@ impl crate::workflow_launch::CredentialAwareWorkflowSessionLauncher for Recordin
     fn report_startup_gate(
         &self,
         session: WorkflowSessionGenerationV1,
-        gate: Option<AgentSpawnStartupGateKindV1>,
+        gate: AgentSpawnStartupGateKindV1,
     ) -> crate::workflow_launch::StartupGateReportFuture<'_> {
         self.startup_gates
             .lock()
@@ -2941,7 +2941,7 @@ async fn claude_spawn_into_an_untrusted_folder_reports_the_trust_prompt_to_the_h
         *launcher.startup_gates.lock().unwrap(),
         vec![(
             session_id.to_string(),
-            Some(AgentSpawnStartupGateKindV1::WorkspaceTrust)
+            AgentSpawnStartupGateKindV1::WorkspaceTrust
         )]
     );
     assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
@@ -4116,7 +4116,7 @@ async fn a_late_first_setup_is_named_only_by_prompt_delivery() {
 }
 
 #[tokio::test]
-async fn first_setup_without_a_task_reports_input_required_to_the_host() {
+async fn first_setup_without_a_task_leaves_the_question_to_antigravity() {
     launch_at_first_setup(false).await;
 }
 
@@ -4202,7 +4202,6 @@ async fn launch_at_first_setup(task: bool) {
             ..
         }
     )));
-    let reports = launcher.startup_gates.lock().unwrap();
-    assert!(matches!(reports.as_slice(), [(_, None)]));
+    assert!(launcher.startup_gates.lock().unwrap().is_empty());
     assert_eq!(deliverer.calls.load(Ordering::SeqCst), 0);
 }

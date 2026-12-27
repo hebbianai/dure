@@ -606,6 +606,7 @@ const PROMPT_WAITS = {
   providerError: "it is stopped at an error or a limit",
   turnFailed: "it is stopped at an error or a limit",
   asleep: "it is asleep",
+  antigravitySetup: "Antigravity's first setup is still open",
   loginAtLimit: "its login is at its usage limit",
   couldNotStart: (agentId) => `it couldn't be started; dure runtime get ${agentId} says why`,
   providerStarting: "it is starting",

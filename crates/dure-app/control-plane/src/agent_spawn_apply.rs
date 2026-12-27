@@ -1077,33 +1077,22 @@ async fn execute_prepared_stage(
                         execution,
                         dure_app::native_runtime_ref(&session.session_id, &session.terminal_epoch),
                     );
-                    // A brief the Host types is the delivery's to watch, and
-                    // nobody reports its gate: to the Host a report that
-                    // input is required is the provider's own stop at
-                    // sign-in, which would refuse the brief it holds. Claude
-                    // Code 2.1.346 and later report their folder-trust dialog
-                    // themselves, and the Host raises its own wait for a
-                    // question the launch named.
+                    // Only report gates for a prompt carried by the command.
+                    // A synthetic input request can cause the Host to reject
+                    // a brief it holds for delivery. Antigravity reports and
+                    // clears its own setup question, even without a task.
                     if provider_state_preparer
                         .first_setup_open(&receipt.plan.request)
                         .await
                     {
-                        // Only delivery names the stop. Even a taskless terminal
-                        // needs the Host to tell the person it is waiting.
                         startup_gate = None;
                         delivery_only = true;
-                        let _ = launcher.report_startup_gate(session.clone(), None).await;
                     } else if launch_prompt_carried {
                         if let Some(gate) = &startup_gate {
-                            // The Host owns what the agent is doing. Without
-                            // this report it shows a merely waiting agent
-                            // while the provider sits on a question only a
-                            // person can answer. A Host that cannot take the
-                            // report leaves the spawn receipt as the only
-                            // evidence.
-                            let _ = launcher
-                                .report_startup_gate(session.clone(), Some(gate.kind))
-                                .await;
+                            // If the Host misses this question, the receipt
+                            // still records it.
+                            let report = launcher.report_startup_gate(session.clone(), gate.kind);
+                            let _ = report.await;
                         } else {
                             match stop_ahead_of_prompt(*launcher, &receipt, &session, true).await {
                                 Some(FirstPromptStop::Gate(gate)) => startup_gate = Some(gate),
@@ -1226,10 +1215,7 @@ async fn execute_prepared_stage(
                     )
                     .await
                     .unwrap_or_default();
-                    let login = name
-                        .as_deref()
-                        .or(request.execution_profile.reference_id())
-                        .unwrap_or("the default account");
+                    let login = name.as_deref().unwrap_or("this account");
                     (
                         crate::provider_credential_profile::FIRST_SETUP_OPEN,
                         format!(

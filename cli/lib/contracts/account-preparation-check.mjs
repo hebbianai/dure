@@ -48,5 +48,6 @@ export function firstSetupLogin({ accountName, accountId, detail } = {}) {
   const name = typeof detail === "string"
     ? /^Antigravity's first setup is still open for (.{1,128})\. Answer its questions in the agent's terminal\./u.exec(detail)?.[1]
     : accountName;
+  if (detail && name === "this account") return;
   return typeof name === "string" && name !== accountId && /^[^/\\@\p{Cc}]{1,128}$/u.test(name) ? name : undefined;
 }

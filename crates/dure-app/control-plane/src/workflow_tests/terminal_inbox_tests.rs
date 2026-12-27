@@ -1146,3 +1146,21 @@ async fn a_prompt_for_an_agent_that_could_not_be_started_says_so_and_starts_it_o
         signed_out
     );
 }
+
+#[tokio::test]
+async fn a_scheduled_prompt_says_why_first_setup_keeps_its_agent_asleep() {
+    let (_root, mut state, launcher, asleep, _) =
+        hibernated_native("check-in-setup", "antigravity").await;
+    make_fixture_mutation_authority(&mut state);
+    check_in(&state, &asleep.intent.source.agent_id).await;
+    schedule_runtime::tick(&state, 120_000).await.unwrap();
+    assert_eq!(
+        occurrence(&state).await.launch_state,
+        dure_app::ScheduleLaunchStateV1::Pending
+    );
+    assert!(launcher.requests().is_empty());
+    assert_eq!(
+        waits_on(&state).await,
+        json!({"state":"unavailable","errorCode":"antigravity_first_setup_open"})
+    );
+}

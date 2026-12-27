@@ -98,7 +98,7 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
     fn report_startup_gate(
         &self,
         _session: WorkflowSessionGenerationV1,
-        _gate: Option<AgentSpawnStartupGateKindV1>,
+        _gate: AgentSpawnStartupGateKindV1,
     ) -> StartupGateReportFuture<'_> {
         Box::pin(async { Ok(()) })
     }
@@ -189,6 +189,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
+        compaction: None,
     }
 }
 
@@ -323,7 +324,7 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
     fn report_startup_gate(
         &self,
         session: WorkflowSessionGenerationV1,
-        _gate: Option<AgentSpawnStartupGateKindV1>,
+        _gate: AgentSpawnStartupGateKindV1,
     ) -> StartupGateReportFuture<'_> {
         let runtime_executable = self.runtime_executable.clone();
         let discovery_root = self.discovery_root.clone();
@@ -721,6 +722,7 @@ mod launch_prompt_tests {
             activity,
             attention,
             attention_since_unix_ms: None,
+            compacting_since_unix_ms: None,
             attention_id: (attention != Attention::None).then(|| "attention-1".into()),
             source: hmux_client::AgentRuntimeStateSource::ProviderEvent,
             turn_completed_count: turns.into(),
@@ -2623,7 +2625,7 @@ mod late_host_tests {
         };
 
         HmuxWorkflowSessionLauncher::new(host.runtime(), host.path().join("discovery"))
-            .report_startup_gate(session, Some(AgentSpawnStartupGateKindV1::WorkspaceTrust))
+            .report_startup_gate(session, AgentSpawnStartupGateKindV1::WorkspaceTrust)
             .await
             .unwrap();
 

@@ -422,6 +422,9 @@ describe("a schedule that sends its prompt to an agent that exists (#3508)", () 
 			expect(said(terminal(patch))).toBe(
 				text(`automations.agentPrompt.waits.${reason}`),
 			);
+		expect(said({ ...waits, runtime: {
+			state: "unavailable", observedAtMs: 3, errorCode: "antigravity_first_setup_open",
+		} })).toBe(text("ipc.dureRun.antigravitySchedule"));
 		const asleep = { state: "unavailable", observedAtMs: 3, errorCode: "schedule_runtime_sleeping" };
 		expect(said({ ...waits, runtime: asleep })).toBe(
 			text("automations.agentPrompt.waits.asleep"),

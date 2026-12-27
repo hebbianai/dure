@@ -2206,6 +2206,15 @@ describe("Run account switching", () => {
   /** A switch the backend refused with `code`, and `message` when given,
    * then read once: as the runtime was before it, or as `after(f)` shows it
    * then. */
+  it("says once that a switch refused for Antigravity first setup changed nothing", async () => {
+    const message = "Nothing changed. Antigravity's first setup is still open for Work. Start an agent on it without a task and answer its questions in its terminal. Then try again.";
+    const { report, text } = await switchRefused("antigravity_first_setup_open", undefined, message,
+      { accountName: "Work", unchanged: true, disposition: "terminal" });
+    expect(report.accountSwitch.error.message).toBe(message);
+    expect(text).toContain(message);
+    expect(text).not.toContain("Nothing was stopped or switched.");
+  });
+
   async function switchRefused(code, after, message, details = {}) {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();

@@ -328,7 +328,7 @@ describe("agent spawn query contract", () => {
       },
     });
     const words = "Antigravity's first setup is still open for " + (id ? "Work login" : "the default account") +
-      ". Start this one as a Chat.";
+      ". Start this one as a Chat (--runtime chat).";
     expect(report.error.message).toBe(words);
     expect(formatAgentSpawnQuery(report)).toContain(words);
     expect(JSON.stringify(report)).not.toContain("other@example.com");
@@ -341,6 +341,9 @@ describe("agent spawn query contract", () => {
       details: { disposition: "terminal", accountName: "Work login", accountId: "acc-work", unchanged: true },
     }).remoteMessage).toBe(message);
     expect(occurrenceStatus({ launchState: "failed", errorCode: code })).toContain("Antigravity's first setup");
+    expect(occurrenceStatus({ launchState: "pending", agentId: "resting", runtime: {
+      state: "unavailable", errorCode: code, observedAtMs: 1,
+    } })).toBe("Waiting for a turn of agent resting: Antigravity's first setup is still open");
   });
 
   it("names the planned login when first setup opens between preview and apply", async () => {
@@ -4643,10 +4646,11 @@ describe("Run preview deadlines", () => {
   afterEach(() => vi.useRealTimers());
 
   // Exercise the transport's profile cap as well as the command's deadline.
-  async function run(answers, { newAgent = true, listProjects = false, ...options } = {}) {
+  async function run(answers, { newAgent = true, listProjects = false, offers = [], ...options } = {}) {
     vi.useFakeTimers();
     const capabilities = newAgent ? ["agent_spawn.start.v1"] : ["agent_spawn.preview.v2", "agent_spawn.apply"];
     if (listProjects) capabilities.push("projects.list");
+    capabilities.push(...offers);
     const { profile } = managedLocalCatalog(temporaryRoot(), capabilities);
     profile.deadlineMs = 10_000;
     const calls = [];
@@ -4686,6 +4690,13 @@ describe("Run preview deadlines", () => {
     expect(profile.deadlineMs).toBe(10_000);
     return { calls, report, warnings };
   }
+
+  it("tells a backend that takes it that nobody attends a script's start", async () => {
+    const told = async (unattended, offers) => (await run([], { unattended, offers })).calls.map(({ body }) => body.unattended);
+    expect(await told(true, ["agent_spawn.unattended.v1"])).toEqual([true, true]);
+    expect(await told(true, [])).toEqual([undefined, undefined]);
+    expect(await told(false, ["agent_spawn.unattended.v1"])).toEqual([undefined, undefined]);
+  });
 
   const waiting = [{ line: "Waiting for the backend to preview the Run...\n", at: 3_000 }];
 

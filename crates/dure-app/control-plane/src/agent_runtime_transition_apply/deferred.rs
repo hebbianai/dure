@@ -858,7 +858,7 @@ async fn authorize_wake_locked(
     let intent = &current.intent;
     if current.is_dormant()
         && let Some(error) = state
-            .first_setup_on_resume(intent)
+            .first_setup_on_resume(intent, true)
             .await
             .map_err(store_error)?
     {

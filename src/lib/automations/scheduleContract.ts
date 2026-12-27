@@ -258,6 +258,7 @@ const PROMPT_WAITS: Record<string, string> = {
 	providerError: "automations.agentPrompt.waits.stopped",
 	turnFailed: "automations.agentPrompt.waits.stopped",
 	asleep: "automations.agentPrompt.waits.asleep",
+	antigravitySetup: "ipc.dureRun.antigravitySchedule",
 	loginAtLimit: "automations.agentPrompt.waits.loginAtLimit",
 	couldNotStart: "automations.agentPrompt.waits.couldNotStart",
 	providerStarting: "automations.agentPrompt.waits.starting",
