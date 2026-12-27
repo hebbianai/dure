@@ -7,8 +7,10 @@ export function realPath(path) {
 }
 
 // Node's Windows stat has synthetic Unix modes and uids and cannot inspect
-// ACLs. The backend checks those, including the home and its own folders.
-// lstat still identifies links and junctions, and a file must have one name.
+// access lists, so there this proves only that nothing is a link and that a
+// file has one name. Who may write is decided by the person's profile, where
+// the home is, and by the backend, which refuses a home that others can change;
+// this CLI reads its records before that. The gateway checks who owns the pipe.
 export function ownerOnly(stat, platform = process.platform, uid = process.getuid?.()) {
   if (platform === "win32") return !stat.isSymbolicLink() && (!stat.isFile() || Number(stat.nlink) === 1);
   return (Number(stat.mode) & 0o077) === 0 && (uid === undefined || BigInt(stat.uid) === BigInt(uid));
@@ -18,9 +20,10 @@ export function ownerDirectory(stat, platform = process.platform) {
   return stat.isDirectory() && !stat.isSymbolicLink() && ownerOnly(stat, platform);
 }
 
-/** Bundled programs are allowed to be readable by other accounts. */
+/** Bundled programs are allowed to be readable by other accounts, and to have
+ * another name, as one that Cargo built has. */
 export function regularProgram(stat, platform = process.platform) {
-  return stat.isFile() && (platform === "win32" ? ownerOnly(stat, platform) : (Number(stat.mode) & 0o111) !== 0);
+  return stat.isFile() && (platform === "win32" || (Number(stat.mode) & 0o111) !== 0);
 }
 
 export function writableByOthers(stat, platform = process.platform) {
@@ -38,8 +41,9 @@ export function syncDirectory(path, platform = process.platform) {
   }
 }
 
-/** A scanner or reader on Windows may briefly hold a file without delete sharing. */
-export function retryOwnerWrite(operation, platform = process.platform) {
+/** Another program on Windows, such as a scanner or one replacing the file, may
+ * briefly hold a file so that it can be neither read nor replaced. */
+export function retryWhileHeld(operation, platform = process.platform) {
   for (let delay = 5; ; delay *= 2) {
     try {
       return operation();

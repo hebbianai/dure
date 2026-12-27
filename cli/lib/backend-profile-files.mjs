@@ -1,4 +1,4 @@
-import { retryOwnerWrite } from "./owner-file.mjs";
+import { retryWhileHeld } from "./owner-file.mjs";
 import { mkdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -345,7 +345,7 @@ function removeProfileEntry(catalogPath, profileId) {
   if (profiles.length > 0) {
     replaceOwnerStateFile(catalogPath, catalogSource(profiles, document), source);
   } else if (readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES) === source) {
-    retryOwnerWrite(() => unlinkSync(catalogPath));
+    retryWhileHeld(() => unlinkSync(catalogPath));
   } else {
     fail("backend_profiles_config_changed");
   }
@@ -365,7 +365,7 @@ function removeProfileEntry(catalogPath, profileId) {
  * was one. */
 function removePinnedCopy(path) {
   try {
-    retryOwnerWrite(() => unlinkSync(path));
+    retryWhileHeld(() => unlinkSync(path));
     return true;
   } catch (error) {
     if (error?.code === "ENOENT") return false;

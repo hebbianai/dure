@@ -13,7 +13,7 @@ import { closeSync, openSync, readFileSync, readSync, unlinkSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { retryOwnerWrite } from "./owner-file.mjs";
+import { retryWhileHeld } from "./owner-file.mjs";
 import { spawn } from "./program-launch.mjs";
 
 export const SERVICE_POLL_MS = 40;
@@ -67,7 +67,7 @@ function closeReport(report) {
   closeSync(report.fd);
   if (report.path) {
     try {
-      retryOwnerWrite(() => unlinkSync(report.path));
+      retryWhileHeld(() => unlinkSync(report.path));
     } catch {
       // Best effort if the service still has stderr open at the deadline.
     }
@@ -145,38 +145,28 @@ export function startFailure(started, descriptorBefore, descriptorNow) {
 export async function untilServiceReady(
   started,
   observe,
-  options = {},
+  { now = Date.now, sleep = wait, platform = process.platform } = {},
 ) {
-  try {
-    return await pollService(started, observe, options);
-  } finally {
-    started.closeReport?.();
-  }
-}
-
-async function pollService(started, observe, { now = Date.now, sleep = wait, platform = process.platform }) {
-  // A Windows launcher can leave a service outside its caller's job. Its
-  // successful exit says nothing about readiness or the serving process ID.
-  const windows = platform === "win32";
   const limit = started === ALREADY_RUNNING ? SERVICE_READY_MS : serviceStartLimitMs(platform);
   const startedAtMs = now();
   let runningAtMs = startedAtMs;
   const ownerHeld = () => started.exitStatus?.() === GENERATION_RUNNING_STATUS;
   const remainingMs = () => Math.max(1, startedAtMs + limit - now());
-  const failed = () => windows && !started.running() && !ownerHeld() && started.exitStatus?.() !== 0;
-  for (;;) {
-    await sleep(SERVICE_POLL_MS);
-    if (failed() || (windows && now() - startedAtMs >= limit)) return null;
-    if (started.running()) runningAtMs = now();
-    const service = await observe(remainingMs);
-    const nowMs = now();
-    if (failed() || (windows && nowMs - startedAtMs >= limit)) return null;
-    if (service) return service;
-    if (
-      nowMs - startedAtMs >= limit ||
-      (!windows && !ownerHeld() && nowMs - runningAtMs >= EXITED_SERVICE_READY_MS)
-    ) {
-      return null;
+  try {
+    for (;;) {
+      await sleep(SERVICE_POLL_MS);
+      if (started.running()) runningAtMs = now();
+      const service = await observe(remainingMs);
+      if (service) return service;
+      const nowMs = now();
+      if (
+        nowMs - startedAtMs >= limit ||
+        (!ownerHeld() && nowMs - runningAtMs >= EXITED_SERVICE_READY_MS)
+      ) {
+        return null;
+      }
     }
+  } finally {
+    started.closeReport?.();
   }
 }

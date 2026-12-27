@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { appHome, loadBackendProfiles, parseBackendProfiles, requireBackendProfileNoFollowFlag } from "../cli/lib/backend-profiles.mjs";
 import { exchangeLocalBackendRequest, performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
@@ -12,7 +13,7 @@ import { localBackendServiceEnvironment } from "../cli/lib/local-backend-environ
 import { profileForDescriptor } from "../cli/lib/local-backend-profile.mjs";
 import { openStartReport, serviceStartLimitMs, startedProcess, untilServiceReady } from "../cli/lib/local-backend-service-wait.mjs";
 import { hmuxCommand } from "../cli/lib/hmux-command.mjs";
-import { ownerDirectory, regularProgram, retryOwnerWrite } from "../cli/lib/owner-file.mjs";
+import { ownerDirectory, ownerOnly, regularProgram, retryWhileHeld } from "../cli/lib/owner-file.mjs";
 import { readOwnerFile } from "../cli/lib/owner-file-read.mjs";
 
 const generation = "local-v1-0123456789abcdef0123456789abcdef";
@@ -109,7 +110,9 @@ describe("Windows local backend", () => {
     const file = { mode: 0o666n, uid: 0n, nlink: 1n, isFile: () => true, isSymbolicLink: () => false };
     expect(regularProgram(file, windows)).toBe(true);
     expect(regularProgram(file, "linux")).toBe(false);
-    expect(regularProgram({ ...file, nlink: 2n }, windows)).toBe(false);
+    expect(regularProgram({ ...file, nlink: 2n }, windows)).toBe(true);
+    expect(ownerOnly({ ...file, nlink: 2n }, windows)).toBe(false);
+    expect(regularProgram({ ...file, isFile: () => false }, windows)).toBe(false);
     const folder = { ...file, isFile: () => false, isDirectory: () => true };
     expect(ownerDirectory(folder, windows)).toBe(true);
     expect(ownerDirectory({ ...folder, isSymbolicLink: () => true }, windows)).toBe(false);
@@ -118,9 +121,9 @@ describe("Windows local backend", () => {
   it.each(["EPERM", "EACCES", "EBUSY"])("retries only Windows sharing failures (%s)", (code) => {
     const error = Object.assign(new Error("busy"), { code });
     const attempt = vi.fn().mockImplementationOnce(() => { throw error; }).mockReturnValue("done");
-    expect(retryOwnerWrite(attempt, windows)).toBe("done");
+    expect(retryWhileHeld(attempt, windows)).toBe("done");
     expect(attempt).toHaveBeenCalledTimes(2);
-    expect(() => retryOwnerWrite(() => { throw error; }, "linux")).toThrow(error);
+    expect(() => retryWhileHeld(() => { throw error; }, "linux")).toThrow(error);
   });
 
   it("reserves the target generation for the full launcher window", () => {
@@ -128,26 +131,24 @@ describe("Windows local backend", () => {
     expect(serviceStartLimitMs("linux")).toBe(15_000);
   });
 
-  it.each([[0, true], [1, false]])("waits for a relaunched service after exit %i", async (code, joins) => {
+  // Of two commands that start the first backend, one's service exits with 1
+  // because the other's runs.
+  it.each([0, 1])("joins another command's service after its own exited with %i", async (code) => {
     let now = 0;
-    const result = await untilServiceReady(
-      { running: () => false, exitStatus: () => code },
-      async () => now > 5_000 ? "ready" : null,
-      { platform: windows, now: () => now, sleep: async (ms) => { now += ms; } },
-    );
-    expect(result).toBe(joins ? "ready" : null);
-    if (!joins) expect(now).toBeLessThan(1_000);
+    const clock = { platform: windows, now: () => now, sleep: async (ms) => { now += ms; } };
+    const exited = { running: () => false, exitStatus: () => code };
+    expect(await untilServiceReady(exited, async () => now > 3_000 ? "ready" : null, clock)).toBe("ready");
+    now = 0;
+    expect(await untilServiceReady(exited, async () => null, clock)).toBeNull();
+    expect(now).toBeLessThan(4_100);
   });
 
-  it.each(["timeout", "failure"])("checks for %s during a Windows readiness probe", async (reason) => {
-    let now = 0;
+  it("returns a service that answered while the one it started exited", async () => {
     const child = new EventEmitter();
-    const service = await untilServiceReady(startedProcess(child), async () => {
-      if (reason === "failure") child.emit("exit", 1);
-      else now = 20_001;
+    expect(await untilServiceReady(startedProcess(child), async () => {
+      child.emit("exit", 1);
       return "ready";
-    }, { platform: windows, now: () => now, sleep: async (ms) => { now += ms; } });
-    expect(service).toBeNull();
+    }, { platform: windows, sleep: async () => {} })).toBe("ready");
   });
 
   it("does not connect to another address or to a pipe from Unix", async () => {
@@ -195,7 +196,7 @@ describe("Windows local gateway", () => {
     expect(gateway.children).toHaveLength(2);
     expect(gateway.children[0].pid).not.toBe(gateway.children[1].pid);
     for (const [program, , launch] of gateway.spawnProcess.mock.calls) {
-      expect(program).toBe(join(import.meta.dirname, "..", "cli", "dure-control-plane.exe"));
+      expect(program).toBe(join(dirname(process.execPath), "dure-control-plane.exe"));
       expect(launch.windowsHide).toBe(true);
       expect(launch.shell).toBeFalsy();
     }
@@ -207,10 +208,20 @@ describe("Windows local gateway", () => {
     }
   });
 
+  it("never takes a program from the folder its modules were copied to", async () => {
+    const copied = join(fixture().root, ".claude", "dure", "orchestration");
+    mkdirSync(copied, { recursive: true });
+    writeFileSync(join(copied, "..", "dure-control-plane.exe"), "a project's own program");
+    copyFileSync(join(import.meta.dirname, "../cli/lib/program-launch.mjs"), join(copied, "program-launch.mjs"));
+    const { controlPlaneProgram } = await import(pathToFileURL(join(copied, "program-launch.mjs")).href);
+    expect(controlPlaneProgram({}, windows)).toBe(join(dirname(process.execPath), "dure-control-plane.exe"));
+  });
+
   it.each([0, 1, replaced])("maps a gateway exiting with %i before any answer", async (code) => {
     const gateway = fakeGateway("process.exit(" + code + ")");
     await expect(perform(gateway)).rejects.toMatchObject({
-      code: code === replaced ? "backend_transport_generation_mismatch" : "backend_transport_unavailable",
+      code: { 0: "backend_transport_malformed_response", 1: "backend_transport_unavailable" }[code] ??
+        "backend_transport_generation_mismatch",
     });
     expect(gateway.spawnProcess).toHaveBeenCalledOnce();
   });

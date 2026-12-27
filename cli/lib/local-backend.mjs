@@ -1,4 +1,4 @@
-import { ownerDirectory, realPath, regularProgram, retryOwnerWrite, syncDirectory } from "./owner-file.mjs";
+import { ownerDirectory, realPath, regularProgram, retryWhileHeld, syncDirectory } from "./owner-file.mjs";
 import { absoluteProgramPath, controlPlaneProgram, environmentValue, isProgramPath, programCandidates, spawnSync } from "./program-launch.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -346,7 +346,7 @@ function writeMissingCatalog(root, profile) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      retryOwnerWrite(() => unlinkSync(temporary));
+      retryWhileHeld(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }
@@ -365,7 +365,7 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    retryOwnerWrite(() => {
+    retryWhileHeld(() => {
       if (readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES) !== expectedSource) {
         fail("local_backend_catalog_changed");
       }
@@ -375,7 +375,7 @@ export function replaceOwnerStateFile(path, source, expectedSource) {
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
     try {
-      retryOwnerWrite(() => unlinkSync(temporary));
+      retryWhileHeld(() => unlinkSync(temporary));
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
     }

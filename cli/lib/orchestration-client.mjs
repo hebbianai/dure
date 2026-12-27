@@ -1,4 +1,4 @@
-import { retryOwnerWrite, syncDirectory } from "./owner-file.mjs";
+import { retryWhileHeld, syncDirectory } from "./owner-file.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -91,11 +91,11 @@ export function checkpointCursor(checkpointPath, cursor, receipt) {
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;
-    retryOwnerWrite(() => fs.renameSync(temporary, checkpointPath));
+    retryWhileHeld(() => fs.renameSync(temporary, checkpointPath));
     syncDirectory(parent);
   } finally {
     if (descriptor !== undefined) fs.closeSync(descriptor);
-    if (fs.existsSync(temporary)) retryOwnerWrite(() => fs.rmSync(temporary));
+    if (fs.existsSync(temporary)) retryWhileHeld(() => fs.rmSync(temporary));
   }
 }
 

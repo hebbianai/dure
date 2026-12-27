@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { ownerOnly } from "./owner-file.mjs";
+import { ownerOnly, retryWhileHeld } from "./owner-file.mjs";
 
 /** Read one bounded record. On Windows, where O_NOFOLLOW is absent, always
  * compare the directory entry with the open file before and after reading.
@@ -39,7 +39,7 @@ export function readVerifiedOwnerBytes(path, maximum, {
   }
 
   for (let attempt = 1; ; attempt++) {
-    const bytes = readOnce();
+    const bytes = retryWhileHeld(readOnce, platform);
     if (bytes) return bytes;
     if (attempt >= (windows ? 6 : attempts)) refuse("changed");
     if (windows) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * 2 ** (attempt - 1));
