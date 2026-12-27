@@ -47,6 +47,12 @@ next try got through. It reads the local backend's records without starting the
 backend, sends nothing and never changes the exit status. `coverage: partial`
 means that some refusals leave no record yet; `not_recorded` names them.
 
+A start stopped before its first stage leaves no other record, so the backend
+adds a line to `backend/logs/refusals.jsonl` in the Dure home: the time, the Dure
+release, how far the start came, a reason code, whether a person or an agent
+asked, and a digest that ties its tries together. Only you can open the file. It
+stays on this computer, keeps at most 256 KiB, and drops lines after 30 days.
+
 Read-only inspection, runtime mutation and connected-client presentation have
 different effects. A delivery receipt does not prove provider acceptance or
 task completion, and a timeout does not prove that an operation stopped. Inspect

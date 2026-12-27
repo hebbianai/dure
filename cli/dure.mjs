@@ -3502,7 +3502,7 @@ error, panic, or ended without an exit record).
 The refusals section counts the starts, account moves and restarts of the last 30
 days that a check stopped here, by first reason, and whether the next try got
 through. It reads this computer's own records, sends nothing and names what the
-records don't hold.
+records don't hold. A start stopped before it left any other record is kept 30 days.
 Without --check, diagnostic findings do not change the exit status.`;
 
 /** 유지보수 커맨드 — 레지스트리 불필요(앱이 안 돌았어도 동작해야 한다). */

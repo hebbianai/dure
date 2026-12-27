@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatRefusalLines, inspectLocalRefusals } from "../cli/lib/local-refusals.mjs";
+import { refusalLink } from "../cli/lib/refusal-records.mjs";
 import { createDiagnosticReport, evaluateDiagnosticCheck, formatDiagnosticReport } from "../cli/lib/runtime-diagnostics.mjs";
 
 const NOW = Date.UTC(2026, 11, 27);
@@ -30,7 +31,7 @@ function store() {
   const db = new DatabaseSync(file);
   open.push(db);
   db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, state TEXT, last_sequence INTEGER, created_at_ms INTEGER);
+    CREATE TABLE agent_spawn_receipts (operation_id TEXT PRIMARY KEY, idempotency_key TEXT, state TEXT, last_sequence INTEGER, created_at_ms INTEGER);
     CREATE TABLE agent_spawn_events (operation_id TEXT, sequence INTEGER, body_json TEXT, recorded_at_ms INTEGER);
     CREATE TABLE agent_runtime_transitions (operation_id TEXT PRIMARY KEY, agent_id TEXT, state TEXT, record_json TEXT, created_at_ms INTEGER)`);
   return {
@@ -38,7 +39,7 @@ function store() {
     db,
     start(id, state, events, at = NOW - DAY) {
       const all = [{ kind: "planned", plan: { agentId: "secret-agent" } }, ...events];
-      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?)").run(id, state, all.length, at);
+      db.prepare("INSERT INTO agent_spawn_receipts VALUES (?, ?, ?, ?, ?)").run(id, `key-${id}`, state, all.length, at);
       all.forEach((body, index) => db.prepare("INSERT INTO agent_spawn_events VALUES (?, ?, ?, ?)")
         .run(id, index + 1, JSON.stringify(body), at));
     },
@@ -54,6 +55,12 @@ function store() {
         },
       };
       db.prepare("INSERT INTO agent_runtime_transitions VALUES (?, ?, ?, ?, ?)").run(id, agent, state, JSON.stringify(body), at);
+    },
+    refusedBefore(...lines) {
+      fs.mkdirSync(path.join(path.dirname(file), "logs"), { recursive: true });
+      const text = lines.map((line) => (typeof line === "string" ? line : JSON.stringify({
+        at: NOW - DAY, release: "0.3.82", operation: "start", stage: "plan", reason: "agent_spawn_project_not_found", askedBy: "unknown", ...line })));
+      fs.writeFileSync(path.join(path.dirname(file), "logs", "refusals.jsonl"), `${text.join("\n")}\n`, { mode: 0o600 });
     },
     count: (options) => inspectLocalRefusals({ storePath: file, now: NOW, ...options }),
   };
@@ -121,6 +128,54 @@ describe("counting refused starts", () => {
     expect(await records.count()).toMatchObject({
       blockedActions: 1, rawRefusals: 1, nextTry: tries({ unknown: 1 }), reliability: { eligible: 2, needsReview: 1 },
     });
+  });
+});
+
+describe("counting starts refused before a record", () => {
+  it("makes the link the backend writes", () => {
+    // refusal_record/tests.rs has the same one.
+    expect(refusalLink("key")).toBe("aa9332a108bf4a39354a7b6027154eca");
+  });
+
+  it("joins the tries of one request, and the start it became", async () => {
+    const records = store();
+    const link = refusalLink;
+    records.start("planned-only", "applying", []);
+    records.start("got-through", "succeeded", [prepared, { kind: "succeeded" }]);
+    records.start("stopped-later", "retry_required", [failed("workspace_git_timeout")]);
+    records.refusedBefore(
+      { link: link("no-plan"), askedBy: "person" },
+      { link: link("no-plan"), askedBy: "person" },
+      { link: link("key-planned-only"), stage: "launch", askedBy: "agent" },
+      { link: link("key-got-through"), at: NOW - 2 * DAY },
+      { link: link("key-stopped-later"), at: NOW - 2 * DAY },
+      { link: link("too-old"), at: NOW - 31 * DAY },
+    );
+    const counted = await records.count();
+    expect(counted).toMatchObject({
+      blockedActions: 4, rawRefusals: 6, nextTry: tries({ succeeded: 1, refused: 2, notObserved: 1 }),
+      askedBy: { person: 1, agent: 1, unknown: 2 }, reliability: { eligible: 4, needsReview: 4 },
+    });
+    expect(counted.rows).toMatchObject([{ firstReason: "agent_spawn_project_not_found", release: "0.3.82", blockedActions: 4 }]);
+    expect(formatRefusalLines(counted)).toContain("  asked_by: 1 person, 1 agent, 2 unknown");
+  });
+
+  it("keeps the journal's reason for a start it refused first", async () => {
+    const records = store();
+    records.start("first", "retry_required", [failed("workspace_git_timeout")], NOW - 2 * DAY);
+    records.refusedBefore({ link: refusalLink("key-first") });
+    expect((await records.count()).rows).toMatchObject([{
+      firstReason: "workspace_git_timeout", release: "unknown", rawRefusals: 2, nextTry: tries({ refused: 1 }),
+    }]);
+  });
+
+  it("names lines it can't read and prints nothing from them", async () => {
+    const records = store();
+    records.refusedBefore("{", { link: "secret", reason: "Secret said /home/secret" }, { link: "secret", release: "secret" });
+    const counted = await records.count();
+    expect(counted).toMatchObject({ blockedActions: 1, rows: [{ release: "unknown" }] });
+    expect(counted.gaps).toContain("unreadable_records");
+    expect(JSON.stringify(counted)).not.toMatch(/secret/iu);
   });
 });
 
@@ -198,7 +253,7 @@ describe("a store that can't be counted", () => {
     const records = store();
     records.db.exec("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE");
     expect(await records.count({ timeout: 10 })).toMatchObject({ coverage: "unavailable", gaps: ["store_locked"] });
-    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'applying', 1, 0); COMMIT");
+    records.db.exec("INSERT INTO agent_spawn_receipts VALUES ('later', 'key-later', 'applying', 1, 0); COMMIT");
     expect(await records.count()).toMatchObject({ coverage: "partial" });
   });
 

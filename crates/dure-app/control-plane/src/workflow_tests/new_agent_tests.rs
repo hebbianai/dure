@@ -45,7 +45,7 @@ async fn backend() -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer)
     backend_launching(vec![LaunchOutcome::Succeed]).await
 }
 
-async fn backend_launching(
+pub(super) async fn backend_launching(
     outcomes: Vec<LaunchOutcome>,
 ) -> (TempDir, ServiceState, FakeLauncher, FakePromptDeliverer) {
     let (root, mut state, launcher, deliverer) = fixture(outcomes).await;
@@ -134,7 +134,7 @@ fn child_note(key: &str, root: &TempDir) -> Value {
     request
 }
 
-async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
+pub(super) async fn start(state: &ServiceState, body: Value) -> Result<Value, BackendDispatchError> {
     let mut wire = orchestration_backend_request(state, "start", "", Value::Null);
     wire.operation = agent_start::OPERATION.into();
     wire.expected.required_capabilities = vec![agent_start::CAPABILITY.into()];

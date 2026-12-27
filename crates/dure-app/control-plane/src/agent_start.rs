@@ -512,7 +512,7 @@ pub(crate) fn order_parent(run: &dure_app_sqlite::RunParentage) -> Option<&Agent
 
 /// Whether New on the desktop (`crypto.randomUUID`) or on the phone
 /// (`actionId`) made this key.
-fn made_by_new(key: &str) -> bool {
+pub(crate) fn made_by_new(key: &str) -> bool {
     let uuid = key.len() == 36
         && key.bytes().enumerate().all(|(at, b)| match at {
             8 | 13 | 18 | 23 => b == b'-',

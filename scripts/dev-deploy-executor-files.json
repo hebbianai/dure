@@ -96,6 +96,7 @@
   "cli/lib/app-run-record.mjs",
   "cli/lib/hub-run-records.mjs",
   "cli/lib/local-refusals.mjs",
+  "cli/lib/refusal-records.mjs",
   "cli/lib/backend-records.mjs",
   "cli/lib/run-startup-gate.mjs",
   "cli/lib/contracts/agent-login-failures.mjs",

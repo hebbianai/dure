@@ -148,6 +148,7 @@ mod project_catalog;
 mod project_resolve;
 mod provider_account_name;
 mod provider_account_process;
+mod refusal_record;
 mod provider_commands;
 pub mod provider_credential_profile;
 mod provider_executable;
@@ -5347,6 +5348,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         let request_id = request.request_id.clone();
         let request_operation = request.operation.clone();
+        let asked_start = refusal_record::AskedStart::of(&request_operation, &request.body);
         let request_persistent = requests_persistent_connection(&request);
         if persistent && !request_persistent {
             return Ok(());
@@ -5397,6 +5399,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
+                if let Some(start) = asked_start {
+                    start.answered(&state, &dispatched);
+                }
                 backend_request_response(&state.descriptor, &request_id, dispatched)
             }
             Err(code) => json!({

@@ -535,6 +535,7 @@ async fn serve_hub(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
         let _ = crate::backend_log::install(&backend_root);
     }
     crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
+    tokio::spawn(crate::refusal_record::expire_daily(backend_root.clone()));
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())
